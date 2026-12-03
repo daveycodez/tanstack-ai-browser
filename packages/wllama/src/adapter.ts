@@ -14,7 +14,7 @@ import type { ModelMessage, ReasoningRequest, TextOptions } from "@tanstack/ai"
 import { resolveReasoning } from "@tanstack/ai/adapter-internals"
 import { OpenAIBaseChatCompletionsTextAdapter } from "@tanstack/openai-base"
 import type { OpenAIClientLike } from "@tanstack/openai-base"
-import type { WllamaCompat } from "@wllama/wllama/esm/index.js"
+import type { WllamaCompat } from "@wllama/wllama"
 
 import { llamaAudio } from "./audio.js"
 import { availability, loadModel, unloadModel } from "./client.js"
@@ -41,7 +41,7 @@ export type WllamaConfig = {
   wasmUrl?: string
   /**
    * Where wllama's compat build (for Safari: `@wllama/wllama-compat`'s
-   * `wasm/wllama.wasm` and `wasm/wllama.js`) is served, passed to
+   * `wasm/wllama.wasm`, which holds its worker's code) is served, passed to
    * `Wllama.setCompat`. By default, wllama's: the same version on jsDelivr.
    */
   compat?: WllamaCompat

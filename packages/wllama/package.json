@@ -60,6 +60,6 @@
   },
   "dependencies": {
     "@tanstack/openai-base": "^1.0.4",
-    "@wllama/wllama": "3.13.0"
+    "@wllama/wllama": "4.0.0"
   }
 }

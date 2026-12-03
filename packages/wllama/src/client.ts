@@ -5,11 +5,10 @@
  * System once, and loads them from there afterwards.
  *
  * wllama is the official `@wllama/wllama` package, unmodified, used through
- * its public API. Its package has no `exports` and its `main` names a file
- * it doesn't ship, so its built ES module is imported by path.
+ * its public API.
  */
-import { LoggerWithoutDebug, ModelManager, Wllama } from "@wllama/wllama/esm/index.js"
-import type { WllamaCompat } from "@wllama/wllama/esm/index.js"
+import { LoggerWithoutDebug, ModelManager, Wllama } from "@wllama/wllama"
+import type { WllamaCompat } from "@wllama/wllama"
 
 import { mmprojUrl, modelUrl } from "./catalog.js"
 import type { WllamaModel } from "./catalog.js"
@@ -40,7 +39,7 @@ export type LoadSettings = {
 }
 
 /** The version of `@wllama/wllama` this package depends on. */
-export const WLLAMA_VERSION = "3.13.0"
+export const WLLAMA_VERSION = "4.0.0"
 
 /**
  * wllama's WebAssembly file on jsDelivr, for `WLLAMA_VERSION`: the URL of

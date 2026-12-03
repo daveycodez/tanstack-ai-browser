@@ -74,7 +74,7 @@ async function withClient(name: string, body: (client: Built, control: Control, 
         {
           name: "fake-wllama",
           setup(bundle) {
-            bundle.onResolve({ filter: /@wllama\/wllama\/esm\/index\.js$/ }, () => ({ path: "wllama", namespace: "fake" }))
+            bundle.onResolve({ filter: /^@wllama\/wllama$/ }, () => ({ path: "wllama", namespace: "fake" }))
             bundle.onLoad({ filter: /.*/, namespace: "fake" }, () => ({
               contents: `
                 const control=globalThis.__wllamaRuntime;

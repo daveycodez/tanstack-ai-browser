@@ -757,8 +757,8 @@ importers:
         specifier: ^1.0.4
         version: 1.0.4(@tanstack/ai@1.4.0(zod@4.6.7))(undici@7.30.2)(ws@8.23.0)(zod@4.6.7)
       '@wllama/wllama':
-        specifier: 3.13.0
-        version: 3.13.0
+        specifier: 4.0.0
+        version: 4.0.0
     devDependencies:
       '@tanstack/ai':
         specifier: 1.4.0
@@ -3730,8 +3730,8 @@ packages:
   '@webgpu/types@0.1.74':
     resolution: {integrity: sha512-lgiI4hbuLcI9unnm2cL/tvCaQU45dp0xcLWJh5uB/9MBGvIA4F8XIk7nSiBeg+K4xWGYwgZKn80LmERI5CxoTA==}
 
-  '@wllama/wllama@3.13.0':
-    resolution: {integrity: sha512-ZvoRdQAn+E+18EvQ9qS036gudiI9rbZRBJgG/qNICPPwrA0Y6SMMdbziz/j7K/0WxcbJlhaRraVIYsnEy732NA==}
+  '@wllama/wllama@4.0.0':
+    resolution: {integrity: sha512-fIDWRlHPT9J+kLQouL0PPSVYfrnNz3WkKRA2QvJCW+gd8Fk50MNfe1tj/per7EG60CQwd8gFvaK/DoHHzttnJA==}
 
   '@xmldom/xmldom@0.8.15':
     resolution: {integrity: sha512-/5NV/vDALVFDXgLmfsy9TRCBlKwO2LNBFzpzvb9iIj+jR+eSc6DLYYvVOdivT/jm7MtU6TebYuRmzEOI7w40UA==}
@@ -9663,7 +9663,7 @@ snapshots:
 
   '@webgpu/types@0.1.74': {}
 
-  '@wllama/wllama@3.13.0': {}
+  '@wllama/wllama@4.0.0': {}
 
   '@xmldom/xmldom@0.8.15': {}
 
