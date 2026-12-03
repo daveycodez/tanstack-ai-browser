@@ -28,10 +28,10 @@
     "electron:location": "xcrun clang -O2 -fobjc-arc -bundle -target arm64-apple-macos13.0 -undefined dynamic_lookup -I node_modules/node-api-headers/include -framework Foundation -framework CoreLocation electron/location.m -o dist/electron/location.node"
   },
   "dependencies": {
-    "@capacitor/android": "^8.6.2",
-    "@capacitor/core": "^8.6.2",
-    "@capacitor/ios": "^8.6.2",
-    "@capacitor/status-bar": "^8.0.4",
+    "@capacitor/android": "^9.0.0",
+    "@capacitor/core": "^9.0.0",
+    "@capacitor/ios": "^9.0.0",
+    "@capacitor/status-bar": "^9.0.2",
     "@gravity-ui/icons": "2.24.0",
     "@heroui/react": "^3.2.8",
     "@heroui/styles": "^3.2.8",
@@ -69,7 +69,7 @@
     "zod": "^4.6.7"
   },
   "devDependencies": {
-    "@capacitor/cli": "^8.6.2",
+    "@capacitor/cli": "^9.0.0",
     "@cloudflare/vite-plugin": "^1.70.2",
     "@tailwindcss/typography": "^0.5.20",
     "@tanstack/devtools-vite": "0.8.7",

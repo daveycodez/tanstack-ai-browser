@@ -7,7 +7,7 @@ Tool calling is the framework's own. The model's arguments always fit each tool'
 ## Requirements
 
 - iOS 26 or later on a device with Apple Intelligence (iPhone 15 Pro and later), with Apple Intelligence turned on. The iOS Simulator uses the Mac's model.
-- Capacitor 8 with Swift Package Manager.
+- Capacitor 9 with Swift Package Manager.
 
 ## Install
 

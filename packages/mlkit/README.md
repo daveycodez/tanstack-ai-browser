@@ -10,7 +10,7 @@ Chrome on Android has no Prompt API, so a web page can't reach this model: an ap
 
 - An Android phone or tablet whose AICore has Gemini Nano: Pixel 9 and later, Galaxy S25 and later, and the others in [ML Kit's device list](https://developers.google.com/ml-kit/genai#prompt-device). Not an emulator, and not a device with an unlocked bootloader.
 - Android 8 (API 26) or later: set your app's `minSdkVersion` to 26 or more (`android/variables.gradle`).
-- Capacitor 8. The plugin is written in Kotlin and brings the Kotlin Gradle plugin (2.4) with it; ML Kit's classes need Kotlin 2.3 or later.
+- Capacitor 9. The plugin is written in Kotlin, and ML Kit's classes need Kotlin 2.3 or later, while AGP 9 compiles Kotlin with 2.2 by default. Put a newer Kotlin Gradle plugin in your app's `android/build.gradle`, next to AGP: `classpath 'org.jetbrains.kotlin:kotlin-gradle-plugin:2.4.21'`.
 - The app in front: ML Kit answers only the top foreground app, and fails a request from the background with the code `backgroundUseBlocked`.
 
 ## Install

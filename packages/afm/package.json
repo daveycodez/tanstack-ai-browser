@@ -88,11 +88,11 @@
     "test": "node --import @swc-node/register/esm-register --test \"src/**/*.test.ts\""
   },
   "peerDependencies": {
-    "@capacitor/core": "^8.0.0",
+    "@capacitor/core": "^9.0.0",
     "@tanstack/ai": "^1.2.0"
   },
   "devDependencies": {
-    "@capacitor/core": "^8.6.2",
+    "@capacitor/core": "^9.0.0",
     "@tanstack/ai": "1.11.0",
     "electron": "^45.5.0",
     "node-api-headers": "1.9.0"

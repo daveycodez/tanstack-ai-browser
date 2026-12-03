@@ -4,16 +4,17 @@ import PackageDescription
 
 // AfmCore is the Swift side of the adapter (AfmBridge), with no Capacitor in it, so
 // other hosts (an Electron addon, Tauri) build it too. AfmPlugin wraps it for
-// Capacitor; `cap sync` adds this package to the iOS app.
+// Capacitor; `cap sync` adds this package to the iOS app, and points its Capacitor
+// dependency at the app's own @capacitor/ios while it builds there.
 let package = Package(
     name: "TanstackAiBrowserAfm",
-    platforms: [.iOS(.v15), .macOS(.v14)],
+    platforms: [.iOS(.v16), .macOS(.v14)],
     products: [
         .library(name: "TanstackAiBrowserAfm", targets: ["AfmPlugin"]),
         .library(name: "AfmCore", targets: ["AfmCore"])
     ],
     dependencies: [
-        .package(url: "https://github.com/ionic-team/capacitor-swift-pm.git", from: "8.0.0")
+        .package(url: "https://github.com/ionic-team/capacitor.git", from: "9.0.0")
     ],
     targets: [
         .target(
@@ -24,8 +25,7 @@ let package = Package(
             name: "AfmPlugin",
             dependencies: [
                 "AfmCore",
-                .product(name: "Capacitor", package: "capacitor-swift-pm"),
-                .product(name: "Cordova", package: "capacitor-swift-pm")
+                .product(name: "Capacitor", package: "capacitor")
             ],
             path: "ios/Sources/AfmPlugin"
         )
