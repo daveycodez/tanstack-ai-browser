@@ -13,7 +13,7 @@ import TrashBin from "@gravity-ui/icons/TrashBin"
 import Volume from "@gravity-ui/icons/Volume"
 import VolumeXmark from "@gravity-ui/icons/VolumeXmark"
 import { Alert, Button, Dropdown, Label } from "@heroui/react"
-import type { ContentPart, UIMessage } from "@tanstack/ai"
+import type { ContentPart } from "@tanstack/ai"
 import type { MessageProps } from "@tanstack/ai-react/ui"
 import { useContext, useEffect, useMemo, useState } from "react"
 
@@ -41,6 +41,9 @@ import { safeAreaBoundary } from "#/lib/safe-area"
 import { useCallsAsking } from "./mcp-tool"
 import { ReplyContext, TranscriptContext, useThread } from "./thread-context"
 import { ChatUI, useChatContext, WIDGET_TOOLS } from "./ui-components"
+
+/** A message in this app's chat, as the kit hands it over. */
+type UIMessage = MessageProps<typeof chatOptions>["message"]
 
 /**
  * The `message` widget. An assistant message lays out its parts itself
