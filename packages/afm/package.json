@@ -94,7 +94,7 @@
   "devDependencies": {
     "@capacitor/core": "^9.0.0",
     "@tanstack/ai": "1.11.0",
-    "electron": "^45.5.0",
+    "electron": "^45.6.0",
     "node-api-headers": "1.9.0"
   }
 }

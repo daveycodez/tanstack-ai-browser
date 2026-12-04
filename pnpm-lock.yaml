@@ -212,8 +212,8 @@ importers:
         specifier: 24.1.0
         version: 24.1.0(@swc-node/register@1.12.1(@swc/core@1.16.22(@swc/helpers@0.5.24))(@swc/types@0.1.28)(@typescript/typescript6@6.0.2)(supports-color@10.2.2))(@swc/core@1.16.22(@swc/helpers@0.5.24))(@typescript/typescript6@6.0.2)
       prettier:
-        specifier: ^3.10.1
-        version: 3.10.1
+        specifier: ^3.10.2
+        version: 3.10.2
       tslib:
         specifier: ^2.9.1
         version: 2.9.1
@@ -239,8 +239,8 @@ importers:
         specifier: 1.11.0
         version: 1.11.0(zod@4.6.7)
       '@tanstack/react-db':
-        specifier: 1.0.0-rc.1.6
-        version: 1.0.0-rc.1.6(@typescript/typescript6@6.0.2)(react@19.3.1)
+        specifier: 1.0.0-rc.1.7
+        version: 1.0.0-rc.1.7(@typescript/typescript6@6.0.2)(react@19.3.1)
       '@tanstack/react-router':
         specifier: 1.170.46
         version: 1.170.46(@types/react@19.3.3)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)
@@ -276,8 +276,8 @@ importers:
         specifier: npm:typescript@^7.0.2
         version: typescript@7.0.2
       '@vitejs/plugin-react':
-        specifier: ^6.3.0
-        version: 6.3.0(vite@8.4.1(@types/node@26.6.11)(esbuild@0.28.2)(jiti@2.7.0)(yaml@2.9.0))
+        specifier: ^6.3.1
+        version: 6.3.1(vite@8.4.1(@types/node@26.6.11)(esbuild@0.28.2)(jiti@2.7.0)(yaml@2.9.0))
       fake-indexeddb:
         specifier: ^6.2.8
         version: 6.2.8
@@ -315,8 +315,8 @@ importers:
         specifier: 1.11.0
         version: 1.11.0(zod@4.6.7)
       '@tanstack/react-db':
-        specifier: 1.0.0-rc.1.6
-        version: 1.0.0-rc.1.6(@typescript/typescript6@6.0.2)(react@19.3.1)
+        specifier: 1.0.0-rc.1.7
+        version: 1.0.0-rc.1.7(@typescript/typescript6@6.0.2)(react@19.3.1)
       '@tanstack/react-router':
         specifier: 1.170.46
         version: 1.170.46(@types/react@19.3.3)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)
@@ -361,8 +361,8 @@ importers:
         specifier: ^6.0.2
         version: 6.0.2
       '@vitejs/plugin-react':
-        specifier: ^6.3.0
-        version: 6.3.0(vite@8.4.1(@types/node@26.6.11)(esbuild@0.28.2)(jiti@2.7.0)(yaml@2.9.0))
+        specifier: ^6.3.1
+        version: 6.3.1(vite@8.4.1(@types/node@26.6.11)(esbuild@0.28.2)(jiti@2.7.0)(yaml@2.9.0))
       fake-indexeddb:
         specifier: 6.2.8
         version: 6.2.8
@@ -391,8 +391,8 @@ importers:
         specifier: ^9.0.2
         version: 9.0.2(@capacitor/core@9.0.0)
       '@gravity-ui/icons':
-        specifier: 2.24.0
-        version: 2.24.0(react@19.3.1)
+        specifier: 2.24.1
+        version: 2.24.1(react@19.3.1)
       '@heroui/react':
         specifier: ^3.2.8
         version: 3.2.8(@internationalized/date@3.12.4)(@react-aria/ssr@3.10.1(react-dom@19.3.1(react@19.3.1))(react@19.3.1))(@react-aria/utils@3.34.1(react-dom@19.3.1(react@19.3.1))(react@19.3.1))(@react-spectrum/provider@3.11.1(react-dom@19.3.1(react@19.3.1))(react@19.3.1))(@types/react-dom@19.3.0(@types/react@19.3.3))(@types/react@19.3.3)(react-aria-components@1.22.1(react-dom@19.3.1(react@19.3.1))(react@19.3.1))(react-aria@3.53.1(react-dom@19.3.1(react@19.3.1))(react@19.3.1))(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(tailwindcss@4.3.5)
@@ -451,8 +451,8 @@ importers:
         specifier: 1.2.1
         version: 1.2.1(react@19.3.1)
       '@tanstack/react-db':
-        specifier: 1.0.0-rc.1.6
-        version: 1.0.0-rc.1.6(@typescript/typescript6@6.0.2)(react@19.3.1)
+        specifier: 1.0.0-rc.1.7
+        version: 1.0.0-rc.1.7(@typescript/typescript6@6.0.2)(react@19.3.1)
       '@tanstack/react-devtools':
         specifier: 0.10.15
         version: 0.10.15(@types/react-dom@19.3.0(@types/react@19.3.3))(@types/react@19.3.3)(csstype@3.2.4)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)
@@ -524,11 +524,11 @@ importers:
         specifier: npm:typescript@^7.0.2
         version: typescript@7.0.2
       '@vitejs/plugin-react':
-        specifier: ^6.3.0
-        version: 6.3.0(vite@8.4.1(@types/node@26.6.11)(esbuild@0.28.2)(jiti@2.7.0)(yaml@2.9.0))
+        specifier: ^6.3.1
+        version: 6.3.1(vite@8.4.1(@types/node@26.6.11)(esbuild@0.28.2)(jiti@2.7.0)(yaml@2.9.0))
       electron:
-        specifier: ^45.5.0
-        version: 45.5.0(supports-color@10.2.2)
+        specifier: ^45.6.0
+        version: 45.6.0(supports-color@10.2.2)
       electron-builder:
         specifier: ^26.18.0
         version: 26.18.0(electron-builder-squirrel-windows@26.18.0)(supports-color@10.2.2)
@@ -563,8 +563,8 @@ importers:
         specifier: 1.11.0
         version: 1.11.0(zod@4.6.7)
       '@tanstack/react-db':
-        specifier: 1.0.0-rc.1.6
-        version: 1.0.0-rc.1.6(@typescript/typescript6@6.0.2)(react@19.3.1)
+        specifier: 1.0.0-rc.1.7
+        version: 1.0.0-rc.1.7(@typescript/typescript6@6.0.2)(react@19.3.1)
       '@tanstack/react-router':
         specifier: 1.170.46
         version: 1.170.46(@types/react@19.3.3)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)
@@ -600,8 +600,8 @@ importers:
         specifier: npm:typescript@^7.0.2
         version: typescript@7.0.2
       '@vitejs/plugin-react':
-        specifier: ^6.3.0
-        version: 6.3.0(vite@8.4.1(@types/node@26.6.11)(esbuild@0.28.2)(jiti@2.7.0)(yaml@2.9.0))
+        specifier: ^6.3.1
+        version: 6.3.1(vite@8.4.1(@types/node@26.6.11)(esbuild@0.28.2)(jiti@2.7.0)(yaml@2.9.0))
       fake-indexeddb:
         specifier: ^6.2.8
         version: 6.2.8
@@ -624,8 +624,8 @@ importers:
         specifier: 1.11.0
         version: 1.11.0(zod@4.6.7)
       electron:
-        specifier: ^45.5.0
-        version: 45.5.0(supports-color@10.2.2)
+        specifier: ^45.6.0
+        version: 45.6.0(supports-color@10.2.2)
       node-api-headers:
         specifier: 1.9.0
         version: 1.9.0
@@ -732,8 +732,8 @@ importers:
         specifier: ^1.1.3
         version: 1.1.3(@tanstack/ai@1.11.0(zod@4.6.7))(undici@7.30.2)(ws@8.23.1)(zod@4.6.7)
       webgllm:
-        specifier: ^0.3.13
-        version: 0.3.13
+        specifier: ^0.3.14
+        version: 0.3.14
     devDependencies:
       '@huggingface/transformers':
         specifier: 4.3.2
@@ -1723,8 +1723,8 @@ packages:
     resolution: {integrity: sha512-IkO+/KEUvwbVpiURZg+P7zF74z5Jxe0UgJxVni+RtoHQ6IZieXaO02kmadomap/q+l6bc/jdPGGqTjhuZnuz1Q==}
     engines: {node: ^20.19.0 || ^22.13.0 || >=24}
 
-  '@gravity-ui/icons@2.24.0':
-    resolution: {integrity: sha512-ZP12GOXLJGO27riQbuxz/Z/EyiyW29KCRCzquaJzkzo036/LXBz5tNJRL/218dUlvrmysVVw3bsqpZcRO8YMxA==}
+  '@gravity-ui/icons@2.24.1':
+    resolution: {integrity: sha512-nV3+sYNnJ6rNI7XojVsLbvOtsP1/j3gDXS7MtFz1bFYb4uiGxAqnfuCpBbheIwInrF/8twQ/EgLoaOtH1lZLZA==}
     peerDependencies:
       react: '*'
     peerDependenciesMeta:
@@ -3280,16 +3280,16 @@ packages:
       '@opentelemetry/api':
         optional: true
 
-  '@tanstack/db-ivm@1.0.0-rc.1.4':
-    resolution: {integrity: sha512-PXBT6DEf2/kzjK98EDvazqpNHdd6/j8Li9IJ44iEB8gSMfldKX+IjhqvrwHiU2Inc+Q8o9ZJVxu4FTT23cbY0g==}
+  '@tanstack/db-ivm@1.0.0-rc.1.5':
+    resolution: {integrity: sha512-sbqG4Gveqq9Ivrqapan0CaYAqrplYXVYmqv5bG2lw85/Y8QvUrlUbOFm2Dx7aEHOs6grE5H7G9S+TxPdK5E59A==}
     peerDependencies:
       typescript: '>=4.7'
     peerDependenciesMeta:
       typescript:
         optional: true
 
-  '@tanstack/db@1.0.0-rc.1.6':
-    resolution: {integrity: sha512-2cA5+/+AKBJmyt3nsVipp+BBPBtxJD5fh3sAwBUlgo0c4k7ZvHf8IP/DPLnx4/mHGNjFS39gKrrfVARnFIF+cw==}
+  '@tanstack/db@1.0.0-rc.1.7':
+    resolution: {integrity: sha512-Su40m34/IhJv+EUZHGbS5Qc9/3HQt559c9CexmvUSKfLzZclTzmmZ2lO4VGMAzp5DyxTZzgpRP2aQKve+FDxiA==}
     peerDependencies:
       typescript: '>=4.7'
     peerDependenciesMeta:
@@ -3394,8 +3394,8 @@ packages:
       '@types/react': ^17.0.0 || ^18.0.0 || ^19.0.0
       react: ^17.0.0 || ^18.0.0 || ^19.0.0
 
-  '@tanstack/react-db@1.0.0-rc.1.6':
-    resolution: {integrity: sha512-HxdZKJfbgp/5GAvUkJq+LdY+4pAz9XEjiBy2Mk2sk5is+GT5/iOYxSJJ6go+isPj6kkLR8/zXUrcCp1or+fYoA==}
+  '@tanstack/react-db@1.0.0-rc.1.7':
+    resolution: {integrity: sha512-KHoipZyXyBHpVZdIfmsQllCLOf81avs3F/2wzqeGFC8VARrY/tmq1ZRoaiVzStEtM84QrT80OxhIs3tY15JXng==}
     peerDependencies:
       react: '>=18.0.0'
 
@@ -3992,8 +3992,8 @@ packages:
     cpu: [x64]
     os: [win32]
 
-  '@vitejs/plugin-react@6.3.0':
-    resolution: {integrity: sha512-H9E955aVvD2F4zNHCw4eIZbIfF6xKldlh7MNu+hSU7xwQzh65lI/N+CJWqmfhi0PEjDXIt/H7T7J/4wU63KJiw==}
+  '@vitejs/plugin-react@6.3.1':
+    resolution: {integrity: sha512-kYc/mQZ8hnpFXNJXdrbm6kUbLya+V+Q5o3V2j06tR+4lVSyY9Pgx0eBw+eYTVseNUiMY2hr/3PM/EHVOYNKuHw==}
     engines: {node: ^20.19.0 || >=22.12.0}
     peerDependencies:
       '@rolldown/plugin-babel': ^0.1.7 || ^0.2.0 || ^0.3.0
@@ -4547,8 +4547,8 @@ packages:
     resolution: {integrity: sha512-bO3y10YikuUwUuDUQRM4KfwNkKhnpVO7IPdbsrejwN9/AABJzzTQ4GeHwyzNSrVO+tEH3/Np255a3sVZpZDjvg==}
     engines: {node: '>=8.0.0'}
 
-  electron@45.5.0:
-    resolution: {integrity: sha512-rBQ0Czu1Qrtrs6Fygq7Qtfcgkhpt79SylMkaFb1AhtXItdxh0Wq3ERQoPfBYECYf+FxptAiXKCZ7p+H/39CWIA==}
+  electron@45.6.0:
+    resolution: {integrity: sha512-VdYIieKa8Ym/xH5PSaxguULWw1UA8MI9/EJO3h7H/JkUMNKAPhHoeEj4E/qEleexDBADoyhLcvpJ/KKdZ0LBBg==}
     engines: {node: '>= 22.12.0'}
     hasBin: true
 
@@ -4796,10 +4796,6 @@ packages:
   formdata-node@4.4.1:
     resolution: {integrity: sha512-0iirZp3uVDjVGt9p49aTaqjk84TrglENEDuqfdlZQ1roC9CWlPk6Avf8EEnZNcAqPonwkG35x4n3ww/1THYAeQ==}
     engines: {node: '>= 12.20'}
-
-  fractional-indexing@3.4.0:
-    resolution: {integrity: sha512-8J3glhz2rrpKG6KmI7wmJo3zH1VjeOpN+vTJSw1fOyO+Viqq3zX6/5NGh6oaZB2qIAYdOYuu5Dz9xp4faOO0Pg==}
-    engines: {node: ^14.13.1 || >=16.0.0}
 
   fs-constants@1.0.0:
     resolution: {integrity: sha512-y6OAwoSIf7FyjMIv94u+b5rdheZEjzR63GTyZJm5qh4Bi+2YgwLCcI/fPFZkL5PSixOt6ZNKm+w+Hfp/Bciwow==}
@@ -5670,6 +5666,11 @@ packages:
     engines: {node: '>=14'}
     hasBin: true
 
+  prettier@3.10.2:
+    resolution: {integrity: sha512-VQGIFOC0JNYLvfT57+Tre9wvgpc1Njx0JcnTDwRD6IFQGPTfPMghvi2A7gSwa/I0emKTK4KpBIN4mWYHyCDNDQ==}
+    engines: {node: '>=14'}
+    hasBin: true
+
   proc-log@6.1.0:
     resolution: {integrity: sha512-iG+GYldRf2BQ0UDUAd6JQ/RwzaQy6mXmsk/IzlYyal4A4SNFw54MeH4/tLkF4I5WoWG9SQwuqWzS99jaFQHBuQ==}
     engines: {node: ^20.17.0 || >=22.9.0}
@@ -6382,8 +6383,8 @@ packages:
   webcrypto-core@1.9.2:
     resolution: {integrity: sha512-gsXecm82UQNlTBURJGuqOWy1Ww08S3kZUcr3aOJS02Pk0xLtkfeUAVC0u0xhgdonFme80edSJUIJyuvL/7250Q==}
 
-  webgllm@0.3.13:
-    resolution: {integrity: sha512-vSTgCavjuR9q7vNrIbOW/F8U6n4QxXHLc2ilmy/9z1NORYpPQME9ocsg/W0LgUrw/k7RS3RDuOAaYUQwxSG2ag==}
+  webgllm@0.3.14:
+    resolution: {integrity: sha512-QerWmrrZ+1daIUIx0Yk/uumkkUDacPl7fto9/MEavojHsD9m6Hx2JnhFegBCRQjASmQWDc7O5zrsQV3bKx21Sg==}
 
   webidl-conversions@3.0.1:
     resolution: {integrity: sha512-2JAn3z8AR6rjK8Sm8orRC0h/bcl/DqL7tRPdGZ4I1CjdF+EaMLmYxBHyXuKL849eucPFhvBoxMsflfOb8kxaeQ==}
@@ -7499,7 +7500,7 @@ snapshots:
       fs-extra: 10.1.0
       isbinaryfile: 4.0.10
       minimist: 1.2.8
-      plist: 3.1.0
+      plist: 3.1.1
     transitivePeerDependencies:
       - supports-color
 
@@ -7522,7 +7523,7 @@ snapshots:
       dir-compare: 4.2.0
       fs-extra: 11.4.1
       minimatch: 9.0.9
-      plist: 3.1.0
+      plist: 3.1.1
     transitivePeerDependencies:
       - supports-color
 
@@ -7683,7 +7684,7 @@ snapshots:
       '@eslint/core': 1.2.1
       levn: 0.4.1
 
-  '@gravity-ui/icons@2.24.0(react@19.3.1)':
+  '@gravity-ui/icons@2.24.1(react@19.3.1)':
     dependencies:
       tslib: 2.9.1
     optionalDependencies:
@@ -9087,16 +9088,14 @@ snapshots:
     transitivePeerDependencies:
       - zod
 
-  '@tanstack/db-ivm@1.0.0-rc.1.4(@typescript/typescript6@6.0.2)':
-    dependencies:
-      fractional-indexing: 3.4.0
+  '@tanstack/db-ivm@1.0.0-rc.1.5(@typescript/typescript6@6.0.2)':
     optionalDependencies:
       typescript: '@typescript/typescript6@6.0.2'
 
-  '@tanstack/db@1.0.0-rc.1.6(@typescript/typescript6@6.0.2)':
+  '@tanstack/db@1.0.0-rc.1.7(@typescript/typescript6@6.0.2)':
     dependencies:
       '@standard-schema/spec': 1.1.0
-      '@tanstack/db-ivm': 1.0.0-rc.1.4(@typescript/typescript6@6.0.2)
+      '@tanstack/db-ivm': 1.0.0-rc.1.5(@typescript/typescript6@6.0.2)
       '@tanstack/pacer-lite': 0.3.0
     optionalDependencies:
       typescript: '@typescript/typescript6@6.0.2'
@@ -9211,9 +9210,9 @@ snapshots:
       - vue
       - zod
 
-  '@tanstack/react-db@1.0.0-rc.1.6(@typescript/typescript6@6.0.2)(react@19.3.1)':
+  '@tanstack/react-db@1.0.0-rc.1.7(@typescript/typescript6@6.0.2)(react@19.3.1)':
     dependencies:
-      '@tanstack/db': 1.0.0-rc.1.6(@typescript/typescript6@6.0.2)
+      '@tanstack/db': 1.0.0-rc.1.7(@typescript/typescript6@6.0.2)
       react: 19.3.1
     transitivePeerDependencies:
       - typescript
@@ -9594,8 +9593,8 @@ snapshots:
 
   '@typescript-eslint/project-service@8.73.0(@typescript/typescript6@6.0.2)(supports-color@10.2.2)':
     dependencies:
-      '@typescript-eslint/tsconfig-utils': 8.73.0(@typescript/typescript6@6.0.2)
-      '@typescript-eslint/types': 8.73.0
+      '@typescript-eslint/tsconfig-utils': 8.74.0(@typescript/typescript6@6.0.2)
+      '@typescript-eslint/types': 8.74.0
       debug: 4.4.3(supports-color@10.2.2)
       typescript: '@typescript/typescript6@6.0.2'
     transitivePeerDependencies:
@@ -9840,7 +9839,7 @@ snapshots:
   '@unrs/resolver-binding-win32-x64-msvc@1.13.0':
     optional: true
 
-  '@vitejs/plugin-react@6.3.0(vite@8.4.1(@types/node@26.6.11)(esbuild@0.28.2)(jiti@2.7.0)(yaml@2.9.0))':
+  '@vitejs/plugin-react@6.3.1(vite@8.4.1(@types/node@26.6.11)(esbuild@0.28.2)(jiti@2.7.0)(yaml@2.9.0))':
     dependencies:
       '@rolldown/pluginutils': 1.1.1
       vite: 8.4.1(@types/node@26.6.11)(esbuild@0.28.2)(jiti@2.7.0)(yaml@2.9.0)
@@ -10444,7 +10443,7 @@ snapshots:
     transitivePeerDependencies:
       - supports-color
 
-  electron@45.5.0(supports-color@10.2.2):
+  electron@45.6.0(supports-color@10.2.2):
     dependencies:
       '@electron-internal/extract-zip': 1.0.11
       '@electron/get': 5.1.0(supports-color@10.2.2)
@@ -10733,8 +10732,6 @@ snapshots:
       node-domexception: 1.0.0
       web-streams-polyfill: 4.0.0-beta.3
 
-  fractional-indexing@3.4.0: {}
-
   fs-constants@1.0.0: {}
 
   fs-extra@10.1.0:
@@ -10836,7 +10833,7 @@ snapshots:
       es6-error: 4.1.1
       matcher: 3.0.0
       roarr: 2.15.4
-      semver: 7.7.4
+      semver: 7.8.6
       serialize-error: 7.0.1
     optional: true
 
@@ -11303,13 +11300,13 @@ snapshots:
 
   node-abi@4.43.0:
     dependencies:
-      semver: 7.7.4
+      semver: 7.8.6
 
   node-api-headers@1.9.0: {}
 
   node-api-version@0.2.1:
     dependencies:
-      semver: 7.7.4
+      semver: 7.8.6
 
   node-domexception@1.0.0: {}
 
@@ -11324,7 +11321,7 @@ snapshots:
       graceful-fs: 4.2.12
       nopt: 9.0.0
       proc-log: 6.1.0
-      semver: 7.7.4
+      semver: 7.8.6
       tar: 7.5.24
       tinyglobby: 0.2.17
       undici: 6.29.1
@@ -11779,6 +11776,8 @@ snapshots:
   prelude-ls@1.2.1: {}
 
   prettier@3.10.1: {}
+
+  prettier@3.10.2: {}
 
   proc-log@6.1.0: {}
 
@@ -12517,7 +12516,7 @@ snapshots:
       asn1js: 3.1.0
       tslib: 2.9.1
 
-  webgllm@0.3.13:
+  webgllm@0.3.14:
     dependencies:
       '@huggingface/jinja': 0.5.13
       '@huggingface/tokenizers': 0.2.0
