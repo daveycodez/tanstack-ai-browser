@@ -26,7 +26,9 @@ import { litertLmText } from "@tanstack-ai-browser/litert-lm"
 const adapter = litertLmText("litert-community/gemma-4-E2B-it-litert-lm")
 if ((await adapter.availability()) !== "unavailable") {
   // Downloads the model if it isn't stored yet, and loads it.
-  await adapter.create({ onDownloadProgress: (progress) => console.log(progress) })
+  await adapter.create({
+    onDownloadProgress: (progress) => console.log(progress)
+  })
   const stream = chat({ adapter, threadId, messages, tools })
 }
 ```
@@ -67,12 +69,12 @@ Any other model LiteRT-LM's web runtime takes loads too. For one the catalog doe
 
 `modelOptions` are LiteRT-LM's own, under their own names:
 
-| `modelOptions`              | LiteRT-LM                                                                                   |
-| --------------------------- | ------------------------------------------------------------------------------------------- |
-| `samplerParams`             | `SessionConfig.samplerParams` (`type`, `temperature`, `k`, `p`, `seed`)                     |
-| `maxOutputTokens`           | `SessionConfig.maxOutputTokens`: thinking and the answer share it                           |
-| `enableConstrainedDecoding` | `ConversationConfig.enableConstrainedDecoding`: tool calls held to the tools' schemas       |
-| `enableThinking`            | the chat template's `enable_thinking`, over `chat()`'s `reasoning`                          |
+| `modelOptions`              | LiteRT-LM                                                                             |
+| --------------------------- | ------------------------------------------------------------------------------------- |
+| `samplerParams`             | `SessionConfig.samplerParams` (`type`, `temperature`, `k`, `p`, `seed`)               |
+| `maxOutputTokens`           | `SessionConfig.maxOutputTokens`: thinking and the answer share it                     |
+| `enableConstrainedDecoding` | `ConversationConfig.enableConstrainedDecoding`: tool calls held to the tools' schemas |
+| `enableThinking`            | the chat template's `enable_thinking`, over `chat()`'s `reasoning`                    |
 
 Left out, each is the model's own default.
 

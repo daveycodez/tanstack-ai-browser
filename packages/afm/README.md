@@ -86,7 +86,13 @@ Apple's model doesn't reason on its own. With `chat({ reasoning: "high" })` the 
 
 ```ts
 chat({ adapter, threadId, messages, tools, reasoning: "high" })
-chat({ adapter, threadId, messages, tools, reasoning: { level: "high", budgetTokens: 200 } })
+chat({
+  adapter,
+  threadId,
+  messages,
+  tools,
+  reasoning: { level: "high", budgetTokens: 200 }
+})
 ```
 
 A turn thinks at the user's message, and again at each tool's results. The notes and the reply are responses of the thread's own session (a session made for the notes would read the whole conversation again). The notes' prompt is one user message, the instruction above the message it asks about (the same format as the Prompt API and apfel adapters'):

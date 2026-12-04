@@ -29,7 +29,9 @@ import { mlkitText } from "@tanstack-ai-browser/mlkit"
 const adapter = mlkitText()
 if ((await adapter.availability()) !== "unavailable") {
   // Downloads the model if AICore doesn't have it yet, and loads it.
-  await adapter.create({ onDownloadProgress: (progress) => console.log(progress) })
+  await adapter.create({
+    onDownloadProgress: (progress) => console.log(progress)
+  })
   const stream = chat({ adapter, threadId, messages, tools })
 }
 ```
@@ -54,12 +56,12 @@ const adapter = mlkitText({ prefixCaching: false })
 
 On a Pixel 10 Pro, the time to the first token:
 
-| Tools and system instruction | Without the cache | First request (it writes the cache) | Next ones (they read it) |
-|---|---|---|---|
-| 110 tokens (one tool, no system instruction) | 0.26 s | 0.58 s | 0.36 s |
-| 685 tokens | 0.42 s | 0.75 s | 0.38 s |
-| 1,216 tokens (five tools) | 0.48 to 0.59 s | 1.1 s | 0.37 to 0.46 s |
-| 3,036 tokens | 1.1 s | 1.4 s | 0.52 to 0.56 s |
+| Tools and system instruction                 | Without the cache | First request (it writes the cache) | Next ones (they read it) |
+| -------------------------------------------- | ----------------- | ----------------------------------- | ------------------------ |
+| 110 tokens (one tool, no system instruction) | 0.26 s            | 0.58 s                              | 0.36 s                   |
+| 685 tokens                                   | 0.42 s            | 0.75 s                              | 0.38 s                   |
+| 1,216 tokens (five tools)                    | 0.48 to 0.59 s    | 1.1 s                               | 0.37 to 0.46 s           |
+| 3,036 tokens                                 | 1.1 s             | 1.4 s                               | 0.52 to 0.56 s           |
 
 A request that reads the cache takes 0.35 to 0.55 s whatever the prefix's size, so the cache pays from about 500 tokens up, and costs a tenth of a second under that. Each cache is a file in the app's storage (`files/.mlkit_prefix_cache`), 6 MB for 1,216 tokens and 8 MB for 3,036; ML Kit keeps the most recently used and deletes the rest.
 
@@ -100,7 +102,12 @@ Both are empty until the model is on the device. A Pixel 10 Pro (Android 17, AIC
 `modelOptions` are ML Kit's own settings for a request:
 
 ```ts
-chat({ adapter, threadId, messages, modelOptions: { temperature: 0.7, topK: 40, seed: 1, maxOutputTokens: 512 } })
+chat({
+  adapter,
+  threadId,
+  messages,
+  modelOptions: { temperature: 0.7, topK: 40, seed: 1, maxOutputTokens: 512 }
+})
 ```
 
 `temperature` runs from 0 to 1 (ML Kit's default is 0), `topK` defaults to 3, a `seed` repeats a response, and `maxOutputTokens` caps the reply; left out, each is ML Kit's default. ML Kit has no `topP` and no stop sequences. A reply cut off at the cap finishes with `finishReason: "length"`.

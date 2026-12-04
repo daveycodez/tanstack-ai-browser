@@ -38,12 +38,18 @@ const recordUrl = ({ model, backend }: StoredModel) =>
   `https://litert-lm.invalid/resolved/${encodeURIComponent(model)}${backend === undefined ? "" : `?backend=${backend}`}`
 
 const environment = (): StorageEnvironment | undefined =>
-  typeof caches === "undefined" ? undefined : { caches, fetch: (input, init) => fetch(input, init) }
+  typeof caches === "undefined"
+    ? undefined
+    : { caches, fetch: (input, init) => fetch(input, init) }
 
-const coded = (message: string, code: string, cause?: unknown) => Object.assign(new Error(message, { cause }), { code })
+const coded = (message: string, code: string, cause?: unknown) =>
+  Object.assign(new Error(message, { cause }), { code })
 
 /** The model's file as it was resolved when it was stored, if the file is still stored. */
-export async function storedFile(stored: StoredModel, env = environment()): Promise<ModelFile | undefined> {
+export async function storedFile(
+  stored: StoredModel,
+  env = environment()
+): Promise<ModelFile | undefined> {
   if (!env) return undefined
   const cache = await env.caches.open(MODEL_CACHE)
   const record = await cache.match(recordUrl(stored))
@@ -53,7 +59,10 @@ export async function storedFile(stored: StoredModel, env = environment()): Prom
 }
 
 /** A stored file's bytes, as a stream. Undefined if it isn't stored. */
-export async function readFile(file: ModelFile, env = environment()): Promise<ReadableStream<Uint8Array> | undefined> {
+export async function readFile(
+  file: ModelFile,
+  env = environment()
+): Promise<ReadableStream<Uint8Array> | undefined> {
   if (!env) return undefined
   const response = await (await env.caches.open(MODEL_CACHE)).match(file.url)
   return response?.body ?? undefined
@@ -68,10 +77,18 @@ export async function readFile(file: ModelFile, env = environment()): Promise<Re
 export async function downloadFile(
   stored: StoredModel,
   file: ModelFile,
-  options: { onProgress?: (progress: number) => void; signal?: AbortSignal; accessToken?: string } = {},
+  options: {
+    onProgress?: (progress: number) => void
+    signal?: AbortSignal
+    accessToken?: string
+  } = {},
   env = environment()
 ): Promise<void> {
-  if (!env) throw coded("This page has no Cache Storage to keep a model in", "unavailable")
+  if (!env)
+    throw coded(
+      "This page has no Cache Storage to keep a model in",
+      "unavailable"
+    )
   const { onProgress, signal, accessToken } = options
   const { model } = stored
   const response = await env.fetch(file.url, {
@@ -99,21 +116,41 @@ export async function downloadFile(
   )
   const cache = await env.caches.open(MODEL_CACHE)
   try {
-    await cache.put(file.url, new Response(counted, { headers: total > 0 ? { "Content-Length": String(total) } : {} }))
+    await cache.put(
+      file.url,
+      new Response(counted, {
+        headers: total > 0 ? { "Content-Length": String(total) } : {}
+      })
+    )
   } catch (error) {
     if (signal?.aborted) throw signal.reason ?? error
-    const full = error instanceof DOMException && error.name === "QuotaExceededError"
+    const full =
+      error instanceof DOMException && error.name === "QuotaExceededError"
     throw coded(
-      full ? `There's no room to store ${model} on this device` : `${model}'s file couldn't be stored (${error instanceof Error ? error.message : String(error)})`,
+      full
+        ? `There's no room to store ${model} on this device`
+        : `${model}'s file couldn't be stored (${error instanceof Error ? error.message : String(error)})`,
       full ? "storage-full" : "download-failed",
       error
     )
   }
-  await cache.put(recordUrl(stored), new Response(JSON.stringify({ url: file.url, ...(total > 0 && { size: total }), ...(file.sha256 && { sha256: file.sha256 }) })))
+  await cache.put(
+    recordUrl(stored),
+    new Response(
+      JSON.stringify({
+        url: file.url,
+        ...(total > 0 && { size: total }),
+        ...(file.sha256 && { sha256: file.sha256 })
+      })
+    )
+  )
 }
 
 /** Removes a model's stored file. Returns whether it was stored. */
-export async function removeFile(stored: StoredModel, env = environment()): Promise<boolean> {
+export async function removeFile(
+  stored: StoredModel,
+  env = environment()
+): Promise<boolean> {
   if (!env) return false
   const cache = await env.caches.open(MODEL_CACHE)
   const record = await cache.match(recordUrl(stored))

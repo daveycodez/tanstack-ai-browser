@@ -59,16 +59,28 @@ export function ChatMessage({ message }: MessageProps<typeof chatOptions>) {
 
 /** A user message's images and audio, as content parts to send again. */
 const mediaParts = (message: UIMessage): Array<ContentPart> =>
-  message.parts.flatMap((part) => (part.type === "image" || part.type === "audio" ? [part as ContentPart] : []))
+  message.parts.flatMap((part) =>
+    part.type === "image" || part.type === "audio" ? [part as ContentPart] : []
+  )
 
 /** A media part's source as a URL, or nothing for a provider file. */
-const mediaSrc = (source: { type: string; value: string; mimeType?: string }) =>
-  source.type === "file" ? undefined : source.type === "data" ? `data:${source.mimeType ?? "application/octet-stream"};base64,${source.value}` : source.value
+const mediaSrc = (source: {
+  type: string
+  value: string
+  mimeType?: string
+}) =>
+  source.type === "file"
+    ? undefined
+    : source.type === "data"
+      ? `data:${source.mimeType ?? "application/octet-stream"};base64,${source.value}`
+      : source.value
 
 /** A media part's file name, as the composer saved it; a part without one is numbered. */
 const mediaName = (part: ContentPart, index: number) => {
   const saved = (part.metadata as { name?: unknown } | undefined)?.name
-  return typeof saved === "string" && saved ? saved : `${part.type === "image" ? "Image" : "Audio"} ${index + 1}`
+  return typeof saved === "string" && saved
+    ? saved
+    : `${part.type === "image" ? "Image" : "Audio"} ${index + 1}`
 }
 
 function UserMessage({ message }: { message: UIMessage }) {
@@ -79,7 +91,9 @@ function UserMessage({ message }: { message: UIMessage }) {
   const media = mediaParts(message)
   // The images and audio left after editing go again with the text.
   const content = (next: string, parts: Array<ContentPart>) =>
-    parts.length ? [...parts, ...(next ? [{ type: "text" as const, content: next }] : [])] : next
+    parts.length
+      ? [...parts, ...(next ? [{ type: "text" as const, content: next }] : [])]
+      : next
 
   if (isEditing) {
     return (
@@ -108,14 +122,25 @@ function UserMessage({ message }: { message: UIMessage }) {
         <div className="flex max-w-[80%] flex-wrap justify-end gap-2">
           {media.map((part, index) => {
             if (part.type !== "image" && part.type !== "audio") return null
-            const src = mediaSrc(part.source as { type: string; value: string; mimeType?: string })
-            return src ? <AttachmentChip key={index} kind={part.type} src={src} name={mediaName(part, index)} /> : null
+            const src = mediaSrc(
+              part.source as { type: string; value: string; mimeType?: string }
+            )
+            return src ? (
+              <AttachmentChip
+                key={index}
+                kind={part.type}
+                src={src}
+                name={mediaName(part, index)}
+              />
+            ) : null
           })}
         </div>
       )}
       {text && <MessageContent>{text}</MessageContent>}
       <Actions>
-        {message.createdAt && <TimeAgo date={new Date(message.createdAt)} before />}
+        {message.createdAt && (
+          <TimeAgo date={new Date(message.createdAt)} before />
+        )}
         <CopyAction text={text} />
         <Action
           label="Regenerate"
@@ -152,14 +177,20 @@ function EditMessage({
 }) {
   const [value, setValue] = useState(initial)
   // The message's images and audio, each with a key: removed here, or added to.
-  const [parts, setParts] = useState<Array<{ id: string; part: ContentPart }>>(() =>
-    media.map((part) => ({ id: crypto.randomUUID(), part }))
+  const [parts, setParts] = useState<Array<{ id: string; part: ContentPart }>>(
+    () => media.map((part) => ({ id: crypto.randomUUID(), part }))
   )
   // What the picked model reads, as in the message input.
   const kinds = useAttachableKinds(useSelectedModel())
   const attach = (files: Iterable<File>) => {
     void toAttachments(files, kinds).then(({ attachments }) =>
-      setParts((current) => [...current, ...attachments.map((attachment) => ({ id: attachment.id, part: attachmentPart(attachment) }))])
+      setParts((current) => [
+        ...current,
+        ...attachments.map((attachment) => ({
+          id: attachment.id,
+          part: attachmentPart(attachment)
+        }))
+      ])
     )
   }
   return (
@@ -167,10 +198,16 @@ function EditMessage({
       <PromptInputAttachments
         attachments={parts.flatMap(({ id, part }, index) => {
           if (part.type !== "image" && part.type !== "audio") return []
-          const src = mediaSrc(part.source as { type: string; value: string; mimeType?: string })
-          return src ? [{ id, kind: part.type, name: mediaName(part, index), src }] : []
+          const src = mediaSrc(
+            part.source as { type: string; value: string; mimeType?: string }
+          )
+          return src
+            ? [{ id, kind: part.type, name: mediaName(part, index), src }]
+            : []
         })}
-        onRemove={(id) => setParts((current) => current.filter((item) => item.id !== id))}
+        onRemove={(id) =>
+          setParts((current) => current.filter((item) => item.id !== id))
+        }
       />
       <PromptInputTextarea
         value={value}
@@ -178,7 +215,9 @@ function EditMessage({
         autoFocus
         onChange={(e) => setValue(e.target.value)}
         onPaste={(e) => {
-          const files = [...e.clipboardData.files].filter((file) => kinds.some((kind) => file.type.startsWith(`${kind}/`)))
+          const files = [...e.clipboardData.files].filter((file) =>
+            kinds.some((kind) => file.type.startsWith(`${kind}/`))
+          )
           if (files.length === 0) return
           e.preventDefault()
           attach(files)
@@ -188,7 +227,9 @@ function EditMessage({
         }}
       />
       <PromptInputToolbar>
-        {kinds.length > 0 && <PromptInputAddAttachment kinds={kinds} onAdd={attach} />}
+        {kinds.length > 0 && (
+          <PromptInputAddAttachment kinds={kinds} onAdd={attach} />
+        )}
         <Button size="sm" variant="danger" onPress={onDelete}>
           Delete
         </Button>
@@ -203,7 +244,12 @@ function EditMessage({
         <Button
           size="sm"
           isDisabled={!value.trim() && parts.length === 0}
-          onPress={() => onUpdate(value.trim(), parts.map((item) => item.part))}
+          onPress={() =>
+            onUpdate(
+              value.trim(),
+              parts.map((item) => item.part)
+            )
+          }
         >
           Update
         </Button>
@@ -218,7 +264,10 @@ function EditMessage({
  */
 export const awaitsNextStep = (message: UIMessage) => {
   const last = message.parts.at(-1)
-  return last?.type === "tool-result" || (last?.type === "tool-call" && last.output !== undefined)
+  return (
+    last?.type === "tool-result" ||
+    (last?.type === "tool-call" && last.output !== undefined)
+  )
 }
 
 /** Between a message's thinking parts' text, joined: a character no model writes. */
@@ -249,7 +298,9 @@ function AssistantMessage({ message }: { message: UIMessage }) {
   const liveText = isWriting && last?.type === "text" ? last.content : undefined
   // Its thinking parts' text, read on every render (a streaming part grows
   // in place) and joined, so the context only changes when the text does.
-  const thoughts = message.parts.flatMap((p) => (p.type === "thinking" ? [p.content] : [])).join(THOUGHT_BREAK)
+  const thoughts = message.parts
+    .flatMap((p) => (p.type === "thinking" ? [p.content] : []))
+    .join(THOUGHT_BREAK)
   const reply = useMemo(
     () => ({
       sources,
@@ -260,7 +311,15 @@ function AssistantMessage({ message }: { message: UIMessage }) {
       messageId: message.id,
       thinking: thoughts ? thoughts.split(THOUGHT_BREAK) : []
     }),
-    [sources, isRunning, hasAnswer, liveThinking, liveText, message.id, thoughts]
+    [
+      sources,
+      isRunning,
+      hasAnswer,
+      liveThinking,
+      liveText,
+      message.id,
+      thoughts
+    ]
   )
 
   return (
@@ -294,11 +353,16 @@ type SelectedPart = Parameters<typeof ChatUI.Part>[0]["part"] & {
 
 /** A tool call part's id; nothing for another part. */
 const callId = (part: SelectedPart) =>
-  part.key === "toolCall" ? (part as { part?: { id?: string } }).part?.id : undefined
+  part.key === "toolCall"
+    ? (part as { part?: { id?: string } }).part?.id
+    : undefined
 
 /** Whether a part is a call to a tool with its own widget (WIDGET_TOOLS). */
 const showsWidget = (part: SelectedPart | undefined) => {
-  const name = part?.key === "toolCall" ? (part as { part?: { name?: string } }).part?.name : undefined
+  const name =
+    part?.key === "toolCall"
+      ? (part as { part?: { name?: string } }).part?.name
+      : undefined
   return name !== undefined && Object.hasOwn(WIDGET_TOOLS, name)
 }
 
@@ -325,8 +389,14 @@ function MessageParts({ message }: { message: UIMessage }) {
         const groups: Array<Array<SelectedPart>> = []
         for (const part of shown) {
           const last = groups.at(-1)
-          const alone = (p: SelectedPart | undefined) => asks(p) || showsWidget(p)
-          if (part.key === "toolCall" && last?.[0]?.key === "toolCall" && !alone(part) && !alone(last[0])) {
+          const alone = (p: SelectedPart | undefined) =>
+            asks(p) || showsWidget(p)
+          if (
+            part.key === "toolCall" &&
+            last?.[0]?.key === "toolCall" &&
+            !alone(part) &&
+            !alone(last[0])
+          ) {
             last.push(part)
           } else {
             groups.push([part])
@@ -340,7 +410,9 @@ function MessageParts({ message }: { message: UIMessage }) {
               ))}
             </ToolGroup>
           ) : (
-            group.map((part, j) => <ChatUI.Part key={`${i}-${j}`} part={part} />)
+            group.map((part, j) => (
+              <ChatUI.Part key={`${i}-${j}`} part={part} />
+            ))
           )
         )
       }}
@@ -435,7 +507,10 @@ function ReplyActions({
           <Action label="More">
             <Ellipsis />
           </Action>
-          <Dropdown.Popover placement="bottom start" boundaryElement={safeAreaBoundary()}>
+          <Dropdown.Popover
+            placement="bottom start"
+            boundaryElement={safeAreaBoundary()}
+          >
             <Dropdown.Menu
               onAction={(key) => {
                 if (key === "export") downloadMarkdown(text)

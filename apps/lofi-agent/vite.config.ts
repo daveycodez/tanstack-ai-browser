@@ -1,4 +1,8 @@
-import { defaultClientConditions, defaultServerConditions, defineConfig } from "vite"
+import {
+  defaultClientConditions,
+  defaultServerConditions,
+  defineConfig
+} from "vite"
 import { devtools } from "@tanstack/devtools-vite"
 
 import { tanstackStart } from "@tanstack/react-start/plugin/vite"
@@ -20,7 +24,10 @@ const CROSS_ORIGIN_ISOLATION = {
  * (from jsDelivr, where Transformers.js points it) instead of the one that bundles it: the
  * bundled file is 26.9 MB, past Cloudflare Workers' 25 MiB limit per static asset.
  */
-const CONDITIONS = ["@tanstack-ai-browser/source", "onnxruntime-web-use-extern-wasm"]
+const CONDITIONS = [
+  "@tanstack-ai-browser/source",
+  "onnxruntime-web-use-extern-wasm"
+]
 
 const config = defineConfig({
   resolve: {
@@ -37,7 +44,13 @@ const config = defineConfig({
   // needs (the iOS app's dev build loads it through one: capacitor.config.ts).
   server: {
     host: true,
-    allowedHosts: [".local", ".ngrok.dev", ".ngrok.app", ".ngrok-free.app", ".trycloudflare.com"],
+    allowedHosts: [
+      ".local",
+      ".ngrok.dev",
+      ".ngrok.app",
+      ".ngrok-free.app",
+      ".trycloudflare.com"
+    ],
     // Cross-origin isolation, as in production (see src/start.ts).
     headers: CROSS_ORIGIN_ISOLATION
   },
