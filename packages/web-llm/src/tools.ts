@@ -32,6 +32,11 @@ const isObject = (value: unknown): value is Record<string, unknown> =>
  * the adapter reads the first) and how results come back. When to call a
  * tool, and how to answer, are the caller's system prompt's to say, as with
  * a model whose chat template lists its tools.
+ *
+ * The call's example names no parameters, as the prompt-api adapter's: there,
+ * shown `{"param1": "value1"}`, Gemini Nano copied it into a call to a tool
+ * with no inputs. Its arguments are `{}`, valid JSON as a copied call must be,
+ * and the words before it say `{}` is for a tool with no parameters.
  */
 function toolInstructions(tools: ReadonlyArray<Tool>) {
   const definitions = tools.map((tool) => ({ name: tool.name, description: tool.description, parameters: tool.inputSchema ?? { type: "object", properties: {} } }))
@@ -39,10 +44,10 @@ function toolInstructions(tools: ReadonlyArray<Tool>) {
   return `# Tools
 ${definitions.map((definition) => JSON.stringify(definition)).join("\n")}
 
-To call a tool, write one call as JSON in a \`\`\`tool_call fence:
+To call a tool, write one JSON object in a \`tool_call\` fence. Use the tool’s name and supply the arguments its schema requires. For a tool with no parameters, use an empty object:
 
 \`\`\`tool_call
-{"name": "tool_name", "arguments": {"param1": "value1", "param2": "value2"}}
+{"name": "tool_name", "arguments": {}}
 \`\`\`
 
 Tool results come back in a \`\`\`tool_result fence, a line of JSON each:

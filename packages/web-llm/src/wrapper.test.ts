@@ -312,6 +312,12 @@ test("tools by prompt: none sent to WebLLM, listed in the system prompt; a fence
   assert.ok(system && call && result)
   assert.ok(system.content.startsWith('Be brief.\n\n# Tools\n{"name":"get_weather"'), "the tools and their format, after the caller's")
   assert.match(system.content, /get_weather[\s\S]*```tool_result\n\{"name": "tool_name", "result": \{\.\.\.\}, "error": false, "id": "call_123"\}\n```$/)
+  // The call's example names no parameters to copy, and is valid JSON: `{}`, for a tool with no parameters.
+  assert.match(
+    system.content,
+    /To call a tool, write one JSON object in a `tool_call` fence\. Use the tool’s name and supply the arguments its schema requires\. For a tool with no parameters, use an empty object:\n\n```tool_call\n\{"name": "tool_name", "arguments": \{\}\}\n```/
+  )
+  assert.doesNotMatch(system.content, /param1|value1/)
   assert.doesNotMatch(system.content, /You are|helpful|If no tool|reasoning|Important/i)
   assert.match(call.content, /```tool_call\n\{"name":"get_weather","arguments":\{"city":"Paris"\},"id":"c1"\}/)
   assert.match(result.content, /```tool_result\n\{"name":"get_weather","result":\{"temp":3\}/)

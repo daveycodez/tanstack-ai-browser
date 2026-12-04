@@ -27,8 +27,47 @@ const PYTHON_CALL = /\[(\w+)\(/
 const isObject = (value: unknown): value is Record<string, unknown> =>
   !!value && typeof value === "object" && !Array.isArray(value)
 
-/** A tool's input schema, as far as a Python call's positional arguments need it. */
-type Schema = { properties?: Record<string, unknown>; required?: Array<string> }
+/** A tool's input schema, as far as a Python call's positional arguments and a copy of the schema's own keywords need it. */
+type Schema = { properties?: Record<string, unknown>; required?: Array<string>; additionalProperties?: unknown; patternProperties?: Record<string, unknown> }
+
+/**
+ * A call's arguments without keys that copy its tool's schema: a key the
+ * schema doesn't declare (in `properties` or by a `patternProperties`
+ * pattern) whose name and value are one of the schema's own top-level
+ * keywords, as `"required": ["edits"]` is, where the schema allows no other
+ * keys (`additionalProperties: false`). Gemini Nano (Chrome) copied the
+ * schema's `"required": ["edits"]` into an `edit_cards` call beside the right
+ * `edits`, and the schema's check then refused the whole call. Any other key
+ * the schema doesn't allow stays, for that check to report: a misspelled
+ * optional argument dropped would be a valid call that does something else.
+ * `dropped` says whether a key went.
+ */
+export function declaredArguments(tool: Pick<Tool, "inputSchema"> | undefined, args: unknown): { args: unknown; dropped: boolean } {
+  const schema = (tool?.inputSchema ?? {}) as Schema & Record<string, unknown>
+  if (schema.additionalProperties !== false || !isObject(args)) return { args, dropped: false }
+  const patterns = Object.keys(schema.patternProperties ?? {}).flatMap((pattern) => {
+    try {
+      return [new RegExp(pattern, "u")]
+    } catch {
+      return []
+    }
+  })
+  const declared = (key: string) => Object.hasOwn(schema.properties ?? {}, key) || patterns.some((pattern) => pattern.test(key))
+  const copied = (key: string, value: unknown) => Object.hasOwn(schema, key) && sameJson(schema[key], value)
+  const kept = Object.fromEntries(Object.entries(args).filter(([key, value]) => declared(key) || !copied(key, value)))
+  return { args: kept, dropped: Object.keys(kept).length !== Object.keys(args).length }
+}
+
+/** Whether two JSON values are equal: objects whatever their keys' order, arrays in order. */
+function sameJson(a: unknown, b: unknown): boolean {
+  if (Array.isArray(a) || Array.isArray(b)) return Array.isArray(a) && Array.isArray(b) && a.length === b.length && a.every((item, i) => sameJson(item, b[i]))
+  if (isObject(a) || isObject(b)) {
+    if (!isObject(a) || !isObject(b)) return false
+    const keys = Object.keys(a)
+    return keys.length === Object.keys(b).length && keys.every((key) => Object.hasOwn(b, key) && sameJson(a[key], b[key]))
+  }
+  return a === b
+}
 
 /** A tool's parameter names in Python signature order: the required ones, then the rest. */
 function parametersOf(tool: Pick<Tool, "inputSchema">): Array<string> {
@@ -43,6 +82,12 @@ function parametersOf(tool: Pick<Tool, "inputSchema">): Array<string> {
  * the adapter reads the first) and how results come back. When to call a
  * tool, and how to answer, are the caller's system prompt's to say, as with
  * a model whose chat template lists its tools.
+ *
+ * The call's example names no parameters: shown `{"param1": "value1"}`,
+ * Gemini Nano (Chrome) copied it, `{"param1":"mainboard"}` for a tool with no
+ * inputs, which failed the tool's schema. Its arguments are `{}`, valid JSON
+ * as a copied call must be (`{...}` would be read as text), and the words
+ * before it say `{}` is for a tool with no parameters.
  */
 function toolInstructions(tools: ReadonlyArray<Tool>) {
   const definitions = tools.map((tool) => ({ name: tool.name, description: tool.description, parameters: tool.inputSchema ?? { type: "object", properties: {} } }))
@@ -50,16 +95,16 @@ function toolInstructions(tools: ReadonlyArray<Tool>) {
   return `# Tools
 ${definitions.map((definition) => JSON.stringify(definition)).join("\n")}
 
-To call a tool, write one call as JSON in a \`\`\`tool_call fence:
+To call a tool, write one JSON object in a \`tool_call\` fence. Use the tool’s name and supply the arguments its schema requires. For a tool with no parameters, use an empty object:
 
 \`\`\`tool_call
-{"name": "tool_name", "arguments": {"param1": "value1", "param2": "value2"}}
+{"name": "tool_name", "arguments": {}}
 \`\`\`
 
 Tool results come back in a \`\`\`tool_result fence, a line of JSON each:
 
 \`\`\`tool_result
-{"name": "tool_name", "result": {...}, "error": false, "id": "call_123"}
+{"name": "tool_name", "result": {...}, "error": false}
 \`\`\``
 }
 
@@ -70,7 +115,14 @@ export function toolSystemPrompt(system: string, tools: ReadonlyArray<Tool>): st
   return system.trim() ? `${system.trim()}\n\n${instructions}` : instructions
 }
 
-/** Earlier tool calls in the conversation: JSON lines in a ```tool_call fence. */
+/**
+ * Earlier tool calls in the conversation: JSON lines in a ```tool_call fence,
+ * without their ids, as the results and the tools block's example are: shown
+ * them, Gemini Nano (Chrome) wrote an `"id"` into a call of its own, which a
+ * schema without other keys refused. A step reads one call; where a history
+ * calls one tool more than once in a message, its result lines name the
+ * call's arguments (`toolResultLine`).
+ */
 export function toolCallFence(calls: NonNullable<ModelMessage["toolCalls"]>): string {
   const lines = calls.map((call) => {
     let args: unknown
@@ -79,13 +131,18 @@ export function toolCallFence(calls: NonNullable<ModelMessage["toolCalls"]>): st
     } catch {
       args = call.function.arguments
     }
-    return JSON.stringify({ name: call.function.name, arguments: args, ...(call.id && { id: call.id }) })
+    return JSON.stringify({ name: call.function.name, arguments: args })
   })
   return `\`\`\`tool_call\n${lines.join("\n")}\n\`\`\``
 }
 
-/** A tool's result, a line of the ```tool_result fence: the JSON output (or text, or the error). */
-export function toolResultLine(id: string, name: string, content: string, error?: string): string {
+/**
+ * A tool's result, a line of the ```tool_result fence: the JSON output (or
+ * text, or the error), and the call's `args` where given (its tool was called
+ * more than once in a message: without ids, they tell its result from the
+ * others'), with its `position` in the message where another call has the same arguments.
+ */
+export function toolResultLine(name: string, content: string, error?: string, args?: unknown, position?: number): string {
   let result: unknown = error ?? content
   if (error === undefined) {
     try {
@@ -94,7 +151,7 @@ export function toolResultLine(id: string, name: string, content: string, error?
       // Plain text.
     }
   }
-  return JSON.stringify({ name, result: result ?? null, error: error !== undefined, ...(id && { id }) })
+  return JSON.stringify({ name, ...(position !== undefined && { call: position }), ...(args !== undefined && { arguments: args }), result: result ?? null, error: error !== undefined })
 }
 
 /** A step's tool results: a line each in one ```tool_result fence. */
@@ -104,28 +161,86 @@ export const toolResultFence = (lines: ReadonlyArray<string>) => `\`\`\`tool_res
 type ParameterNames = (tool: string) => ReadonlyArray<string> | undefined
 
 /**
+ * The brackets JSON text leaves open, as the closers it lacks (innermost
+ * first), past quoted text as `closing` reads it; undefined if it ends inside
+ * a string, closes a bracket it didn't open, or lacks none.
+ */
+function missingClosers(text: string) {
+  const pairs: Record<string, string> = { "[": "]", "{": "}" }
+  const stack: Array<string> = []
+  let quoted = false
+  for (let i = 0; i < text.length; i++) {
+    const c = text[i]
+    if (quoted) {
+      if (c === "\\") i++
+      else if (c === '"') quoted = false
+    } else if (c === '"') quoted = true
+    else if (pairs[c]) stack.push(pairs[c])
+    else if (c === "]" || c === "}") {
+      if (stack.pop() !== c) return undefined
+    }
+  }
+  return quoted || stack.length === 0 ? undefined : stack.reverse().join("")
+}
+
+/**
+ * A body of JSON lines, each a record: their values, or undefined if any
+ * line that isn't blank isn't JSON as written. A body with any other line
+ * (a call around its argument, `name (` or under a comment, or an object over
+ * several lines) isn't read a line at a time: the JSON on one of its lines
+ * would be read as the call, a call nested in another's arguments among them.
+ */
+function jsonLines(text: string): Array<unknown> | undefined {
+  const values: Array<unknown> = []
+  for (const line of text.split("\n")) {
+    if (!line.trim()) continue
+    const value = parseJson(line, false)
+    if (!value.ok) return undefined
+    values.push(value.value)
+  }
+  return values
+}
+
+/**
+ * JSON text as a value; else, with `repair`, where it only lacks closing
+ * brackets, the value with them added. Gemini Nano (Chrome) leaves off a
+ * nested call's last `}`, as in
+ * `{"name": "edit_deck", "arguments": {"add": [{"name": "Mountain", "copies": 3}]}`.
+ * Nothing but closers is added: text that ends in a comma, a key or a string
+ * was going on, and isn't repaired.
+ */
+function parseJson(text: string, repair: boolean): { ok: true; value: unknown } | { ok: false } {
+  try {
+    return { ok: true, value: JSON.parse(text) as unknown }
+  } catch {
+    // Repaired below, if closers are all it lacks.
+  }
+  const closers = repair ? missingClosers(text) : undefined
+  if (!closers) return { ok: false }
+  try {
+    return { ok: true, value: JSON.parse(text + closers) as unknown }
+  } catch {
+    return { ok: false }
+  }
+}
+
+/**
  * The first tool call in a fence's body: a JSON object (or an array of them,
  * or one per line) with `name` and `arguments` (or `parameters`), the
- * arguments possibly a JSON string; else, as the whole body, a Python call,
+ * arguments possibly a JSON string; the whole body's missing closing brackets
+ * are added (`parseJson`) unless `repair` is false; a body of lines is read
+ * a line at a time only when each line is JSON as written (`jsonLines`);
+ * else, as the whole body, a Python call,
  * `name(key="v")` (maybe in `print(…)` or brackets; positional arguments take
  * the tool's parameters in the order its method lists them), or
  * `call:name{key:value}`.
  */
-export function parseToolCall(body: string, parameterNames?: ParameterNames): ParsedToolCall | undefined {
+export function parseToolCall(body: string, parameterNames?: ParameterNames, repair = true): ParsedToolCall | undefined {
   const text = body.trim()
   const candidates: Array<unknown> = []
-  try {
-    const value = JSON.parse(text) as unknown
-    candidates.push(...(Array.isArray(value) ? value : [value]))
-  } catch {
-    for (const line of text.split("\n")) {
-      try {
-        candidates.push(JSON.parse(line) as unknown)
-      } catch {
-        // Not JSON.
-      }
-    }
-  }
+  const whole = parseJson(text, repair)
+  if (whole.ok) candidates.push(...(Array.isArray(whole.value) ? whole.value : [whole.value]))
+  else candidates.push(...(jsonLines(text) ?? []))
   for (const call of candidates) {
     if (!isObject(call) || typeof call.name !== "string" || !call.name) continue
     let args: unknown = call.arguments ?? call.parameters ?? {}
@@ -274,6 +389,16 @@ export function toolCallReader(tools?: ReadonlyArray<Pick<Tool, "name" | "inputS
   let call: ParsedToolCall | undefined
   // Text after the call, in the piece that closed it.
   let trailing = ""
+  // The call as read isn't the model's text: `end` added a fence's closing brackets, or keys copying its schema went.
+  let repaired = false
+
+  /** A call to one of `tools` (any, when not given), without keys that copy its schema's own keywords. */
+  const known = (parsed: ParsedToolCall | undefined): ParsedToolCall | undefined => {
+    if (!parsed || (names && !names.includes(parsed.name))) return undefined
+    const { args, dropped } = declaredArguments(tools?.find((t) => t.name === parsed.name), parsed.arguments)
+    if (dropped) repaired = true
+    return dropped ? { ...parsed, arguments: args } : parsed
+  }
 
   const read = (): string => {
     let shown = ""
@@ -299,8 +424,7 @@ export function toolCallReader(tools?: ReadonlyArray<Pick<Tool, "name" | "inputS
       const close = buffer.indexOf(start.end, start.start.length)
       if (close === -1) return shown
       const fence = buffer.slice(0, close + start.end.length)
-      const parsed = parseToolCall(start.python ? fence : fence.slice(start.start.length, close), parameterNames)
-      call = parsed && (!names || names.includes(parsed.name)) ? parsed : undefined
+      call = known(parseToolCall(start.python ? fence : fence.slice(start.start.length, close), parameterNames))
       buffer = buffer.slice(fence.length)
       start = undefined
       if (call) trailing = buffer
@@ -317,16 +441,32 @@ export function toolCallReader(tools?: ReadonlyArray<Pick<Tool, "name" | "inputS
     get trailing() {
       return trailing
     },
+    /**
+     * Whether the call isn't the model's own text, which a session holds:
+     * `end` added closing brackets to a fence the reply left open, or keys
+     * copying the tool's schema were dropped.
+     */
+    get repaired() {
+      return repaired
+    },
     push(piece: string): string {
       buffer += piece
       return read()
     },
-    end(): string {
+    /**
+     * The rest. `cut`: the adapter stopped the reply (at a token cap or
+     * budget), so an open fence's missing brackets aren't added: cut off
+     * mid-number, `"copies": 10` would be a call with `"copies": 1`.
+     */
+    end(cut = false): string {
       if (call) return ""
       if (start && !start.python) {
-        const parsed = parseToolCall(buffer.slice(start.start.length), parameterNames)
-        if (parsed && (!names || names.includes(parsed.name))) {
-          call = parsed
+        const body = buffer.slice(start.start.length)
+        const whole = known(parseToolCall(body, parameterNames, false))
+        const closed = whole || cut ? undefined : known(parseToolCall(body, parameterNames))
+        if (whole || closed) {
+          call = whole ?? closed
+          repaired ||= !!closed
           buffer = ""
           return ""
         }

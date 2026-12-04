@@ -412,6 +412,13 @@ export class PromptApiTextAdapter extends BaseTextAdapter<
     return session
   }
 
+  /** A clone of a session, which reports its own overflow to `onContextOverflow` as the session does. */
+  private async clone(session: LanguageModelSession, signal: AbortSignal | undefined) {
+    const clone = await session.clone(signal ? { signal } : undefined)
+    if (this.onContextOverflow) clone.addEventListener("contextoverflow", this.onContextOverflow)
+    return clone
+  }
+
   /**
    * The step's session and the messages to prompt it with: the thread's
    * kept session if the conversation goes on from what it holds (only the
@@ -453,7 +460,7 @@ export class PromptApiTextAdapter extends BaseTextAdapter<
     }
   }
 
-  /** Frees a step's session: a kept one stays for the thread unless the step failed. */
+  /** Frees a step's session: a kept one stays for the thread unless the step failed (or left it stale: `failed` too). */
   private end(key: string, session: Promise<LanguageModelSession>, kept: Kept | undefined, failed: boolean) {
     if (!kept) return close(session)
     kept.busy = false
@@ -574,13 +581,15 @@ export class PromptApiTextAdapter extends BaseTextAdapter<
   ): AsyncGenerator<string, Drafted> {
     const stop = new AbortController()
     const generation = signal ? AbortSignal.any([signal, stop.signal]) : stop.signal
-    const clone = await session.clone(signal ? { signal } : undefined)
+    const clone = await this.clone(session, signal)
     const cap = tokenCap(max)
     const budgeted = tokenCap(budget)
     const calls: Array<StepCall> = []
     let notes = ""
     let pieces = 0
     let capped = false
+    // The budget stopped the notes: the model didn't end them.
+    let spent = false
     try {
       for await (const raw of clone.promptStreaming(input, { signal: generation })) {
         pieces++
@@ -593,7 +602,8 @@ export class PromptApiTextAdapter extends BaseTextAdapter<
           if (shown) yield shown
         }
         capped = cap.reached()
-        if (reader?.call || capped || budgeted.reached()) {
+        spent = budgeted.reached()
+        if (reader?.call || capped || spent) {
           stop.abort()
           break
         }
@@ -607,7 +617,8 @@ export class PromptApiTextAdapter extends BaseTextAdapter<
     }
     if (reader) {
       // What the reader held back: text, unless it's a call in a fence the draft left open.
-      const rest = reader.end()
+      // Not repaired where the cap or the budget stopped it.
+      const rest = reader.end(capped || spent)
       notes += rest
       if (rest) yield rest
       if (reader.call) calls.push({ id: nextId("call"), ...reader.call })
@@ -670,6 +681,8 @@ export class PromptApiTextAdapter extends BaseTextAdapter<
 
     let step: Awaited<ReturnType<typeof this.begin>> | undefined
     let failed = false
+    // The thread's session holds a reply other than the one emitted: dropped at the end.
+    let stale = false
     // Stops the generation once a tool call is read.
     const stop = new AbortController()
     try {
@@ -712,7 +725,24 @@ export class PromptApiTextAdapter extends BaseTextAdapter<
         input = withWorkingNotes(before, noted.join("\n\n"))
         const replied = !draft.capped && draft.calls.length === 0
         read = appends ? [...step.input, ...(replied ? input : [])] : replied ? input : undefined
-        if (replied) replier = await session.clone(signal ? { signal } : undefined)
+        if (replied) replier = await this.clone(session, signal)
+      } else if (!native && options.messages.at(-1)?.role === "tool") {
+        // Tools by prompt, a step that brings a tool's results: the reply is
+        // asked for, as a thinking step's is (`withWorkingNotes`, without
+        // notes). The results are a user message, a ```tool_result fence, and
+        // without the ask Gemini Nano (Chrome) read them as the user speaking
+        // and called one tool after another, to the agent loop's cap. The ask
+        // is a clone's, as a thinking step's is: the thread's session reads
+        // the step's messages (`append`) and stays the thread's, holding no ask.
+        // A session no thread keeps is the step's alone: asked itself, no clone.
+        const appends = !!kept && typeof session.append === "function"
+        if (appends) {
+          if (step.input.length > 0) await session.append?.(step.input, signal ? { signal } : undefined)
+          if (kept) kept.seen = keys
+        }
+        input = withWorkingNotes(appends ? [] : step.input, "")
+        read = appends ? [...step.input, ...input] : input
+        if (kept) replier = await this.clone(session, signal)
       }
       // Tools by prompt: calls are read out of the text. Without tools, or with
       // the browser's own tool use, the text is all text.
@@ -766,7 +796,8 @@ export class PromptApiTextAdapter extends BaseTextAdapter<
         if (replier !== session) replier.destroy()
       }
       if (reader) {
-        yield* textEvents(reader.end())
+        // A reply the cap stopped isn't the model's end: its open fence isn't repaired.
+        yield* textEvents(reader.end(capped))
         // Text after the call, in the piece that closed it, is shown too.
         yield* textEvents(reader.trailing)
       }
@@ -779,8 +810,13 @@ export class PromptApiTextAdapter extends BaseTextAdapter<
       if (kept && calls.length === 0) kept.notes = undefined
       // A finished reply is in the session now, a native call included. One
       // stopped at a call by prompt isn't: Chrome drops a stopped turn whole,
-      // so the next step sends it. Nor is a thinking step's, written by a clone.
-      if (kept && !stop.signal.aborted && !step.thinking) {
+      // so the next step sends it. Nor is one a clone wrote: a thinking step's,
+      // or one asked for after a tool's results. A reply whose call needed
+      // its closing brackets added is in the session as the model wrote it,
+      // short of them and without the call's id: the session is dropped at
+      // the step's end, and the next step sends the call as read.
+      stale = !!kept && !stop.signal.aborted && !step.thinking && replier === session && !!reader?.repaired
+      if (kept && !stale && !stop.signal.aborted && !step.thinking && replier === session) {
         const toolCalls = calls.map((call) => ({ id: call.id, type: "function" as const, function: { name: call.name, arguments: JSON.stringify(call.arguments) } }))
         kept.seen = [...keys, messageKey({ role: "assistant", content: text, ...(toolCalls.length && { toolCalls }) })]
       }
@@ -832,7 +868,7 @@ export class PromptApiTextAdapter extends BaseTextAdapter<
         error: { message, ...(aborted && { code: "aborted" }) }
       }
     } finally {
-      if (step) this.end(step.key, Promise.resolve(step.session), step.kept, failed)
+      if (step) this.end(step.key, Promise.resolve(step.session), step.kept, failed || stale)
     }
   }
 
@@ -964,7 +1000,7 @@ export class PromptApiTextAdapter extends BaseTextAdapter<
         }
         input = withWorkingNotes(before, draft.notes)
         read = appends ? [...step.input, ...input] : input
-        answerer = await session.clone(signal ? { signal } : undefined)
+        answerer = await this.clone(session, signal)
       }
       const left = max === undefined ? undefined : max - (draft?.pieces ?? 0)
       let answer: Awaited<ReturnType<typeof this.constrained>>
