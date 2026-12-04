@@ -412,7 +412,7 @@ test("results of a tool called twice in a message name their call's arguments, s
   )
   const single = await toLanguageModelMessages([
     { role: "user", content: "Paris?" },
-    { role: "assistant", content: "", toolCalls: [calls[0]!] },
+    { role: "assistant", content: "", toolCalls: calls.slice(0, 1) },
     { role: "tool", toolCallId: "p", content: '{"temp":12}' }
   ])
   assert.equal(single.at(-1)?.content, '```tool_result\n{"name":"get_weather","result":{"temp":12},"error":false}\n```')
