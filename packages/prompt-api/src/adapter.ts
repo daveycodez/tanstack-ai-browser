@@ -460,7 +460,7 @@ export class PromptApiTextAdapter extends BaseTextAdapter<
     }
   }
 
-  /** Frees a step's session: a kept one stays for the thread unless the step failed. */
+  /** Frees a step's session: a kept one stays for the thread unless the step failed (or left it stale: `failed` too). */
   private end(key: string, session: Promise<LanguageModelSession>, kept: Kept | undefined, failed: boolean) {
     if (!kept) return close(session)
     kept.busy = false
@@ -681,6 +681,8 @@ export class PromptApiTextAdapter extends BaseTextAdapter<
 
     let step: Awaited<ReturnType<typeof this.begin>> | undefined
     let failed = false
+    // The thread's session holds a reply other than the one emitted: dropped at the end.
+    let stale = false
     // Stops the generation once a tool call is read.
     const stop = new AbortController()
     try {
@@ -732,14 +734,15 @@ export class PromptApiTextAdapter extends BaseTextAdapter<
         // and called one tool after another, to the agent loop's cap. The ask
         // is a clone's, as a thinking step's is: the thread's session reads
         // the step's messages (`append`) and stays the thread's, holding no ask.
-        const appends = typeof session.append === "function"
+        // A session no thread keeps is the step's alone: asked itself, no clone.
+        const appends = !!kept && typeof session.append === "function"
         if (appends) {
           if (step.input.length > 0) await session.append?.(step.input, signal ? { signal } : undefined)
           if (kept) kept.seen = keys
         }
         input = withWorkingNotes(appends ? [] : step.input, "")
         read = appends ? [...step.input, ...input] : input
-        replier = await this.clone(session, signal)
+        if (kept) replier = await this.clone(session, signal)
       }
       // Tools by prompt: calls are read out of the text. Without tools, or with
       // the browser's own tool use, the text is all text.
@@ -808,8 +811,12 @@ export class PromptApiTextAdapter extends BaseTextAdapter<
       // A finished reply is in the session now, a native call included. One
       // stopped at a call by prompt isn't: Chrome drops a stopped turn whole,
       // so the next step sends it. Nor is one a clone wrote: a thinking step's,
-      // or one asked for after a tool's results.
-      if (kept && !stop.signal.aborted && !step.thinking && replier === session) {
+      // or one asked for after a tool's results. A reply whose call needed
+      // its closing brackets added is in the session as the model wrote it,
+      // short of them and without the call's id: the session is dropped at
+      // the step's end, and the next step sends the call as read.
+      stale = !!kept && !stop.signal.aborted && !step.thinking && replier === session && !!reader?.repaired
+      if (kept && !stale && !stop.signal.aborted && !step.thinking && replier === session) {
         const toolCalls = calls.map((call) => ({ id: call.id, type: "function" as const, function: { name: call.name, arguments: JSON.stringify(call.arguments) } }))
         kept.seen = [...keys, messageKey({ role: "assistant", content: text, ...(toolCalls.length && { toolCalls }) })]
       }
@@ -861,7 +868,7 @@ export class PromptApiTextAdapter extends BaseTextAdapter<
         error: { message, ...(aborted && { code: "aborted" }) }
       }
     } finally {
-      if (step) this.end(step.key, Promise.resolve(step.session), step.kept, failed)
+      if (step) this.end(step.key, Promise.resolve(step.session), step.kept, failed || stale)
     }
   }
 

@@ -325,6 +325,8 @@ export function toolCallReader(tools?: ReadonlyArray<Pick<Tool, "name" | "inputS
   let call: ParsedToolCall | undefined
   // Text after the call, in the piece that closed it.
   let trailing = ""
+  // The call `end` read from a fence left open needed its closing brackets added.
+  let repaired = false
 
   const read = (): string => {
     let shown = ""
@@ -368,6 +370,14 @@ export function toolCallReader(tools?: ReadonlyArray<Pick<Tool, "name" | "inputS
     get trailing() {
       return trailing
     },
+    /**
+     * Whether the call `end` read from a fence the reply left open needed
+     * closing brackets: the model's own text, which a session holds, isn't
+     * the call as read.
+     */
+    get repaired() {
+      return repaired
+    },
     push(piece: string): string {
       buffer += piece
       return read()
@@ -380,9 +390,13 @@ export function toolCallReader(tools?: ReadonlyArray<Pick<Tool, "name" | "inputS
     end(cut = false): string {
       if (call) return ""
       if (start && !start.python) {
-        const parsed = parseToolCall(buffer.slice(start.start.length), parameterNames, !cut)
-        if (parsed && (!names || names.includes(parsed.name))) {
-          call = parsed
+        const body = buffer.slice(start.start.length)
+        const known = (parsed: ParsedToolCall | undefined) => (parsed && (!names || names.includes(parsed.name)) ? parsed : undefined)
+        const whole = known(parseToolCall(body, parameterNames, false))
+        const closed = whole || cut ? undefined : known(parseToolCall(body, parameterNames))
+        if (whole || closed) {
+          call = whole ?? closed
+          repaired = !!closed
           buffer = ""
           return ""
         }

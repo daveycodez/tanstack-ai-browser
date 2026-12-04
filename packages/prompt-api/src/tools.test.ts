@@ -96,6 +96,15 @@ test("a fenced call short of a closing bracket is the call, closed or left open;
   }
   assert.deepEqual(readWith(["Adding.\n```tool_call\n", body, "\n```"]), { shown: "Adding.\n", call: editDeck })
   assert.deepEqual(readWith(["```tool_call\n" + body]), { shown: "", call: editDeck })
+  // `repaired` says the open fence's call needed brackets; a whole one didn't.
+  const open = toolCallReader([{ name: "edit_deck" }])
+  open.push("```tool_call\n" + body)
+  open.end()
+  assert.equal(open.repaired, true)
+  const whole = toolCallReader([{ name: "edit_deck" }])
+  whole.push("```tool_call\n" + body + "}")
+  whole.end()
+  assert.deepEqual([whole.call, whole.repaired], [editDeck, false])
   // Cut off by the adapter (`end(true)`), an open fence's brackets aren't added.
   const cut = toolCallReader([{ name: "edit_deck" }])
   assert.equal(cut.push("```tool_call\n" + body), "")

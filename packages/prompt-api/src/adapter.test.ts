@@ -1547,3 +1547,52 @@ test("clones report an overflow to onContextOverflow too: a reply after a tool's
   assert.equal(control.prompts[0].session, control.clones[0])
   assert.deepEqual(overflows, ["contextoverflow"])
 })
+
+test("a call repaired at the reply's end isn't what the session holds: the thread's session starts over, and the next step sends the call as read", async () => {
+  const adapter = promptApiText("text")
+  const asked = { role: "user", content: "Weather in Paris?" }
+  control.pieces = ["```tool_call\n", '{"name": "get_weather", "arguments": {"city": "Paris"}']
+  const chunks = await step(adapter, [asked], { tools: [weather] })
+  const end = chunks.find((c) => c.type === "TOOL_CALL_END")
+  assert.deepEqual(end?.input, { city: "Paris" })
+  assert.equal(control.destroyed, 1, "the session holds the call as the model wrote it, so it's closed")
+  control.pieces = ["Sunny."]
+  const id = String(end?.toolCallId)
+  await step(
+    adapter,
+    [
+      asked,
+      { role: "assistant", content: "", toolCalls: [{ id, type: "function", function: { name: "get_weather", arguments: '{"city":"Paris"}' } }] },
+      { role: "tool", toolCallId: id, content: '{"temperature":20}' }
+    ],
+    { tools: [weather] }
+  )
+  assert.equal(control.creates.length, 2, "a new session")
+  const sent = control.appends[0].input as Array<{ role: string; content: string }>
+  assert.equal(control.appends[0].session, control.sessions[1])
+  assert.equal(sent[1].content, `\`\`\`tool_call\n{"name":"get_weather","arguments":{"city":"Paris"},"id":"${id}"}\n\`\`\``, "the call as read, with its id")
+
+  // A whole call in a fence left open (Edge's Aion) needs no repair: the session goes on.
+  Object.assign(control, { creates: [], destroyed: 0 })
+  control.pieces = ["```tool_call\n", '{"name": "get_weather", "arguments": {"city": "Paris"}}']
+  await step(adapter, [asked], { tools: [weather], threadId: "whole" })
+  assert.equal(control.destroyed, 0)
+})
+
+test("promptCache retention none: a step after a tool's results asks the step's own session for the reply, with no clone", async () => {
+  await run({
+    tools: [weather],
+    promptCache: { retention: "none" },
+    messages: [
+      { role: "user", content: "Weather in Paris?" },
+      { role: "assistant", content: "", toolCalls: [{ id: "c1", type: "function", function: { name: "get_weather", arguments: '{"city":"Paris"}' } }] },
+      { role: "tool", toolCallId: "c1", content: '{"temperature":20}' }
+    ]
+  })
+  assert.equal(control.clones.length, 0)
+  assert.equal(control.appends.length, 0)
+  assert.equal(control.prompts[0].session, control.sessions[0])
+  const input = control.prompts[0].input as Array<{ role: string; content: string }>
+  assert.deepEqual(input.map((m) => m.role), ["user", "assistant", "user", "user"])
+  assert.deepEqual(input.at(-1), { role: "user", content: "Now reply." })
+})
