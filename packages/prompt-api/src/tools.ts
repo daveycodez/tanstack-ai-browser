@@ -27,8 +27,23 @@ const PYTHON_CALL = /\[(\w+)\(/
 const isObject = (value: unknown): value is Record<string, unknown> =>
   !!value && typeof value === "object" && !Array.isArray(value)
 
-/** A tool's input schema, as far as a Python call's positional arguments need it. */
-type Schema = { properties?: Record<string, unknown>; required?: Array<string> }
+/** A tool's input schema, as far as a Python call's positional arguments and its declared keys need it. */
+type Schema = { properties?: Record<string, unknown>; required?: Array<string>; additionalProperties?: unknown }
+
+/**
+ * A call's arguments with only the keys its tool's schema declares, where the
+ * schema allows no others (`additionalProperties: false`); as they are
+ * otherwise. Gemini Nano (Chrome) copied the schema's own `"required":
+ * ["edits"]` into an `edit_cards` call beside the right `edits`, and the
+ * schema's check then refused the whole call. `dropped` says whether a key went.
+ */
+export function declaredArguments(tool: Pick<Tool, "inputSchema"> | undefined, args: unknown): { args: unknown; dropped: boolean } {
+  const schema = (tool?.inputSchema ?? {}) as Schema
+  if (schema.additionalProperties !== false || !isObject(args)) return { args, dropped: false }
+  const declared = Object.keys(schema.properties ?? {})
+  const kept = Object.fromEntries(Object.entries(args).filter(([key]) => declared.includes(key)))
+  return { args: kept, dropped: Object.keys(kept).length !== Object.keys(args).length }
+}
 
 /** A tool's parameter names in Python signature order: the required ones, then the rest. */
 function parametersOf(tool: Pick<Tool, "inputSchema">): Array<string> {
@@ -338,8 +353,16 @@ export function toolCallReader(tools?: ReadonlyArray<Pick<Tool, "name" | "inputS
   let call: ParsedToolCall | undefined
   // Text after the call, in the piece that closed it.
   let trailing = ""
-  // The call `end` read from a fence left open needed its closing brackets added.
+  // The call as read isn't the model's text: `end` added a fence's closing brackets, or keys its schema doesn't declare went.
   let repaired = false
+
+  /** A call to one of `tools` (any, when not given), with only the keys its schema declares where it allows no others. */
+  const known = (parsed: ParsedToolCall | undefined): ParsedToolCall | undefined => {
+    if (!parsed || (names && !names.includes(parsed.name))) return undefined
+    const { args, dropped } = declaredArguments(tools?.find((t) => t.name === parsed.name), parsed.arguments)
+    if (dropped) repaired = true
+    return dropped ? { ...parsed, arguments: args } : parsed
+  }
 
   const read = (): string => {
     let shown = ""
@@ -365,8 +388,7 @@ export function toolCallReader(tools?: ReadonlyArray<Pick<Tool, "name" | "inputS
       const close = buffer.indexOf(start.end, start.start.length)
       if (close === -1) return shown
       const fence = buffer.slice(0, close + start.end.length)
-      const parsed = parseToolCall(start.python ? fence : fence.slice(start.start.length, close), parameterNames)
-      call = parsed && (!names || names.includes(parsed.name)) ? parsed : undefined
+      call = known(parseToolCall(start.python ? fence : fence.slice(start.start.length, close), parameterNames))
       buffer = buffer.slice(fence.length)
       start = undefined
       if (call) trailing = buffer
@@ -384,9 +406,9 @@ export function toolCallReader(tools?: ReadonlyArray<Pick<Tool, "name" | "inputS
       return trailing
     },
     /**
-     * Whether the call `end` read from a fence the reply left open needed
-     * closing brackets: the model's own text, which a session holds, isn't
-     * the call as read.
+     * Whether the call isn't the model's own text, which a session holds:
+     * `end` added closing brackets to a fence the reply left open, or keys
+     * the tool's schema doesn't declare were dropped.
      */
     get repaired() {
       return repaired
@@ -404,12 +426,11 @@ export function toolCallReader(tools?: ReadonlyArray<Pick<Tool, "name" | "inputS
       if (call) return ""
       if (start && !start.python) {
         const body = buffer.slice(start.start.length)
-        const known = (parsed: ParsedToolCall | undefined) => (parsed && (!names || names.includes(parsed.name)) ? parsed : undefined)
         const whole = known(parseToolCall(body, parameterNames, false))
         const closed = whole || cut ? undefined : known(parseToolCall(body, parameterNames))
         if (whole || closed) {
           call = whole ?? closed
-          repaired = !!closed
+          repaired ||= !!closed
           buffer = ""
           return ""
         }

@@ -282,3 +282,57 @@ test("the system prompt is the caller's, then the tools and their format, with n
   assert.equal(toolResultLine("c1", "get_weather", "", "no such city"), '{"name":"get_weather","result":"no such city","error":true,"id":"c1"}')
   assert.equal(toolResultFence(["a", "b"]), "```tool_result\na\nb\n```")
 })
+
+const editCards = {
+  name: "edit_cards",
+  description: "",
+  inputSchema: {
+    type: "object",
+    properties: { edits: { type: "array", items: { type: "object", properties: { action: { type: "string" }, card: { type: "string" } } } } },
+    required: ["edits"],
+    additionalProperties: false
+  }
+}
+
+/** The call a reader for `tools` reads from these pieces, and whether it says the call isn't the model's text. */
+function readWith(tools: Parameters<typeof toolCallReader>[0], pieces: Array<string>) {
+  const reader = toolCallReader(tools)
+  for (const piece of pieces) {
+    reader.push(piece)
+    if (reader.call) break
+  }
+  reader.end()
+  return { call: reader.call, repaired: reader.repaired }
+}
+
+const edits = [{ action: "add", card: "Thoughtseize", count: 1, board: "mainboard" }]
+
+test("a key the schema doesn't declare is dropped where it allows no others: Gemini Nano's copied \"required\"", () => {
+  const { call, repaired } = readWith([editCards], [`\`\`\`tool_call\n${JSON.stringify({ name: "edit_cards", arguments: { edits, required: ["edits"] } })}\n\`\`\``])
+  assert.deepEqual(call, { name: "edit_cards", arguments: { edits } })
+  assert.equal(repaired, true)
+})
+
+test("schema keywords copied into the arguments go too", () => {
+  const args = { type: "object", properties: { edits: {} }, edits, additionalProperties: false }
+  const { call } = readWith([editCards], [`\`\`\`tool_call\n${JSON.stringify({ name: "edit_cards", arguments: args })}\n\`\`\``])
+  assert.deepEqual(call?.arguments, { edits })
+})
+
+test("a call left in an open fence has its undeclared keys dropped too", () => {
+  const { call, repaired } = readWith([editCards], [`\`\`\`tool_call\n${JSON.stringify({ name: "edit_cards", arguments: { edits, required: ["edits"] } })}`])
+  assert.deepEqual(call?.arguments, { edits })
+  assert.equal(repaired, true)
+})
+
+test("a schema that allows other keys keeps them, and the call is the model's text", () => {
+  const { call, repaired } = readWith([weather], [`\`\`\`tool_call\n${JSON.stringify({ name: "get_weather", arguments: { city: "Paris", unit: "celsius" } })}\n\`\`\``])
+  assert.deepEqual(call?.arguments, { city: "Paris", unit: "celsius" })
+  assert.equal(repaired, false)
+})
+
+test("a call with only declared keys is as written", () => {
+  const { call, repaired } = readWith([editCards], [`\`\`\`tool_call\n${JSON.stringify({ name: "edit_cards", arguments: { edits } })}\n\`\`\``])
+  assert.deepEqual(call?.arguments, { edits })
+  assert.equal(repaired, false)
+})
