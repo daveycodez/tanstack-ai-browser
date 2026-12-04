@@ -19,7 +19,8 @@
  * session's own conversation is changed, another session takes its place
  * where one must, and a response can't be told not to call tools),
  * `aftertool=off` (no notes after a tool's results: those steps run without
- * reasoning).
+ * reasoning), `skip=<n>` (leaves out the first n runs, to go on with a run that
+ * stopped partway).
  */
 import { chat } from "@tanstack/ai"
 import type { ModelMessage } from "@tanstack/ai"
@@ -277,6 +278,8 @@ async function main() {
     (globalThis as { __afmToolTestsQuery?: string }).__afmToolTestsQuery ?? ""
   )
   const runs = Number(query.get("runs") ?? 3)
+  // Runs to leave out from the start: a run that stopped partway goes on from where it got to.
+  let skip = Number(query.get("skip") ?? 0)
   const wanted = query.get("cases")?.split(",").filter(Boolean)
   const cases = wanted
     ? CASES.filter((c) => wanted.includes(c.name) || wanted.includes(c.group))
@@ -353,6 +356,10 @@ async function main() {
   const tally = new Map<string, { passed: number; total: number }>()
   for (const test of cases) {
     for (let run = 1; run <= runs; run++) {
+      if (skip > 0) {
+        skip -= 1
+        continue
+      }
       const passed = await runCase(
         adapter,
         test,
