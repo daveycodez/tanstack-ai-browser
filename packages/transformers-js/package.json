@@ -1,6 +1,6 @@
 {
   "name": "@tanstack-ai-browser/transformers-js",
-  "version": "0.3.4",
+  "version": "0.3.5",
   "description": "TanStack AI adapter for Transformers.js models running in the browser on WebGPU, or on a server",
   "license": "MIT",
   "author": "daveycodez",
@@ -54,7 +54,7 @@
     "@tanstack/ai": "^1.0.0"
   },
   "devDependencies": {
-    "@tanstack/ai": "1.4.0",
+    "@tanstack/ai": "1.11.0",
     "esbuild": "0.28.2"
   },
   "dependencies": {

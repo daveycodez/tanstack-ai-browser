@@ -14,13 +14,22 @@ import type { ModelMessage, ReasoningRequest, TextOptions } from "@tanstack/ai"
 import { resolveReasoning } from "@tanstack/ai/adapter-internals"
 import { OpenAIBaseChatCompletionsTextAdapter } from "@tanstack/openai-base"
 import type { OpenAIClientLike } from "@tanstack/openai-base"
-import type { WllamaCompat } from "@wllama/wllama/esm/index.js"
+import type { WllamaCompat } from "@wllama/wllama"
 
 import { llamaAudio } from "./audio.js"
 import { availability, loadModel, unloadModel } from "./client.js"
-import type { Availability, DownloadProgressCallback, LoadSettings } from "./client.js"
+import type {
+  Availability,
+  DownloadProgressCallback,
+  LoadSettings
+} from "./client.js"
 import { listed, modelMeta } from "./catalog.js"
-import type { Sampling, WllamaChatModel, WllamaModel, WllamaModelReasoningByName } from "./catalog.js"
+import type {
+  Sampling,
+  WllamaChatModel,
+  WllamaModel,
+  WllamaModelReasoningByName
+} from "./catalog.js"
 
 export type WllamaConfig = {
   /**
@@ -41,7 +50,7 @@ export type WllamaConfig = {
   wasmUrl?: string
   /**
    * Where wllama's compat build (for Safari: `@wllama/wllama-compat`'s
-   * `wasm/wllama.wasm` and `wasm/wllama.js`) is served, passed to
+   * `wasm/wllama.wasm`, which holds its worker's code) is served, passed to
    * `Wllama.setCompat`. By default, wllama's: the same version on jsDelivr.
    */
   compat?: WllamaCompat
@@ -101,25 +110,39 @@ export type WllamaTextModelOptions = {
 }
 
 /** A model's reasoning levels: a listed model's, none for a listed one that doesn't reason, else the switch. */
-type ResolveReasoning<TModel extends string> = TModel extends keyof WllamaModelReasoningByName
-  ? WllamaModelReasoningByName[TModel]
-  : TModel extends WllamaChatModel
-    ? never
-    : { levels: "off" | "high"; budget: true }
+type ResolveReasoning<TModel extends string> =
+  TModel extends keyof WllamaModelReasoningByName
+    ? WllamaModelReasoningByName[TModel]
+    : TModel extends WllamaChatModel
+      ? never
+      : { levels: "off" | "high"; budget: true }
 
 /** The switch for a model the catalog doesn't list: the chat template's `enable_thinking`. */
-const UNLISTED_REASONING = { levels: { off: "false", high: "true" }, budget: true } as const
+const UNLISTED_REASONING = {
+  levels: { off: "false", high: "true" },
+  budget: true
+} as const
 
 /** A model's reasoning levels: the catalog's, or the switch for one it doesn't list. */
-const reasoningOf = (model: WllamaModel) => (listed(model) ? modelMeta(model).reasoning : UNLISTED_REASONING)
+const reasoningOf = (model: WllamaModel) =>
+  listed(model) ? modelMeta(model).reasoning : UNLISTED_REASONING
 
-type MetadataByModality = { text: unknown; image: unknown; audio: unknown; video: unknown; document: unknown }
+type MetadataByModality = {
+  text: unknown
+  image: unknown
+  audio: unknown
+  video: unknown
+  document: unknown
+}
 
 /** The base adapter's conversion of a message part to a Chat Completions one. */
-type ConvertContentPart = OpenAIBaseChatCompletionsTextAdapter<string>["convertContentPart"]
+type ConvertContentPart =
+  OpenAIBaseChatCompletionsTextAdapter<string>["convertContentPart"]
 
 /** A Chat Completions request, as the base adapter writes it. */
-type CreateParams = Parameters<OpenAIClientLike["chat"]["completions"]["create"]>[0]
+type CreateParams = Parameters<
+  OpenAIClientLike["chat"]["completions"]["create"]
+>[0]
 
 /**
  * The chat template's `enable_thinking` for a request, through llama.cpp's
@@ -146,19 +169,30 @@ function thinkingKwargs(
  * template thinks (asked for, or a model that always thinks), else its
  * own. None for a model the catalog doesn't list: llama.cpp's defaults.
  */
-function cardSampling(request: ReasoningRequest | undefined, model: WllamaModel): Partial<Sampling> {
+function cardSampling(
+  request: ReasoningRequest | undefined,
+  model: WllamaModel
+): Partial<Sampling> {
   if (!listed(model)) return {}
   const meta = modelMeta(model)
   const value = resolveReasoning(request, meta.reasoning)?.value
-  const thinking = value !== undefined ? value === "true" : !!meta.reasoning && !("off" in meta.reasoning.levels)
+  const thinking =
+    value !== undefined
+      ? value === "true"
+      : !!meta.reasoning && !("off" in meta.reasoning.levels)
   return (thinking && meta.thinkingSampling) || meta.sampling
 }
 
 /** What a URL holds: a data URL's bytes, or those the page fetches. */
-const bytesAt = async (url: string, signal?: AbortSignal) => (await fetch(url, { ...(signal && { signal }) })).arrayBuffer()
+const bytesAt = async (url: string, signal?: AbortSignal) =>
+  (await fetch(url, { ...(signal && { signal }) })).arrayBuffer()
 
 /** A Chat Completions part that names its media by URL. */
-type MediaPart = { type?: string; image_url?: { url: string }; audio_url?: { url: string } }
+type MediaPart = {
+  type?: string
+  image_url?: { url: string }
+  audio_url?: { url: string }
+}
 
 /**
  * A request's messages with each image and audio clip as its bytes: wllama
@@ -166,7 +200,10 @@ type MediaPart = { type?: string; image_url?: { url: string }; audio_url?: { url
  * where the request has an `image_url` or an `audio_url` (a data URL here,
  * or one the page can fetch). Audio llama.cpp can't decode goes as WAV.
  */
-async function withMediaBytes(messages: unknown, signal?: AbortSignal): Promise<unknown> {
+async function withMediaBytes(
+  messages: unknown,
+  signal?: AbortSignal
+): Promise<unknown> {
   if (!Array.isArray(messages)) return messages
   return Promise.all(
     messages.map(async (message: { content?: unknown }) => {
@@ -174,10 +211,16 @@ async function withMediaBytes(messages: unknown, signal?: AbortSignal): Promise<
       const content = await Promise.all(
         message.content.map(async (part: MediaPart) => {
           if (part.type === "image_url" && part.image_url) {
-            return { type: "image", data: await bytesAt(part.image_url.url, signal) }
+            return {
+              type: "image",
+              data: await bytesAt(part.image_url.url, signal)
+            }
           }
           if (part.type === "audio_url" && part.audio_url) {
-            return { type: "audio", data: await llamaAudio(await bytesAt(part.audio_url.url, signal)) }
+            return {
+              type: "audio",
+              data: await llamaAudio(await bytesAt(part.audio_url.url, signal))
+            }
           }
           return part
         })
@@ -192,18 +235,42 @@ async function withMediaBytes(messages: unknown, signal?: AbortSignal): Promise<
  * settings (at once when it's loaded with them) and goes to wllama's
  * `createChatCompletion`.
  */
-function clientFor(model: WllamaModel, settings: LoadSettings, onDownloadProgress?: DownloadProgressCallback): OpenAIClientLike {
-  const create = async (body: Record<string, unknown>, options?: { signal?: AbortSignal | null }) => {
+function clientFor(
+  model: WllamaModel,
+  settings: LoadSettings,
+  onDownloadProgress?: DownloadProgressCallback
+): OpenAIClientLike {
+  const create = async (
+    body: Record<string, unknown>,
+    options?: { signal?: AbortSignal | null }
+  ) => {
     const signal = options?.signal ?? undefined
-    const wllama = await loadModel(model, settings, { ...(onDownloadProgress && { onDownloadProgress }), ...(signal && { signal }) })
+    const wllama = await loadModel(model, settings, {
+      ...(onDownloadProgress && { onDownloadProgress }),
+      ...(signal && { signal })
+    })
     const messages = await withMediaBytes(body.messages, signal)
-    return wllama.createChatCompletion({ ...body, messages, ...(signal && { abortSignal: signal }) } as never)
+    return wllama.createChatCompletion({
+      ...body,
+      messages,
+      ...(signal && { abortSignal: signal })
+    } as never)
   }
-  return { baseURL: "wllama:", chat: { completions: { create } } } as unknown as OpenAIClientLike
+  return {
+    baseURL: "wllama:",
+    chat: { completions: { create } }
+  } as unknown as OpenAIClientLike
 }
 
 /** The settings a model loads with, from the adapter's config. */
-const loadSettings = ({ contextLength, wasmUrl, compat, threads, gpu, debug }: WllamaConfig): LoadSettings => ({
+const loadSettings = ({
+  contextLength,
+  wasmUrl,
+  compat,
+  threads,
+  gpu,
+  debug
+}: WllamaConfig): LoadSettings => ({
   ...(contextLength !== undefined && { contextLength }),
   ...(wasmUrl && { wasmUrl }),
   ...(compat && { compat }),
@@ -223,11 +290,17 @@ const toolsAsGiven = ({ tools }: TextOptions) =>
   tools && {
     tools: tools.map(({ name, description, inputSchema }) => ({
       type: "function" as const,
-      function: { name, description, parameters: inputSchema ?? { type: "object", properties: {} } }
+      function: {
+        name,
+        description,
+        parameters: inputSchema ?? { type: "object", properties: {} }
+      }
     }))
   }
 
-export class WllamaTextAdapter<TModel extends WllamaModel> extends OpenAIBaseChatCompletionsTextAdapter<
+export class WllamaTextAdapter<
+  TModel extends WllamaModel
+> extends OpenAIBaseChatCompletionsTextAdapter<
   TModel,
   WllamaTextModelOptions,
   ReadonlyArray<"text" | "image" | "audio">,
@@ -245,10 +318,17 @@ export class WllamaTextAdapter<TModel extends WllamaModel> extends OpenAIBaseCha
 
   constructor(config: WllamaConfig, model: TModel) {
     const settings = loadSettings(config)
-    super(model, "wllama", clientFor(model, settings, config.onDownloadProgress), { strictFallbackWarning: false })
+    super(
+      model,
+      "wllama",
+      clientFor(model, settings, config.onDownloadProgress),
+      { strictFallbackWarning: false }
+    )
     this.settings = settings
     this.onDownloadProgress = config.onDownloadProgress
-    this.inputModalities = listed(model) ? modelMeta(model).supports.input : ["text"]
+    this.inputModalities = listed(model)
+      ? modelMeta(model).supports.input
+      : ["text"]
   }
 
   /**
@@ -267,7 +347,12 @@ export class WllamaTextAdapter<TModel extends WllamaModel> extends OpenAIBaseCha
    * Resolves to this adapter; rejects if it can't load (fine to leave
    * unawaited). `chat()` doesn't need it: its first call loads the model.
    */
-  create(options: { onDownloadProgress?: DownloadProgressCallback; signal?: AbortSignal } = {}): Promise<this> {
+  create(
+    options: {
+      onDownloadProgress?: DownloadProgressCallback
+      signal?: AbortSignal
+    } = {}
+  ): Promise<this> {
     const own = this.onDownloadProgress
     const theirs = options.onDownloadProgress
     const ready = loadModel(this.model, this.settings, {
@@ -292,27 +377,51 @@ export class WllamaTextAdapter<TModel extends WllamaModel> extends OpenAIBaseCha
    * had no thinking to write back. Which of it the model reads is the template's to say (LFM3's and
    * Qwen3.5's: the turn in progress, so a tool call's thinking on the step with its result; earlier turns' not).
    */
-  protected override convertMessage(message: ModelMessage): CreateParams["messages"][number] {
+  protected override convertMessage(
+    message: ModelMessage
+  ): CreateParams["messages"][number] {
     const converted = super.convertMessage(message)
-    const thinking = message.role === "assistant" ? (message.thinking ?? []).map((thought) => thought.content).join("") : ""
-    return thinking ? Object.assign(converted, { reasoning_content: thinking }) : converted
+    const thinking =
+      message.role === "assistant"
+        ? (message.thinking ?? []).map((thought) => thought.content).join("")
+        : ""
+    return thinking
+      ? Object.assign(converted, { reasoning_content: thinking })
+      : converted
   }
 
   /** The request, with `modelOptions` as given over the model card's sampling, the tools as given, and the chat template's thinking switch. */
-  protected override mapOptionsToRequest(options: TextOptions): CreateParams & { stream: true } {
-    const modelOptions = options.modelOptions as WllamaTextModelOptions | undefined
+  protected override mapOptionsToRequest(
+    options: TextOptions
+  ): CreateParams & { stream: true } {
+    const modelOptions = options.modelOptions as
+      WllamaTextModelOptions | undefined
     const settings = {
       ...cardSampling(options.reasoning, this.model),
       ...modelOptions,
       ...(options.promptCache?.retention === "none" && { cache_prompt: false })
     }
-    const request = super.mapOptionsToRequest({ ...options, modelOptions: settings, reasoning: undefined })
-    return Object.assign(request, toolsAsGiven(options), thinkingKwargs(options.reasoning, this.model, modelOptions?.chat_template_kwargs))
+    const request = super.mapOptionsToRequest({
+      ...options,
+      modelOptions: settings,
+      reasoning: undefined
+    })
+    return Object.assign(
+      request,
+      toolsAsGiven(options),
+      thinkingKwargs(
+        options.reasoning,
+        this.model,
+        modelOptions?.chat_template_kwargs
+      )
+    )
   }
 
   /** llama.cpp streams thinking as `reasoning_content`. */
   protected override extractReasoning(chunk: unknown) {
-    const text = (chunk as { choices?: Array<{ delta?: { reasoning_content?: string } }> }).choices?.[0]?.delta?.reasoning_content
+    const text = (
+      chunk as { choices?: Array<{ delta?: { reasoning_content?: string } }> }
+    ).choices?.[0]?.delta?.reasoning_content
     return text ? { text } : undefined
   }
 
@@ -321,17 +430,24 @@ export class WllamaTextAdapter<TModel extends WllamaModel> extends OpenAIBaseCha
    * audio only as base64 in two formats, and the client reads the bytes of
    * either kind from a URL (a data URL for base64).
    */
-  protected override convertContentPart(part: Parameters<ConvertContentPart>[0]): ReturnType<ConvertContentPart> {
+  protected override convertContentPart(
+    part: Parameters<ConvertContentPart>[0]
+  ): ReturnType<ConvertContentPart> {
     if (part.type !== "audio") return super.convertContentPart(part)
     const { source } = part
     if (source.type === "file") {
-      throw new Error("wllama takes audio as data or URLs, not as uploaded files.")
+      throw new Error(
+        "wllama takes audio as data or URLs, not as uploaded files."
+      )
     }
     const url =
       source.type === "data" && !source.value.startsWith("data:")
         ? `data:${source.mimeType || "application/octet-stream"};base64,${source.value}`
         : source.value
-    return { type: "audio_url", audio_url: { url } } as unknown as ReturnType<ConvertContentPart>
+    return {
+      type: "audio_url",
+      audio_url: { url }
+    } as unknown as ReturnType<ConvertContentPart>
   }
 
   /**
@@ -339,7 +455,9 @@ export class WllamaTextAdapter<TModel extends WllamaModel> extends OpenAIBaseCha
    * rewrite of the output schema, and so no widened nulls to undo in tool
    * calls' arguments.
    */
-  protected override makeStructuredOutputCompatibleWithMap(schema: Record<string, unknown>) {
+  protected override makeStructuredOutputCompatibleWithMap(
+    schema: Record<string, unknown>
+  ) {
     return { schema, nullWideningMap: undefined }
   }
 }

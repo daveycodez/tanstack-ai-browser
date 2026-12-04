@@ -16,7 +16,7 @@ const dirty =
     encoding: "utf8"
   }).trim().length > 0
 
-export default defineConfig({
+export default defineConfig(({ isPreview }) => ({
   define: {
     __CHESS_BENCH_REVISION__: JSON.stringify(
       `${revision}${dirty ? "-dirty" : ""}`
@@ -32,10 +32,18 @@ export default defineConfig({
   },
   worker: { format: "es" },
   plugins: [
-    cloudflare({ viteEnvironment: { name: "ssr" } }),
+    cloudflare({
+      viteEnvironment: { name: "ssr" },
+      // No Workers debugger in preview servers, which include the one the
+      // prerender starts: the plugin picks the first free port from 9229 up
+      // and binds it later, so builds running in parallel can pick the same
+      // port, and the loser's server answers every page with a 500
+      // (EADDRINUSE). `vite dev` keeps the debugger.
+      inspectorPort: isPreview ? false : undefined
+    }),
     tanstackStart({
       prerender: { enabled: true, crawlLinks: true, failOnError: true }
     }),
     react()
   ]
-})
+}))

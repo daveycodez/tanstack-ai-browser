@@ -1,6 +1,6 @@
 {
   "name": "@tanstack-ai-browser/mediapipe",
-  "version": "0.3.4",
+  "version": "0.3.5",
   "description": "TanStack AI embedding adapter for Google's MediaPipe TextEmbedder (Universal Sentence Encoder) in the browser",
   "license": "MIT",
   "author": "daveycodez",
@@ -54,7 +54,7 @@
     "@tanstack/ai": "^1.0.0"
   },
   "devDependencies": {
-    "@tanstack/ai": "1.4.0"
+    "@tanstack/ai": "1.11.0"
   },
   "dependencies": {
     "@mediapipe/tasks-text": "1.2.3"

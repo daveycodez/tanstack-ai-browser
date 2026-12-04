@@ -1,6 +1,6 @@
 {
   "name": "@tanstack-ai-browser/wllama",
-  "version": "0.3.4",
+  "version": "0.3.5",
   "description": "TanStack AI adapter for GGUF models running in the browser with wllama (llama.cpp in WebAssembly)",
   "license": "MIT",
   "author": "daveycodez",
@@ -49,17 +49,17 @@
     "name": "wllama"
   },
   "peerDependencies": {
-    "@tanstack/ai": "^1.0.0"
+    "@tanstack/ai": "^1.10.1"
   },
   "devDependencies": {
-    "@tanstack/ai": "1.4.0",
+    "@tanstack/ai": "1.11.0",
     "esbuild": "0.28.2"
   },
   "scripts": {
     "test": "node --import @swc-node/register/esm-register --test \"src/**/*.test.ts\""
   },
   "dependencies": {
-    "@tanstack/openai-base": "^1.0.4",
-    "@wllama/wllama": "3.13.0"
+    "@tanstack/openai-base": "^1.1.3",
+    "@wllama/wllama": "4.0.0"
   }
 }

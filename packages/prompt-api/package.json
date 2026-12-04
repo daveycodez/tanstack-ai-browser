@@ -1,6 +1,6 @@
 {
   "name": "@tanstack-ai-browser/prompt-api",
-  "version": "0.3.4",
+  "version": "0.3.5",
   "description": "TanStack AI adapter for the browser's built-in language model (the Prompt API: Gemini Nano in Chrome, Aion-1.1-Instruct in Edge)",
   "license": "MIT",
   "author": "daveycodez",
@@ -56,7 +56,7 @@
     "@tanstack/ai": "^1.0.0"
   },
   "devDependencies": {
-    "@tanstack/ai": "1.4.0",
+    "@tanstack/ai": "1.11.0",
     "esbuild": "0.28.2"
   }
 }

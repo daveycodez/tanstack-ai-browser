@@ -1,6 +1,6 @@
 {
   "name": "@tanstack-ai-browser/mlkit",
-  "version": "0.3.4",
+  "version": "0.3.5",
   "description": "TanStack AI adapter for Gemini Nano on Android, through ML Kit's GenAI Prompt API (Android's AICore), with its native tool calling: a Capacitor plugin for Android",
   "license": "MIT",
   "author": "daveycodez",
@@ -64,11 +64,11 @@
     "test": "node --import @swc-node/register/esm-register --test \"src/**/*.test.ts\""
   },
   "peerDependencies": {
-    "@capacitor/core": "^8.0.0",
+    "@capacitor/core": "^9.0.0",
     "@tanstack/ai": "^1.2.0"
   },
   "devDependencies": {
-    "@capacitor/core": "^8.6.2",
-    "@tanstack/ai": "1.4.0"
+    "@capacitor/core": "^9.0.0",
+    "@tanstack/ai": "1.11.0"
   }
 }
