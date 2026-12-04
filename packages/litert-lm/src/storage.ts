@@ -1,6 +1,6 @@
 /**
  * Downloaded models, kept in the page's Cache Storage: LiteRT-LM's web
- * runtime (0.19) streams a model from its URL on every load and stores
+ * runtime streams a model from its URL on every load and stores
  * nothing itself. A model is stored whole or not at all (a cache entry only
  * appears once its body is written), under the URL it was downloaded from,
  * which for a Hugging Face model names the commit: a later version of the

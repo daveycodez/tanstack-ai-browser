@@ -92,7 +92,7 @@ Messages are text. An image or audio part ends the run with the code `unsupporte
 
 ## Stored models
 
-`@litert-lm/core` 0.19 streams a model from its URL on every load and stores nothing. The adapter downloads the file once into the page's Cache Storage (the cache named `MODEL_CACHE`), reporting its progress, and loads the engine from there afterwards, offline too. A model is stored whole or not at all, under the URL it came from; for a Hugging Face model that URL names the commit the repository was at. What a name resolved to is kept per backend, since the backend picks the file. An interrupted download starts over.
+The adapter downloads a model once into the page's Cache Storage (the cache named `MODEL_CACHE`), reporting its progress, and loads the engine from there afterwards, offline too. `@litert-lm/core` itself streams a model from its URL on every load and stores nothing. A model is stored whole or not at all, under the URL it came from; for a Hugging Face model that URL names the commit the repository was at. What a name resolved to is kept per backend, since the backend picks the file. An interrupted download starts over.
 
 Where a page has no Cache Storage, the runtime gets the model's URL and streams it itself.
 
