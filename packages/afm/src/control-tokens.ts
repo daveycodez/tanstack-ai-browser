@@ -1,0 +1,86 @@
+/**
+ * Control tokens of a model's own call format, out of what the adapter passes
+ * on.
+ *
+ * AFM 3 Core (an iPhone on iOS 27), asked for notes before its reply, at times
+ * writes the call it means to make out in them, as text in its own call
+ * format, string delimiters and all:
+ * `add_to_cart{items:[{name:<ctrl46>apple<ctrl46>,quantity:2}]}`. The reply's
+ * prompt hands the notes back (`thoughtsPrompt`), and the real call that
+ * follows copied them into its arguments, the brackets gone: items named
+ * "ctrl46applectrl46", a folder "ctrl46notesctrl46". Through the afm device
+ * suite at reasoning minimal, the notes had them in 7 of 24 runs, and a call's
+ * arguments in 1 of those 7. Letting the notes' response call tools didn't
+ * stop it: with the framework free to take the call, the model still wrote it
+ * out in the notes. AFM 3 Core Advanced (a Mac) never did either.
+ *
+ * So the tokens come out of the notes before they're shown or handed back,
+ * and out of a call's string values before the call is passed on.
+ */
+
+/** A control token as the framework writes it into text: `<ctrl46>`. */
+const TOKEN = /<ctrl\d+>/g
+/** The start of a token at a piece of text's end, which the next piece may finish. */
+const PARTIAL = /<(?:c(?:t(?:r(?:l\d*)?)?)?)?$/
+/** A string value wrapped in one token on each side, its brackets gone: "ctrl46applectrl46". */
+const WRAPPED = /^ctrl(\d+)([\s\S]*)ctrl\1$/
+
+/** `text` without control tokens. */
+export const withoutControlTokens = (text: string) => text.replace(TOKEN, "")
+
+/**
+ * A stream's pieces without control tokens: `push` gives each piece's text to
+ * pass on, holding back a token's start until the next piece finishes it or
+ * shows it isn't one, and `flush` gives what's held at the end.
+ */
+export function controlTokenFilter() {
+  let held = ""
+  return {
+    push(piece: string) {
+      const text = held + piece
+      const at = text.search(PARTIAL)
+      held = at === -1 ? "" : text.slice(at)
+      return withoutControlTokens(at === -1 ? text : text.slice(0, at))
+    },
+    flush() {
+      const rest = held
+      held = ""
+      return rest
+    }
+  }
+}
+
+/** A string value without control tokens: inside it, or wrapped around it. */
+function cleaned(value: string): string {
+  const unwrapped = value.replace(WRAPPED, "$2")
+  return withoutControlTokens(unwrapped)
+}
+
+function walk(value: unknown): unknown {
+  if (typeof value === "string") return cleaned(value)
+  if (Array.isArray(value)) return value.map(walk)
+  if (value && typeof value === "object")
+    return Object.fromEntries(
+      Object.entries(value).map(([key, item]) => [key, walk(item)])
+    )
+  return value
+}
+
+/**
+ * A call's arguments (JSON) without control tokens in their string values.
+ * Arguments that have none, or that aren't JSON, are returned as the model
+ * wrote them.
+ */
+export function argumentsWithoutControlTokens(json: string): string {
+  if (!json.includes("ctrl")) return json
+  let parsed: unknown
+  try {
+    parsed = JSON.parse(json)
+  } catch {
+    return json
+  }
+  const repaired = walk(parsed)
+  return JSON.stringify(repaired) === JSON.stringify(parsed)
+    ? json
+    : JSON.stringify(repaired)
+}

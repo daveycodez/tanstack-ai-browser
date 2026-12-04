@@ -35,6 +35,11 @@ import type {
   StructuredOutputResult
 } from "@tanstack/ai/adapters"
 
+import {
+  argumentsWithoutControlTokens,
+  controlTokenFilter,
+  withoutControlTokens
+} from "./control-tokens.js"
 import { contentText, toNativeMessages } from "./messages.js"
 import { AFM_MODEL_REASONING } from "./model-meta.js"
 import type { AfmChatModel, AfmModelReasoningByName } from "./model-meta.js"
@@ -273,12 +278,19 @@ let ids = 0
 const nextId = (prefix: string) =>
   `${prefix}_${Date.now().toString(36)}_${(ids++).toString(36)}`
 
-/** The model's tool calls, as the events `chat()` runs them from. */
+/**
+ * The model's tool calls, as the events `chat()` runs them from: their
+ * arguments without control tokens copied into them (control-tokens.ts).
+ */
 function* toolCallChunks(
-  calls: ReadonlyArray<{ id: string; name: string; arguments: string }>,
+  made: ReadonlyArray<{ id: string; name: string; arguments: string }>,
   parentMessageId: string,
   model: string
 ): Generator<AdapterYieldChunk> {
+  const calls = made.map((call) => ({
+    ...call,
+    arguments: argumentsWithoutControlTokens(call.arguments)
+  }))
   for (const [index, call] of calls.entries()) {
     yield {
       type: EventType.TOOL_CALL_START,
@@ -715,7 +727,7 @@ export class AfmTextAdapter extends BaseTextAdapter<
       const respond = async (
         prompt: string,
         tokens: number | undefined,
-        toolCallingMode: "required" | undefined
+        toolCallingMode: "required" | "disallowed" | undefined
       ) => {
         const queue = new EventQueue()
         thread.turn += 1
@@ -746,6 +758,19 @@ export class AfmTextAdapter extends BaseTextAdapter<
       // the turn's reply is done (`thread.thought`).
       const reasoningId = nextId("reasoning")
       let notes = ""
+      // The notes as the model wrote them (`notes`), and as they're shown and handed on: without control
+      // tokens (control-tokens.ts).
+      const shown = controlTokenFilter()
+      const showNote = function* (delta: string): Generator<AdapterYieldChunk> {
+        if (!delta) return
+        yield {
+          type: EventType.REASONING_MESSAGE_CONTENT,
+          messageId: reasoningId,
+          delta,
+          model,
+          timestamp: timestamp()
+        }
+      }
       const noteEvents = function* (
         delta: string
       ): Generator<AdapterYieldChunk> {
@@ -766,16 +791,11 @@ export class AfmTextAdapter extends BaseTextAdapter<
           }
         }
         notes += delta
-        yield {
-          type: EventType.REASONING_MESSAGE_CONTENT,
-          messageId: reasoningId,
-          delta,
-          model,
-          timestamp: timestamp()
-        }
+        yield* showNote(shown.push(delta))
       }
       const endNotes = function* (): Generator<AdapterYieldChunk> {
         if (!notes) return
+        yield* showNote(shown.flush())
         yield {
           type: EventType.REASONING_MESSAGE_END,
           messageId: reasoningId,
@@ -874,7 +894,7 @@ export class AfmTextAdapter extends BaseTextAdapter<
             await respond(
               draftPrompt(undefined, draftInstruction(options.messages, takes)),
               draftTokens,
-              undefined
+              "disallowed"
             )
           )
         } else {
@@ -897,16 +917,12 @@ export class AfmTextAdapter extends BaseTextAdapter<
           await respond(
             draftPrompt(message, draftInstruction(options.messages, takes)),
             draftTokens,
-            undefined
+            "disallowed"
           )
         )
       }
-      // The notes' response may call tools, on every OS: told it mustn't (iOS/macOS 27's "disallowed"), AFM 3 Core
-      // wrote the call out in the notes instead, in its own call format, string delimiters and all
-      // (`add_to_cart{items:[{name:<ctrl46>apple<ctrl46>,…`), and the call that followed copied them into its
-      // arguments ("ctrl46applectrl46"): 4 to 6 of 40 runs on an iPhone. Asked for notes, it rarely calls.
       if (drafted?.type === "toolCalls") {
-        // A call the notes' response made all the same is the step's.
+        // A call the notes' response made all the same (before iOS/macOS 27 the framework can't be told not to) is the step's.
         first = drafted
       } else if (drafted) {
         draftUsage = drafted.usage
@@ -944,7 +960,9 @@ export class AfmTextAdapter extends BaseTextAdapter<
           if (thread.thought) thread.thought.prompts -= 1
         }
         await respond(
-          takes ? thoughtsPrompt(message, notes) : REPLY_PROMPT,
+          takes
+            ? thoughtsPrompt(message, withoutControlTokens(notes))
+            : REPLY_PROMPT,
           left,
           toolCallingModeOf(options)
         )

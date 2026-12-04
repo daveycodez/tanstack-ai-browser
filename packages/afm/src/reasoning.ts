@@ -34,10 +34,9 @@
  *   session that had read it took 0.76 s). So the notes stay where the model
  *   wrote them, and `REPLY_PROMPT` asks for the reply. A tool's results need a
  *   new session anyway, to hold them: that one is made without the turn's asks
- *   so far, with the user's message, the notes and the calls.
- *
- * On every OS the notes' response may call a tool, and that call is then the
- * step's.
+ *   so far, with the user's message, the notes and the calls. The framework
+ *   also can't be told not to call tools there, so the notes' response can
+ *   come back as a tool call, which is then the step's.
  *
  * The two were tried the other way round on that iPad (AFM 2 Core, 42 cases
  * with tools): handed its notes back in a prompt, in a new session each time,
@@ -89,12 +88,9 @@ import type { ModelMessage } from "@tanstack/ai"
  * search four times over, its notes the same each time. As it is, none of 32
  * turns made more than three calls.
  *
- * "Don't call tools" stays: without it the model called more (a tool in 2 of
- * 10 turns that needed none, and two turns that never finished searching).
- * The notes' response isn't kept from calling, though (iOS 27 could keep it):
- * kept from it, AFM 3 Core wrote the call out in its notes in its own call
- * format, control tokens and all, and the call after copied them (see the
- * adapter's `chatStream`). A call it makes is the step's.
+ * "Don't call tools" stays, though iOS 27 keeps the notes' response from
+ * calling: without it the model called more (a tool in 2 of 10 turns that
+ * needed none, and two turns that never finished searching).
  *
  * AFM 2 Core's ask is for a sentence or two of thinking: what the user wants
  * and whether it will answer directly or call a tool, and after a tool's

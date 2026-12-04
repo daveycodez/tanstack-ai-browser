@@ -5,8 +5,8 @@
  * takes as `native`: the adapter's own source stays as it is, and `json.json`
  * (or `adapter`) is what it does itself.
  *
- * The adapter's draft is the response to its labelled prompt (`Instructions:`,
- * then `Message:`), or the instruction alone.
+ * The adapter's draft is the response with tool calling "disallowed"; its
+ * prompt is `{"message", "instructions"}` as JSON, or the instruction alone.
  * It then takes the draft back out of the session, and the reply is the next
  * response: to `{"message", "thoughts"}`.
  */
@@ -129,7 +129,7 @@ export function shaped(native: AfmNative, name: string): AfmNative {
       return native.deleteSession(options)
     },
     respond(call) {
-      if (call.prompt.startsWith("Instructions:\n")) {
+      if (call.options?.toolCallingMode === "disallowed") {
         let asked: Draft = { message: undefined, instructions: call.prompt }
         try {
           const parsed = JSON.parse(call.prompt) as Partial<Draft>

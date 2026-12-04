@@ -1,0 +1,63 @@
+import assert from "node:assert/strict"
+import { test } from "node:test"
+
+import {
+  argumentsWithoutControlTokens,
+  controlTokenFilter,
+  withoutControlTokens
+} from "./control-tokens.js"
+
+test("control tokens come out of text, wherever they are", () => {
+  assert.equal(
+    withoutControlTokens(
+      "add_to_cart{items:[{name:<ctrl46>apple<ctrl46>,quantity:2}]}"
+    ),
+    "add_to_cart{items:[{name:apple,quantity:2}]}"
+  )
+  assert.equal(withoutControlTokens("No tokens <here>."), "No tokens <here>.")
+})
+
+test("a stream's pieces lose their control tokens, a token split between pieces too", () => {
+  const filter = controlTokenFilter()
+  const pieces = ["name:<ct", "rl46>apple<", "ctrl46>, 2 <c", "at>"]
+  const out =
+    pieces.map((piece) => filter.push(piece)).join("") + filter.flush()
+  assert.equal(out, "name:apple, 2 <cat>")
+  const ending = controlTokenFilter()
+  assert.equal(ending.push("less than <ctr"), "less than ")
+  assert.equal(ending.flush(), "<ctr", "an unfinished start at the end is text")
+})
+
+test("a call's string values lose control tokens copied into them; other arguments stay as the model wrote them", () => {
+  assert.equal(
+    argumentsWithoutControlTokens(
+      '{"items":[{"quantity":2,"name":"ctrl46applectrl46"},{"quantity":3,"name":"ctrl46bananactrl46"}]}'
+    ),
+    '{"items":[{"quantity":2,"name":"apple"},{"quantity":3,"name":"banana"}]}'
+  )
+  assert.equal(
+    argumentsWithoutControlTokens('{"folder":"ctrl46notesctrl46"}'),
+    '{"folder":"notes"}'
+  )
+  assert.equal(
+    argumentsWithoutControlTokens(
+      '{"changes":[{"card":{"name":"<ctrl46>Thoughtseize<ctrl46>"}}]}'
+    ),
+    '{"changes":[{"card":{"name":"Thoughtseize"}}]}'
+  )
+  const untouched = '{ "city": "Paris", "keys": "ctrl46 then ctrl47" }'
+  assert.equal(
+    argumentsWithoutControlTokens(untouched),
+    untouched,
+    "no token: as written, spaces and all"
+  )
+  assert.equal(
+    argumentsWithoutControlTokens('{"key":"ctrl46"}'),
+    '{"key":"ctrl46"}',
+    "not wrapped: a value of its own"
+  )
+  assert.equal(
+    argumentsWithoutControlTokens("{not json ctrl46"),
+    "{not json ctrl46"
+  )
+})

@@ -113,10 +113,10 @@ A structured answer (`chat({ outputSchema, reasoning: "high" })`) thinks first t
 
 **At the message**
 
-- **iOS/macOS 27**: the notes and their prompt are taken out of the session's own transcript, which keeps what it has read, and the reply is to the message again with the notes under it (`Message:`, then `Notes:`).
-- **Before 27**, a session's transcript can't be changed and a session can't be copied, so the notes stay where the model wrote them and `Now reply.` asks for the reply.
+- **iOS/macOS 27**: the notes' prompt is answered with tool calling disallowed. The notes and their prompt are then taken out of the session's own transcript, which keeps what it has read, and the reply is to the message again with the notes under it (`Message:`, then `Notes:`).
+- **Before 27**, a session's transcript can't be changed and a session can't be copied, so the notes stay where the model wrote them and `Now reply.` asks for the reply. The framework can't be told not to call tools there, so the notes' response can come back as a tool call, which is then the step's call.
 
-On every OS the notes' response may call a tool, and that call is then the step's call. iOS/macOS 27 could keep it from calling, but kept from it, AFM 3 Core wrote the call out in its notes in its own call format, control tokens and all (`add_to_cart{items:[{name:<ctrl46>apple<ctrl46>,…`), and the real call after copied them into its arguments.
+AFM 3 Core at times writes the call it means to make out in its notes, as text in its own call format, with the control tokens that delimit its strings (`add_to_cart{items:[{name:<ctrl46>apple<ctrl46>,…`), and the real call after copied them into its arguments ("ctrl46applectrl46"). The tokens come out of the notes before they're shown or handed back, and out of a call's string values before the call is passed on.
 
 **At a tool's results**
 

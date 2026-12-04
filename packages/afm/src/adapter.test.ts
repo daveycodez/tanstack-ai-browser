@@ -1176,11 +1176,10 @@ test("reasoning high: the thread's session drafts working notes with tool callin
   )
   assert.deepEqual([draft.turn, reply.turn], [1, 2])
   assert.equal(draft.prompt, drafting("Weather in Paris?", asked))
-  assert.deepEqual(
-    draft.options,
-    { temperature: 0.2 },
-    "the notes may call a tool: kept from it, the model writes the call out in them"
-  )
+  assert.deepEqual(draft.options, {
+    temperature: 0.2,
+    toolCallingMode: "disallowed"
+  })
   assert.equal(reply.prompt, REPLY_PROMPT)
   assert.deepEqual(reply.options, { temperature: 0.2 })
   // The step's tokens are both responses', the notes' as reasoning tokens.
@@ -1725,8 +1724,8 @@ test("a tool's results get notes of their own (iOS/macOS 27): the response is en
   const responds = editing.named("respond") as Array<Respond>
   assert.equal(
     responds[2].options.toolCallingMode,
-    undefined,
-    "the notes may call a tool"
+    "disallowed",
+    "notes call no tool"
   )
   assert.deepEqual(
     editing.named("finishToolCalls"),
@@ -1749,87 +1748,56 @@ test("a tool's results get notes of their own (iOS/macOS 27): the response is en
 })
 
 for (const level of ["minimal", "high"] as const) {
-  test(`at reasoning ${level}, iOS/macOS 27's notes may call a tool: the call is the step's, as the model made it, and its results get notes`, async () => {
+  test(`at reasoning ${level}, control tokens the notes write out come out of them, and out of the call that copied them`, async () => {
     const editing = new EditingNative()
-    const CART_CALL = {
-      id: "c1",
-      name: "add_to_cart",
-      arguments: '{"items":[{"name":"apple","quantity":2}]}'
-    }
+    // AFM 3 Core's notes with the call written out in its own format, a token split between two deltas,
+    // then the call, its arguments copied from the notes.
+    const written =
+      "Add them. add_to_cart{items:[{name:<ctrl46>apple<ctrl46>,quantity:2}]}"
     editing.replies = [
       [
-        { type: "delta", text: "They want apples in the cart." },
+        { type: "delta", text: "Add them. add_to_cart{items:[{name:<ct" },
+        { type: "delta", text: "rl46>apple<ctrl46>,quantity:2}]}" },
+        { type: "done", text: written }
+      ],
+      [
         {
           type: "toolCalls",
-          calls: [CART_CALL],
-          usage: { inputTokens: 100, outputTokens: 12 }
+          calls: [
+            {
+              id: "c1",
+              name: "add_to_cart",
+              arguments: '{"items":[{"quantity":2,"name":"ctrl46applectrl46"}]}'
+            }
+          ]
         }
-      ],
-      [{ type: "done", text: "Two apples are in the cart." }],
-      [{ type: "done", text: "Added two apples." }]
+      ]
     ]
     const cart = {
       name: "add_to_cart",
       description: "Adds items to the cart",
       inputSchema: { type: "object", properties: { items: { type: "array" } } }
     }
-    const adapter = afmText({ native: editing })
-    const reasoning = { reasoning: { level, summary: true } }
-    const messages = [user("Add 2 apples to my cart")]
-    const called = await run(adapter, { ...reasoning, tools: [cart], messages })
-    assert.equal(reasoningIn(called), "They want apples in the cart.")
-    assert.equal(called.at(-1)?.finishReason, "tool_calls")
-    const args = called
-      .filter((c) => c.type === "TOOL_CALL_ARGS")
-      .map((c) => c.delta)
-      .join("")
-    assert.equal(
-      args,
-      CART_CALL.arguments,
-      "the arguments the model wrote, from a call it made"
-    )
-
-    const withCart = [
-      ...messages,
-      {
-        role: "assistant",
-        content: "",
-        toolCalls: [
-          {
-            id: "c1",
-            type: "function",
-            function: { name: "add_to_cart", arguments: CART_CALL.arguments }
-          }
-        ]
-      },
-      { role: "tool", toolCallId: "c1", content: '{"added":2}' }
-    ]
-    const answered = await run(adapter, {
-      ...reasoning,
+    const chunks = await run(afmText({ native: editing }), {
+      reasoning: { level, summary: true },
       tools: [cart],
-      messages: withCart
+      messages: [user("Add 2 apples to my cart")]
     })
-    assert.equal(reasoningIn(answered), "Two apples are in the cart.")
-    assert.equal(textIn(answered), "Added two apples.")
+    const clean = "Add them. add_to_cart{items:[{name:apple,quantity:2}]}"
+    assert.equal(reasoningIn(chunks), clean, "the notes as shown")
     const responds = editing.named("respond") as Array<Respond>
-    // Neither the notes at the message nor those at the results are kept from calling (the source of the
-    // `<ctrl46>` call text in AFM 3 Core's notes): the step's own mode, none here.
-    assert.deepEqual(
-      responds.map((r) => r.options.toolCallingMode),
-      [undefined, undefined, undefined]
+    assert.equal(
+      responds[1].prompt,
+      `Message:\nAdd 2 apples to my cart\n\nNotes:\n${clean}`,
+      "the notes as handed back"
     )
-    assert.deepEqual(shaping(editing), [
-      ["respond", drafting("Add 2 apples to my cart", messages, true)],
-      ["finishToolCalls", '{"added":2}'],
-      ["respond", `Instructions:\n${AFTER_TOOL}`],
-      ["trimTranscript", 2],
-      ["respond", "Notes:\nTwo apples are in the cart."],
-      // The message's notes prompt, which made the call, and the reply's: the turn's two, then the message alone.
-      ["rewriteTurn", 2]
-    ])
-    assert.deepEqual(
-      editing.named("rewriteTurn").map((r) => r.prompt),
-      ["Add 2 apples to my cart"]
+    const args = chunks.find((c) => c.type === "TOOL_CALL_ARGS")
+    assert.equal(args?.delta, '{"items":[{"quantity":2,"name":"apple"}]}')
+    const end = chunks.find((c) => c.type === "TOOL_CALL_END")
+    assert.deepEqual(end?.input, { items: [{ quantity: 2, name: "apple" }] })
+    assert.ok(
+      !JSON.stringify(chunks).includes("ctrl"),
+      "no token anywhere in the step's events"
     )
   })
 }
