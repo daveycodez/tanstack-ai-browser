@@ -83,6 +83,16 @@ function toolResult(content: string): Array<LanguageModelToolResultContent> {
 }
 
 /** Earlier calls' arguments, as an object (the Prompt API's `LanguageModelToolCall` takes one). */
+/** JSON text for a value with every object's keys sorted: equal values, equal text. */
+function canonical(value: unknown): string {
+  if (Array.isArray(value)) return `[${value.map(canonical).join(",")}]`
+  if (value && typeof value === "object") {
+    const entries = Object.entries(value as Record<string, unknown>).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
+    return `{${entries.map(([key, item]) => `${JSON.stringify(key)}:${canonical(item)}`).join(",")}}`
+  }
+  return JSON.stringify(value) ?? "null"
+}
+
 function argumentsOf(json: string): Record<string, unknown> {
   try {
     const value = JSON.parse(json || "{}") as unknown
@@ -105,14 +115,18 @@ export async function toLanguageModelMessages(
 ): Promise<Array<LanguageModelMessage>> {
   const out: Array<LanguageModelMessage> = []
   const toolNames = new Map<string, string>()
-  // A call's arguments where its tool is called more than once in the message: its result line names them, the
-  // one link to its call without ids.
-  const repeated = new Map<string, unknown>()
+  // Where a tool is called more than once in a message, its result lines link back to their calls without ids:
+  // by the call's arguments, and by its place in the message (1 for the first call) where another call to the
+  // tool has the same arguments.
+  const repeated = new Map<string, { args: unknown; position?: number }>()
   for (const m of messages) {
     const calls = m.toolCalls ?? []
-    for (const call of calls) {
+    const keyOf = (call: (typeof calls)[number]) => `${call.function.name}\u0000${canonical(argumentsOf(call.function.arguments))}`
+    for (const [index, call] of calls.entries()) {
       toolNames.set(call.id, call.function.name)
-      if (calls.filter((other) => other.function.name === call.function.name).length > 1) repeated.set(call.id, argumentsOf(call.function.arguments))
+      if (calls.filter((other) => other.function.name === call.function.name).length < 2) continue
+      const twin = calls.filter((other) => keyOf(other) === keyOf(call)).length > 1
+      repeated.set(call.id, { args: argumentsOf(call.function.arguments), ...(twin && { position: index + 1 }) })
     }
   }
   let results: Array<string> | Array<LanguageModelContent> | undefined
@@ -134,7 +148,8 @@ export async function toLanguageModelMessages(
         }
         continue
       }
-      const line = toolResultLine(toolNames.get(callId) ?? "tool", contentText(m.content), m.error, repeated.get(callId))
+      const link = repeated.get(callId)
+      const line = toolResultLine(toolNames.get(callId) ?? "tool", contentText(m.content), m.error, link?.args, link?.position)
       if (results) {
         ;(results as Array<string>).push(line)
         out[out.length - 1] = { role: "user", content: toolResultFence(results as Array<string>) }

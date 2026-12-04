@@ -417,3 +417,32 @@ test("results of a tool called twice in a message name their call's arguments, s
   ])
   assert.equal(single.at(-1)?.content, '```tool_result\n{"name":"get_weather","result":{"temp":12},"error":false}\n```')
 })
+
+test("results of identical calls name their call's place in the message too, whatever order they come in", async () => {
+  const { toLanguageModelMessages } = await import("./messages.js")
+  const calls = ["a", "b"].map((id) => ({ id, type: "function" as const, function: { name: "roll_die", arguments: "{}" } }))
+  const replay = (first: string, second: string, reversed = false) => {
+    const lines = [
+      { role: "tool" as const, toolCallId: "a", content: first },
+      { role: "tool" as const, toolCallId: "b", content: second }
+    ]
+    return toLanguageModelMessages([{ role: "user", content: "Roll twice." }, { role: "assistant", content: "", toolCalls: calls }, ...(reversed ? lines.reverse() : lines)])
+  }
+  assert.notDeepEqual(await replay("2", "6"), await replay("6", "2"))
+  assert.equal(
+    (await replay("2", "6", true)).at(-1)?.content,
+    '```tool_result\n{"name":"roll_die","call":2,"arguments":{},"result":6,"error":false}\n{"name":"roll_die","call":1,"arguments":{},"result":2,"error":false}\n```'
+  )
+  // Arguments that differ only in their keys' order are the same call too.
+  const mixed = [
+    { id: "x", type: "function" as const, function: { name: "roll_die", arguments: '{"sides":6,"label":"a"}' } },
+    { id: "y", type: "function" as const, function: { name: "roll_die", arguments: '{"label":"a","sides":6}' } }
+  ]
+  const out = await toLanguageModelMessages([
+    { role: "user", content: "Roll." },
+    { role: "assistant", content: "", toolCalls: mixed },
+    { role: "tool", toolCallId: "x", content: "1" },
+    { role: "tool", toolCallId: "y", content: "3" }
+  ])
+  assert.match(String(out.at(-1)?.content), /"call":1,.*\n.*"call":2,/)
+})

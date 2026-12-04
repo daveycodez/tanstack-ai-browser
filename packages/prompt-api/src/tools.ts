@@ -139,9 +139,10 @@ export function toolCallFence(calls: NonNullable<ModelMessage["toolCalls"]>): st
 /**
  * A tool's result, a line of the ```tool_result fence: the JSON output (or
  * text, or the error), and the call's `args` where given (its tool was called
- * more than once in a message: without ids, they tell its result from the others').
+ * more than once in a message: without ids, they tell its result from the
+ * others'), with its `position` in the message where another call has the same arguments.
  */
-export function toolResultLine(name: string, content: string, error?: string, args?: unknown): string {
+export function toolResultLine(name: string, content: string, error?: string, args?: unknown, position?: number): string {
   let result: unknown = error ?? content
   if (error === undefined) {
     try {
@@ -150,7 +151,7 @@ export function toolResultLine(name: string, content: string, error?: string, ar
       // Plain text.
     }
   }
-  return JSON.stringify({ name, ...(args !== undefined && { arguments: args }), result: result ?? null, error: error !== undefined })
+  return JSON.stringify({ name, ...(position !== undefined && { call: position }), ...(args !== undefined && { arguments: args }), result: result ?? null, error: error !== undefined })
 }
 
 /** A step's tool results: a line each in one ```tool_result fence. */
