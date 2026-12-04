@@ -1,3 +1,33 @@
+## 0.3.6 (2026-12-04)
+
+### 🩹 Fixes
+
+- **prompt-api:** a JSON tool call short of its closing brackets gets them, and nothing else ([c585e22](https://github.com/daveycodez/tanstack-ai-browser/commit/c585e22))
+- **prompt-api:** a step after a tool's results asks for the reply, as a thinking step does ([a46ba7c](https://github.com/daveycodez/tanstack-ai-browser/commit/a46ba7c))
+- **prompt-api:** the tool-call example names no parameters for the model to copy ([d776761](https://github.com/daveycodez/tanstack-ai-browser/commit/d776761))
+- **prompt-api:** a tool call is repaired only as a whole body the model ended, never a line of it or a call cut off at a limit ([737c1b7](https://github.com/daveycodez/tanstack-ai-browser/commit/737c1b7))
+- **prompt-api:** the adapter's session clones report their overflow to onContextOverflow ([096024f](https://github.com/daveycodez/tanstack-ai-browser/commit/096024f))
+- **prompt-api:** the tool-call example's arguments are {}, said to be for a tool with no parameters ([cbf6aba](https://github.com/daveycodez/tanstack-ai-browser/commit/cbf6aba))
+- **prompt-api:** a call repaired at the reply's end closes the thread's session; a session no thread keeps replies after tool results itself ([0691fb6](https://github.com/daveycodez/tanstack-ai-browser/commit/0691fb6))
+- **prompt-api:** a call nested in another's arguments is never read as the call ([0d6729c](https://github.com/daveycodez/tanstack-ai-browser/commit/0d6729c))
+- **prompt-api:** a Python-style or call:name{} body is that call, never a JSON line inside it ([2ad49d6](https://github.com/daveycodez/tanstack-ai-browser/commit/2ad49d6))
+- **prompt-api:** a body is read a line at a time only when every line is JSON ([f9a4083](https://github.com/daveycodez/tanstack-ai-browser/commit/f9a4083))
+- **prompt-api:** a call's keys its schema doesn't declare are dropped where it allows no others ([a827cf5](https://github.com/daveycodez/tanstack-ai-browser/commit/a827cf5))
+- **prompt-api:** only a copy of the schema's own keyword is dropped from a call; patternProperties keys and misspelled arguments stay ([7a100de](https://github.com/daveycodez/tanstack-ai-browser/commit/7a100de))
+- **prompt-api:** a schema copy is recognised whatever order its keys are in ([41fd9c7](https://github.com/daveycodez/tanstack-ai-browser/commit/41fd9c7))
+- **prompt-api:** calls and results in the conversation, and the tools block's example, show no ids ([908c747](https://github.com/daveycodez/tanstack-ai-browser/commit/908c747))
+- **prompt-api:** a result of a tool called twice in a message names its call's arguments ([8cb0658](https://github.com/daveycodez/tanstack-ai-browser/commit/8cb0658))
+- **prompt-api:** results of identical calls to a tool name each call's place in the message ([ce8ac9e](https://github.com/daveycodez/tanstack-ai-browser/commit/ce8ac9e))
+- **web-llm:** the tool-call example names no parameters, with {} for a tool that has none ([45bcbdf](https://github.com/daveycodez/tanstack-ai-browser/commit/45bcbdf))
+
+### 🔥 Performance
+
+- **prompt-api:** repeated calls' arguments are parsed and compared once per message ([8b09eb4](https://github.com/daveycodez/tanstack-ai-browser/commit/8b09eb4))
+
+### ❤️ Thank You
+
+- daveycodez
+
 ## 0.3.5 (2026-12-04)
 
 ### 🚀 Features

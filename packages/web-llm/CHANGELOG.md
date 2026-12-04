@@ -1,3 +1,13 @@
+## 0.3.6 (2026-12-04)
+
+### 🩹 Fixes
+
+- **web-llm:** the tool-call example names no parameters, with {} for a tool that has none ([45bcbdf](https://github.com/daveycodez/tanstack-ai-browser/commit/45bcbdf))
+
+### ❤️ Thank You
+
+- daveycodez
+
 ## 0.3.5 (2026-12-04)
 
 ### 🚀 Features
