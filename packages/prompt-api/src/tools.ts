@@ -106,7 +106,53 @@ type ParameterNames = (tool: string) => ReadonlyArray<string> | undefined
 /**
  * The first tool call in a fence's body: a JSON object (or an array of them,
  * or one per line) with `name` and `arguments` (or `parameters`), the
- * arguments possibly a JSON string; else, as the whole body, a Python call,
+ * arguments possibly a JSON string, its missing closing brackets added
+ * (`parseJson`); else, as the whole body, a Python call,
+/**
+ * The brackets JSON text leaves open, as the closers it lacks (innermost
+ * first), past quoted text as `closing` reads it; undefined if it ends inside
+ * a string, closes a bracket it didn't open, or lacks none.
+ */
+function missingClosers(text: string) {
+  const pairs: Record<string, string> = { "[": "]", "{": "}" }
+  const stack: Array<string> = []
+  let quoted = false
+  for (let i = 0; i < text.length; i++) {
+    const c = text[i]
+    if (quoted) {
+      if (c === "\\") i++
+      else if (c === '"') quoted = false
+    } else if (c === '"') quoted = true
+    else if (pairs[c]) stack.push(pairs[c])
+    else if (c === "]" || c === "}") {
+      if (stack.pop() !== c) return undefined
+    }
+  }
+  return quoted || stack.length === 0 ? undefined : stack.reverse().join("")
+}
+
+/**
+ * JSON text as a value; else, where it only lacks closing brackets, the value
+ * with them added (a trailing comma dropped first). Gemini Nano (Chrome)
+ * leaves off a nested call's last `}`, as in
+ * `{"name": "edit_deck", "arguments": {"add": [{"name": "Mountain", "copies": 3}]}`.
+ * Nothing but closers is added.
+ */
+function parseJson(text: string): { ok: true; value: unknown } | { ok: false } {
+  try {
+    return { ok: true, value: JSON.parse(text) as unknown }
+  } catch {
+    // Repaired below, if closers are all it lacks.
+  }
+  const closers = missingClosers(text)
+  if (!closers) return { ok: false }
+  try {
+    return { ok: true, value: JSON.parse(text.trimEnd().replace(/,$/, "") + closers) as unknown }
+  } catch {
+    return { ok: false }
+  }
+}
+
  * `name(key="v")` (maybe in `print(…)` or brackets; positional arguments take
  * the tool's parameters in the order its method lists them), or
  * `call:name{key:value}`.
@@ -114,16 +160,12 @@ type ParameterNames = (tool: string) => ReadonlyArray<string> | undefined
 export function parseToolCall(body: string, parameterNames?: ParameterNames): ParsedToolCall | undefined {
   const text = body.trim()
   const candidates: Array<unknown> = []
-  try {
-    const value = JSON.parse(text) as unknown
-    candidates.push(...(Array.isArray(value) ? value : [value]))
-  } catch {
+  const whole = parseJson(text)
+  if (whole.ok) candidates.push(...(Array.isArray(whole.value) ? whole.value : [whole.value]))
+  else {
     for (const line of text.split("\n")) {
-      try {
-        candidates.push(JSON.parse(line) as unknown)
-      } catch {
-        // Not JSON.
-      }
+      const value = parseJson(line)
+      if (value.ok) candidates.push(value.value)
     }
   }
   for (const call of candidates) {

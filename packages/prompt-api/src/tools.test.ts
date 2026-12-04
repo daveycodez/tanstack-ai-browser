@@ -56,6 +56,43 @@ test("a call's JSON: arguments or parameters, a JSON-string argument, an array o
   assert.equal(parseToolCall('{"tool":"a","arguments":{}}'), undefined)
 })
 
+test("a call that only lacks closing brackets gets them: nothing else is added", () => {
+  const editDeck = { name: "edit_deck", arguments: { add: [{ name: "Mountain", copies: 3 }] } }
+  // Gemini Nano's call, one `}` short.
+  assert.deepEqual(parseToolCall('{"name": "edit_deck", "arguments": {"add": [{"name": "Mountain", "copies": 3}]}'), editDeck)
+  // Two short, and a trailing comma.
+  assert.deepEqual(parseToolCall('{"name": "edit_deck", "arguments": {"add": [{"name": "Mountain", "copies": 3}]'), editDeck)
+  assert.deepEqual(parseToolCall('{"name": "edit_deck", "arguments": {"add": [{"name": "Mountain", "copies": 3},'), editDeck)
+  // Brackets in strings are text, escaped quotes included.
+  assert.deepEqual(parseToolCall('{"name": "search", "arguments": {"query": "a \\"[{\\" b"'), { name: "search", arguments: { query: 'a "[{" b' } })
+  // A valid call is read as it was.
+  assert.deepEqual(parseToolCall('{"name": "edit_deck", "arguments": {"add": [{"name": "Mountain", "copies": 3}]}}'), editDeck)
+  // Nothing is guessed: cut off in a string, after a key, a wrong closer, garbage, or a call with no name.
+  assert.equal(parseToolCall('{"name": "edit_deck", "arguments": {"add": "Moun'), undefined)
+  assert.equal(parseToolCall('{"name": "edit_deck", "arguments": {"add":'), undefined)
+  assert.equal(parseToolCall('{"name": "edit_deck", "arguments": {"add": [1}}'), undefined)
+  assert.equal(parseToolCall("{{[[ not json"), undefined)
+  assert.equal(parseToolCall('{"arguments": {"add": []}'), undefined)
+})
+
+test("a fenced call short of a closing bracket is the call, closed or left open; to an unknown tool it's text", () => {
+  const body = '{"name": "edit_deck", "arguments": {"add": [{"name": "Mountain", "copies": 3}]}'
+  const editDeck = { name: "edit_deck", arguments: { add: [{ name: "Mountain", copies: 3 }] } }
+  const readWith = (pieces: Array<string>, tools = [{ name: "edit_deck" }]) => {
+    const reader = toolCallReader(tools)
+    let shown = ""
+    for (const piece of pieces) {
+      shown += reader.push(piece)
+      if (reader.call) break
+    }
+    return { shown: shown + reader.end(), call: reader.call }
+  }
+  assert.deepEqual(readWith(["Adding.\n```tool_call\n", body, "\n```"]), { shown: "Adding.\n", call: editDeck })
+  assert.deepEqual(readWith(["```tool_call\n" + body]), { shown: "", call: editDeck })
+  const fence = "```tool_call\n" + body + "\n```"
+  assert.deepEqual(readWith([fence], [{ name: "other" }]), { shown: fence, call: undefined })
+})
+
 test("no call: all the text is shown", () => {
   assert.deepEqual(read(["It's ", "sunny ", "today."]), { shown: "It's sunny today.", call: undefined })
 })
