@@ -46,7 +46,9 @@ function parametersOf(tool: Pick<Tool, "inputSchema">): Array<string> {
  *
  * The call's example names no parameters: shown `{"param1": "value1"}`,
  * Gemini Nano (Chrome) copied it, `{"param1":"mainboard"}` for a tool with no
- * inputs, which failed the tool's schema.
+ * inputs, which failed the tool's schema. Its arguments are `{}`, valid JSON
+ * as a copied call must be (`{...}` would be read as text), and the words
+ * before it say `{}` is for a tool with no parameters.
  */
 function toolInstructions(tools: ReadonlyArray<Tool>) {
   const definitions = tools.map((tool) => ({ name: tool.name, description: tool.description, parameters: tool.inputSchema ?? { type: "object", properties: {} } }))
@@ -54,10 +56,10 @@ function toolInstructions(tools: ReadonlyArray<Tool>) {
   return `# Tools
 ${definitions.map((definition) => JSON.stringify(definition)).join("\n")}
 
-To call a tool, write one call as JSON in a \`\`\`tool_call fence, with the tool's name and an object of its own parameters:
+To call a tool, write one JSON object in a \`tool_call\` fence. Use the tool’s name and supply the arguments its schema requires. For a tool with no parameters, use an empty object:
 
 \`\`\`tool_call
-{"name": "tool_name", "arguments": {...}}
+{"name": "tool_name", "arguments": {}}
 \`\`\`
 
 Tool results come back in a \`\`\`tool_result fence, a line of JSON each:

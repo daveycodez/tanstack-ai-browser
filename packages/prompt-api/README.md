@@ -50,10 +50,10 @@ Elsewhere (Chrome's default Gemini Nano, Edge's Aion-1.1-Instruct), the Prompt A
 # Tools
 {"name":"get_weather","description":"Weather for a city","parameters":{ …the tool's input schema… }}
 
-To call a tool, write one call as JSON in a ```tool_call fence, with the tool's name and an object of its own parameters:
+To call a tool, write one JSON object in a `tool_call` fence. Use the tool’s name and supply the arguments its schema requires. For a tool with no parameters, use an empty object:
 
 ```tool_call
-{"name": "tool_name", "arguments": {...}}
+{"name": "tool_name", "arguments": {}}
 ```
 
 Tool results come back in a ```tool_result fence, a line of JSON each:

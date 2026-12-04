@@ -188,8 +188,11 @@ test("the system prompt is the caller's, then the tools and their format, with n
   assert.equal(blank, "")
   assert.match(
     prompt,
-    /To call a tool, write one call as JSON in a ```tool_call fence, with the tool's name and an object of its own parameters:\n\n```tool_call\n\{"name": "tool_name", "arguments": \{\.\.\.\}\}\n```/
+    /To call a tool, write one JSON object in a `tool_call` fence\. Use the tool’s name and supply the arguments its schema requires\. For a tool with no parameters, use an empty object:\n\n```tool_call\n\{"name": "tool_name", "arguments": \{\}\}\n```/
   )
+  // The example is a call as the reader reads it: copied, it runs.
+  const example = /```tool_call\n(.*)\n```/.exec(prompt)?.[1] ?? ""
+  assert.deepEqual(parseToolCall(example), { name: "tool_name", arguments: {} })
   // No parameter names to copy: the tools' own are the only ones in the prompt.
   assert.doesNotMatch(prompt, /param1|value1/)
   assert.match(prompt, /Tool results come back in a ```tool_result fence, a line of JSON each:\n\n```tool_result\n\{"name": "tool_name", "result": \{\.\.\.\}, "error": false, "id": "call_123"\}\n```$/)
