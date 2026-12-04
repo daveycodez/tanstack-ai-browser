@@ -205,13 +205,19 @@ public final class AfmBridge: @unchecked Sendable {
     /// them was. What they were answered with stays: the notes, and the tool calls and
     /// their results. Where the session's own transcript is written to, they're ignored:
     /// what's to come out of it was taken out already (`trimTranscript`).
+    ///
+    /// A result's `arguments` (JSON), where the tool was run with other arguments than the
+    /// model's: its call holds them in the transcript, as the tool got them.
     public func finishToolCalls(_ options: [String: Any]) throws {
         var results: [String: String] = [:]
+        var arguments: [String: GeneratedContent] = [:]
         for item in options["results"] as? [Any] ?? [] {
             let result = try Schema.object(item, "result")
-            results[result["callId"] as? String ?? ""] = result["output"] as? String ?? ""
+            let callId = result["callId"] as? String ?? ""
+            results[callId] = result["output"] as? String ?? ""
+            if let json = result["arguments"] as? String { arguments[callId] = try GeneratedContent(json: json) }
         }
-        try session(options).finishToolCalls(results, prompts: (options["prompts"] as? NSNumber)?.intValue ?? 0, prompt: options["prompt"] as? String)
+        try session(options).finishToolCalls(results, arguments: arguments, prompts: (options["prompts"] as? NSNumber)?.intValue ?? 0, prompt: options["prompt"] as? String)
     }
 
     /// A tool's result (`sessionId`, `callId`, `output`): the waiting call returns it.
@@ -274,6 +280,8 @@ final class BridgeSession: @unchecked Sendable {
     private var passStart: (input: Int, cached: Int, output: Int)?
     /// The results to write after the response's tool calls, once it has ended at them (see `finishToolCalls`).
     private var stopResults: [String: String]?
+    /// With them: the calls' arguments where the tools were run with others than the model's.
+    private var stopArguments: [String: GeneratedContent] = [:]
     /// With them, before iOS/macOS 27: the turn's prompts to leave out of the session that goes on, and the user's message to put where they began.
     private var stopTurn: (prompts: Int, prompt: String?) = (0, nil)
     /// Whether the response in progress has called a tool (see `run`, on the word "null").
@@ -385,10 +393,15 @@ final class BridgeSession: @unchecked Sendable {
                 return stopResults
             }) {
                 // Ended at its tool calls on purpose.
+                let arguments = lock.withLock { () -> [String: GeneratedContent] in
+                    defer { stopArguments = [:] }
+                    return stopArguments
+                }
                 if #available(iOS 27.0, macOS 27.0, *), inPlace {
                     // Their results go after them, by hand.
                     var entries = Array(session.transcript)
                     if case .toolCalls(let calls) = entries.last {
+                        if !arguments.isEmpty { entries[entries.count - 1] = Self.calls(calls, arguments) }
                         for call in calls {
                             entries.append(.toolOutput(Transcript.ToolOutput(id: call.id, toolName: call.toolName, segments: Conversation.segments(results[call.id] ?? ""))))
                         }
@@ -412,6 +425,7 @@ final class BridgeSession: @unchecked Sendable {
                         let answers = entries[start...].filter { if case .prompt = $0 { false } else { true } }
                         entries = Array(entries[..<start]) + message + answers
                     }
+                    if !arguments.isEmpty { entries[entries.count - 1] = Self.calls(calls, arguments) }
                     for call in calls {
                         entries.append(.toolOutput(Transcript.ToolOutput(id: call.id, toolName: call.toolName, segments: Conversation.segments(results[call.id] ?? ""))))
                     }
@@ -429,6 +443,13 @@ final class BridgeSession: @unchecked Sendable {
         // (the next prompt, a change to the transcript) finds the session free.
         lock.withLock { task = nil }
         send(end)
+    }
+
+    /// A batch of tool calls, with `arguments` in place of the model's where they're given.
+    private static func calls(_ calls: Transcript.ToolCalls, _ arguments: [String: GeneratedContent]) -> Transcript.Entry {
+        .toolCalls(Transcript.ToolCalls(calls.map { call in
+            arguments[call.id].map { Transcript.ToolCall(id: call.id, toolName: call.toolName, arguments: $0) } ?? call
+        }))
     }
 
     /// A tool call: waits for its result, reporting the model's batch once it's whole.
@@ -558,10 +579,11 @@ final class BridgeSession: @unchecked Sendable {
 
     /// Ends the response at its waiting tool calls; `run` then writes `results` after them
     /// (see `AfmBridge.finishToolCalls`).
-    func finishToolCalls(_ results: [String: String], prompts: Int = 0, prompt: String? = nil) throws {
+    func finishToolCalls(_ results: [String: String], arguments: [String: GeneratedContent] = [:], prompts: Int = 0, prompt: String? = nil) throws {
         try lock.withLock {
             guard task != nil, !waiting.isEmpty else { throw Schema.Unsupported(description: "Session \(id) has no tool call waiting") }
             stopResults = results
+            stopArguments = arguments
             stopTurn = (prompts, prompt)
         }
         failWaiting(ToolStop())

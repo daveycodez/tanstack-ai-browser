@@ -1771,15 +1771,19 @@ for (const level of ["minimal", "high"] as const) {
             }
           ]
         }
-      ]
+      ],
+      [{ type: "done", text: "Added." }],
+      [{ type: "done", text: "Added 2 apples." }]
     ]
     const cart = {
       name: "add_to_cart",
       description: "Adds items to the cart",
       inputSchema: { type: "object", properties: { items: { type: "array" } } }
     }
-    const chunks = await run(afmText({ native: editing }), {
-      reasoning: { level, summary: true },
+    const adapter = afmText({ native: editing })
+    const reasoning = { level, summary: true }
+    const chunks = await run(adapter, {
+      reasoning,
       tools: [cart],
       messages: [user("Add 2 apples to my cart")]
     })
@@ -1799,8 +1803,95 @@ for (const level of ["minimal", "high"] as const) {
       !JSON.stringify(chunks).includes("ctrl"),
       "no token anywhere in the step's events"
     )
+
+    // The results step: the call is in the session's conversation as the tool got it.
+    await run(adapter, {
+      reasoning,
+      tools: [cart],
+      messages: [
+        user("Add 2 apples to my cart"),
+        {
+          role: "assistant",
+          content: "",
+          toolCalls: [
+            {
+              id: "c1",
+              type: "function",
+              function: { name: "add_to_cart", arguments: args?.delta }
+            }
+          ]
+        },
+        { role: "tool", toolCallId: "c1", content: "ok" }
+      ]
+    })
+    assert.deepEqual(
+      editing.named("finishToolCalls").map((call) => call.results),
+      [
+        [
+          {
+            callId: "c1",
+            output: "ok",
+            arguments: '{"items":[{"quantity":2,"name":"apple"}]}'
+          }
+        ]
+      ]
+    )
   })
 }
+
+test("without notes that leaked them, a call's control tokens are the model's to pass on: a search for the text <ctrl46>", async () => {
+  native = new FakeNative()
+  native.replies = [
+    [
+      {
+        type: "toolCalls",
+        calls: [{ id: "c1", name: "search", arguments: '{"query":"<ctrl46>"}' }]
+      }
+    ]
+  ]
+  const search = {
+    name: "search",
+    description: "Searches",
+    inputSchema: { type: "object", properties: { query: { type: "string" } } }
+  }
+  const chunks = await run(afmText({ native }), {
+    tools: [search],
+    messages: [user("Search for the text <ctrl46>")]
+  })
+  const end = chunks.find((c) => c.type === "TOOL_CALL_END")
+  assert.deepEqual(end?.input, { query: "<ctrl46>" })
+})
+
+test("a conversation that holds control tokens itself keeps them, in the notes and in the calls", async () => {
+  const editing = new EditingNative()
+  editing.replies = [
+    [{ type: "done", text: "Search for <ctrl46>." }],
+    [
+      {
+        type: "toolCalls",
+        calls: [{ id: "c1", name: "search", arguments: '{"query":"<ctrl46>"}' }]
+      }
+    ]
+  ]
+  const search = {
+    name: "search",
+    description: "Searches",
+    inputSchema: { type: "object", properties: { query: { type: "string" } } }
+  }
+  const chunks = await run(afmText({ native: editing }), {
+    ...high,
+    tools: [search],
+    messages: [user("Search for the text <ctrl46>")]
+  })
+  assert.equal(reasoningIn(chunks), "Search for <ctrl46>.")
+  const responds = editing.named("respond") as Array<Respond>
+  assert.equal(
+    responds[1].prompt,
+    "Message:\nSearch for the text <ctrl46>\n\nNotes:\nSearch for <ctrl46>."
+  )
+  const end = chunks.find((c) => c.type === "TOOL_CALL_END")
+  assert.deepEqual(end?.input, { query: "<ctrl46>" })
+})
 
 test("before iOS/macOS 27 the notes stay in the session for the reply, and all of the turn's thinking comes out once it's done", async () => {
   const old = new RebuildingNative()
@@ -2046,6 +2137,26 @@ test("a structured answer thinks first with reasoning: the notes as reasoning, t
   )
   assert.ok(asks[1].schema)
   assert.equal(old.named("trimTranscript").length, 0)
+})
+
+test("a structured answer's notes lose control tokens, split between deltas: as shown, and as handed to the answer", async () => {
+  const editing = new EditingNative()
+  editing.replies = [
+    [
+      { type: "delta", text: "Lookup <ct" },
+      { type: "delta", text: "rl46>Paris<ctrl46>" },
+      { type: "done", text: "Lookup <ctrl46>Paris<ctrl46>" }
+    ],
+    ANSWER
+  ]
+  const chunks = await structured(afmText({ native: editing }), high)
+  assert.equal(reasoningIn(chunks), "Lookup Paris")
+  const [, answer] = editing.named("respond") as Array<Respond>
+  assert.equal(
+    answer.prompt,
+    thoughtsPrompt("Weather in Paris?", "Lookup Paris")
+  )
+  assert.ok(!JSON.stringify(chunks).includes("ctrl"))
 })
 
 test("a structured answer without reasoning is one response, as before; structuredOutput() thinks too, without the events", async () => {

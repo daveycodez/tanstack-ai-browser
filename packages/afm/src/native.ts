@@ -202,10 +202,13 @@ export interface AfmNative {
    * (before iOS/macOS 27): the turn's last `prompts` prompts aren't in that session, and
    * `prompt` (the user's message) is where the first of them was; what they were
    * answered with stays.
+   *
+   * A result's `arguments` (JSON), where the tool was run with other arguments than the
+   * model's (control-tokens.ts): its call holds them in the conversation, as the tool got them.
    */
   finishToolCalls?(options: {
     sessionId: string
-    results: Array<{ callId: string; output: string }>
+    results: Array<{ callId: string; output: string; arguments?: string }>
     prompts?: number
     prompt?: string
   }): Promise<void>

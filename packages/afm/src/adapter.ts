@@ -38,6 +38,7 @@ import type {
 import {
   argumentsWithoutControlTokens,
   controlTokenFilter,
+  hasControlTokens,
   withoutControlTokens
 } from "./control-tokens.js"
 import { contentText, toNativeMessages } from "./messages.js"
@@ -168,7 +169,14 @@ type Thread = {
    * the reply, or one holding the notes), and the user's message they stand for
    * (none for a turn that began with a tool's result).
    */
-  thought?: { prompts: number; message: string | undefined }
+  thought?: {
+    prompts: number
+    message: string | undefined
+    /** Whether the turn's notes held control tokens the conversation doesn't (control-tokens.ts). */
+    leaked?: boolean
+    /** The arguments of the turn's calls whose control tokens came out, by call id, for the session's conversation. */
+    repaired?: Map<string, string>
+  }
 }
 
 const KEPT_SESSIONS = 4
@@ -278,19 +286,23 @@ let ids = 0
 const nextId = (prefix: string) =>
   `${prefix}_${Date.now().toString(36)}_${(ids++).toString(36)}`
 
-/**
- * The model's tool calls, as the events `chat()` runs them from: their
- * arguments without control tokens copied into them (control-tokens.ts).
- */
+/** Whether a conversation holds control tokens itself: in its text, or in its tool calls' arguments. */
+const holdsControlTokens = (messages: ReadonlyArray<ModelMessage>) =>
+  messages.some(
+    (m) =>
+      hasControlTokens(contentText(m.content)) ||
+      (m.role === "assistant" &&
+        (m.toolCalls ?? []).some((call) =>
+          hasControlTokens(call.function.arguments)
+        ))
+  )
+
+/** The model's tool calls, as the events `chat()` runs them from. */
 function* toolCallChunks(
-  made: ReadonlyArray<{ id: string; name: string; arguments: string }>,
+  calls: ReadonlyArray<{ id: string; name: string; arguments: string }>,
   parentMessageId: string,
   model: string
 ): Generator<AdapterYieldChunk> {
-  const calls = made.map((call) => ({
-    ...call,
-    arguments: argumentsWithoutControlTokens(call.arguments)
-  }))
   for (const [index, call] of calls.entries()) {
     yield {
       type: EventType.TOOL_CALL_START,
@@ -759,8 +771,11 @@ export class AfmTextAdapter extends BaseTextAdapter<
       const reasoningId = nextId("reasoning")
       let notes = ""
       // The notes as the model wrote them (`notes`), and as they're shown and handed on: without control
-      // tokens (control-tokens.ts).
+      // tokens (control-tokens.ts), unless the conversation holds them itself.
+      const literal = holdsControlTokens(options.messages)
       const shown = controlTokenFilter()
+      const handed = (text: string) =>
+        literal ? text : withoutControlTokens(text)
       const showNote = function* (delta: string): Generator<AdapterYieldChunk> {
         if (!delta) return
         yield {
@@ -791,11 +806,14 @@ export class AfmTextAdapter extends BaseTextAdapter<
           }
         }
         notes += delta
-        yield* showNote(shown.push(delta))
+        yield* showNote(literal ? delta : shown.push(delta))
       }
       const endNotes = function* (): Generator<AdapterYieldChunk> {
         if (!notes) return
-        yield* showNote(shown.flush())
+        if (!literal) yield* showNote(shown.flush())
+        // Tokens in the notes the conversation doesn't hold: the turn's calls may have copied them.
+        if (!literal && thread.thought && hasControlTokens(notes))
+          thread.thought.leaked = true
         yield {
           type: EventType.REASONING_MESSAGE_END,
           messageId: reasoningId,
@@ -864,10 +882,17 @@ export class AfmTextAdapter extends BaseTextAdapter<
       if (step.results) {
         if (stops && thread.thought) {
           const ending = thread.queue as EventQueue
-          const results = step.results.map((result) => ({
-            callId: result.toolCallId as string,
-            output: contentText(result.content)
-          }))
+          // A call whose control tokens came out is in the session's conversation as the tool got it.
+          const { repaired } = thread.thought
+          const results = step.results.map((result) => {
+            const callId = result.toolCallId as string
+            const args = repaired?.get(callId)
+            return {
+              callId,
+              output: contentText(result.content),
+              ...(args !== undefined && { arguments: args })
+            }
+          })
           // Where the notes stayed in the session, so did the turn's asks. A native side that makes a new session
           // here (before iOS/macOS 27) leaves them out of it: the user's message, then the notes and the calls.
           const { prompts, message: asked } = thread.thought
@@ -960,9 +985,7 @@ export class AfmTextAdapter extends BaseTextAdapter<
           if (thread.thought) thread.thought.prompts -= 1
         }
         await respond(
-          takes
-            ? thoughtsPrompt(message, withoutControlTokens(notes))
-            : REPLY_PROMPT,
+          takes ? thoughtsPrompt(message, handed(notes)) : REPLY_PROMPT,
           left,
           toolCallingModeOf(options)
         )
@@ -1011,7 +1034,16 @@ export class AfmTextAdapter extends BaseTextAdapter<
         } else if (event.type === "toolCalls") {
           yield* endText()
           for (const call of event.calls) thread.waiting.add(call.id)
-          yield* toolCallChunks(event.calls, messageId, model)
+          // In a turn whose notes leaked control tokens, the calls' arguments without them (control-tokens.ts).
+          const { thought } = thread
+          const calls = event.calls.map((call) => {
+            if (!thought?.leaked) return call
+            const args = argumentsWithoutControlTokens(call.arguments)
+            if (args === call.arguments) return call
+            ;(thought.repaired ??= new Map()).set(call.id, args)
+            return { ...call, arguments: args }
+          })
+          yield* toolCallChunks(calls, messageId, model)
           // The response waits for the results, which the next step sends.
           thread.seen = keys
           paused = true
@@ -1284,6 +1316,22 @@ export class AfmTextAdapter extends BaseTextAdapter<
           draftTokens
         )
         let notes = ""
+        // The notes as the model wrote them (`notes`), and as they're shown and handed on: without control
+        // tokens (control-tokens.ts), unless the conversation holds them itself.
+        const literal = holdsControlTokens(chatOptions.messages)
+        const shown = controlTokenFilter()
+        const showNote = function* (
+          delta: string
+        ): Generator<AdapterYieldChunk> {
+          if (!delta) return
+          yield {
+            type: EventType.REASONING_MESSAGE_CONTENT,
+            messageId: reasoningId,
+            delta,
+            model,
+            timestamp: Date.now()
+          }
+        }
         const noteEvents = function* (
           delta: string
         ): Generator<AdapterYieldChunk> {
@@ -1304,16 +1352,11 @@ export class AfmTextAdapter extends BaseTextAdapter<
             }
           }
           notes += delta
-          yield {
-            type: EventType.REASONING_MESSAGE_CONTENT,
-            messageId: reasoningId,
-            delta,
-            model,
-            timestamp: Date.now()
-          }
+          yield* showNote(literal ? delta : shown.push(delta))
         }
         const endNotes = function* (): Generator<AdapterYieldChunk> {
           if (!notes) return
+          if (!literal) yield* showNote(shown.flush())
           yield {
             type: EventType.REASONING_MESSAGE_END,
             messageId: reasoningId,
@@ -1363,8 +1406,9 @@ export class AfmTextAdapter extends BaseTextAdapter<
             sessionId: thread.sessionId,
             entries: 2
           })
-        prompt = takes ? thoughtsPrompt(message, notes) : REPLY_PROMPT
-        whole = thoughtsPrompt(message, notes)
+        const handed = literal ? notes : withoutControlTokens(notes)
+        prompt = takes ? thoughtsPrompt(message, handed) : REPLY_PROMPT
+        whole = thoughtsPrompt(message, handed)
       }
 
       const schema = toNativeSchema(outputSchema, "Answer")

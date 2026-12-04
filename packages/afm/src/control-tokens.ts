@@ -15,7 +15,10 @@
  * out in the notes. AFM 3 Core Advanced (a Mac) never did either.
  *
  * So the tokens come out of the notes before they're shown or handed back,
- * and out of a call's string values before the call is passed on.
+ * and, in a turn whose notes held them, out of a call's string values before
+ * the call is passed on. A conversation that holds the tokens itself (a user
+ * asking about the text `<ctrl46>`) keeps them: there they're the user's, not
+ * a leak, and the notes and the calls come through as the model wrote them.
  */
 
 /** A control token as the framework writes it into text: `<ctrl46>`. */
@@ -24,6 +27,9 @@ const TOKEN = /<ctrl\d+>/g
 const PARTIAL = /<(?:c(?:t(?:r(?:l\d*)?)?)?)?$/
 /** A string value wrapped in one token on each side, its brackets gone: "ctrl46applectrl46". */
 const WRAPPED = /^ctrl(\d+)([\s\S]*)ctrl\1$/
+
+/** Whether `text` holds a control token. */
+export const hasControlTokens = (text: string) => /<ctrl\d+>/.test(text)
 
 /** `text` without control tokens. */
 export const withoutControlTokens = (text: string) => text.replace(TOKEN, "")
