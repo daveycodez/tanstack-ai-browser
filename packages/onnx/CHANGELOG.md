@@ -1,3 +1,14 @@
+## 0.3.5 (2026-12-04)
+
+### 🚀 Features
+
+- Capacitor 9 ([dc96ce0](https://github.com/daveycodez/tanstack-ai-browser/commit/dc96ce0))
+- **wllama:** run on wllama 4.0.0 ([e0cec7c](https://github.com/daveycodez/tanstack-ai-browser/commit/e0cec7c))
+
+### ❤️ Thank You
+
+- daveycodez
+
 ## 0.3.4 (2026-11-27)
 
 ### 🩹 Fixes
