@@ -412,6 +412,13 @@ export class PromptApiTextAdapter extends BaseTextAdapter<
     return session
   }
 
+  /** A clone of a session, which reports its own overflow to `onContextOverflow` as the session does. */
+  private async clone(session: LanguageModelSession, signal: AbortSignal | undefined) {
+    const clone = await session.clone(signal ? { signal } : undefined)
+    if (this.onContextOverflow) clone.addEventListener("contextoverflow", this.onContextOverflow)
+    return clone
+  }
+
   /**
    * The step's session and the messages to prompt it with: the thread's
    * kept session if the conversation goes on from what it holds (only the
@@ -574,7 +581,7 @@ export class PromptApiTextAdapter extends BaseTextAdapter<
   ): AsyncGenerator<string, Drafted> {
     const stop = new AbortController()
     const generation = signal ? AbortSignal.any([signal, stop.signal]) : stop.signal
-    const clone = await session.clone(signal ? { signal } : undefined)
+    const clone = await this.clone(session, signal)
     const cap = tokenCap(max)
     const budgeted = tokenCap(budget)
     const calls: Array<StepCall> = []
@@ -716,7 +723,7 @@ export class PromptApiTextAdapter extends BaseTextAdapter<
         input = withWorkingNotes(before, noted.join("\n\n"))
         const replied = !draft.capped && draft.calls.length === 0
         read = appends ? [...step.input, ...(replied ? input : [])] : replied ? input : undefined
-        if (replied) replier = await session.clone(signal ? { signal } : undefined)
+        if (replied) replier = await this.clone(session, signal)
       } else if (!native && options.messages.at(-1)?.role === "tool") {
         // Tools by prompt, a step that brings a tool's results: the reply is
         // asked for, as a thinking step's is (`withWorkingNotes`, without
@@ -732,7 +739,7 @@ export class PromptApiTextAdapter extends BaseTextAdapter<
         }
         input = withWorkingNotes(appends ? [] : step.input, "")
         read = appends ? [...step.input, ...input] : input
-        replier = await session.clone(signal ? { signal } : undefined)
+        replier = await this.clone(session, signal)
       }
       // Tools by prompt: calls are read out of the text. Without tools, or with
       // the browser's own tool use, the text is all text.
@@ -986,7 +993,7 @@ export class PromptApiTextAdapter extends BaseTextAdapter<
         }
         input = withWorkingNotes(before, draft.notes)
         read = appends ? [...step.input, ...input] : input
-        answerer = await session.clone(signal ? { signal } : undefined)
+        answerer = await this.clone(session, signal)
       }
       const left = max === undefined ? undefined : max - (draft?.pieces ?? 0)
       let answer: Awaited<ReturnType<typeof this.constrained>>

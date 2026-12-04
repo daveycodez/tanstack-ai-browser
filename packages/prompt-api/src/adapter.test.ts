@@ -1527,3 +1527,23 @@ test("a call in a fence the notes' budget leaves open isn't repaired either", as
   assert.ok(!chunks.some((c) => c.type === "TOOL_CALL_END"), "no call")
   assert.equal(chunks.at(-1)?.finishReason, "stop", "the reply follows the notes")
 })
+
+test("clones report an overflow to onContextOverflow too: a reply after a tool's results is a clone's", async () => {
+  const overflows: Array<string> = []
+  control.beforePiece = () => {
+    if (control.clones.length > 0 && overflows.length === 0) control.clones.at(-1)?.dispatchEvent(new Event("contextoverflow"))
+  }
+  await run(
+    {
+      tools: [weather],
+      messages: [
+        { role: "user", content: "Weather in Paris?" },
+        { role: "assistant", content: "", toolCalls: [{ id: "c1", type: "function", function: { name: "get_weather", arguments: '{"city":"Paris"}' } }] },
+        { role: "tool", toolCallId: "c1", content: '{"temperature":20}' }
+      ]
+    },
+    { onContextOverflow: (event) => overflows.push(event.type) }
+  )
+  assert.equal(control.prompts[0].session, control.clones[0])
+  assert.deepEqual(overflows, ["contextoverflow"])
+})
