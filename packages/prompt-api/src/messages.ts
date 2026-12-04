@@ -121,12 +121,19 @@ export async function toLanguageModelMessages(
   const repeated = new Map<string, { args: unknown; position?: number }>()
   for (const m of messages) {
     const calls = m.toolCalls ?? []
-    const keyOf = (call: (typeof calls)[number]) => `${call.function.name}\u0000${canonical(argumentsOf(call.function.arguments))}`
+    for (const call of calls) toolNames.set(call.id, call.function.name)
+    if (calls.length < 2) continue
+    // Each call's name and arguments counted once: how many calls share the name, and the name and arguments.
+    const named = new Map<string, number>()
+    for (const call of calls) named.set(call.function.name, (named.get(call.function.name) ?? 0) + 1)
+    const parsed = calls.map((call) => ((named.get(call.function.name) ?? 0) > 1 ? argumentsOf(call.function.arguments) : undefined))
+    const keys = calls.map((call, index) => (parsed[index] === undefined ? undefined : `${call.function.name}\u0000${canonical(parsed[index])}`))
+    const same = new Map<string, number>()
+    for (const key of keys) if (key !== undefined) same.set(key, (same.get(key) ?? 0) + 1)
     for (const [index, call] of calls.entries()) {
-      toolNames.set(call.id, call.function.name)
-      if (calls.filter((other) => other.function.name === call.function.name).length < 2) continue
-      const twin = calls.filter((other) => keyOf(other) === keyOf(call)).length > 1
-      repeated.set(call.id, { args: argumentsOf(call.function.arguments), ...(twin && { position: index + 1 }) })
+      const key = keys[index]
+      if (key === undefined) continue
+      repeated.set(call.id, { args: parsed[index], ...((same.get(key) ?? 0) > 1 && { position: index + 1 }) })
     }
   }
   let results: Array<string> | Array<LanguageModelContent> | undefined
