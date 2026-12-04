@@ -59,7 +59,7 @@ To call a tool, write one JSON object in a `tool_call` fence. Use the tool’s n
 Tool results come back in a ```tool_result fence, a line of JSON each:
 
 ```tool_result
-{"name": "tool_name", "result": {...}, "error": false, "id": "call_123"}
+{"name": "tool_name", "result": {...}, "error": false}
 ```
 ````
 
@@ -69,7 +69,7 @@ The reply streams as text until a ```` ```tool_call ```` fence starts (```` ```t
 
 The call is emitted as written, except that where a tool's schema sets `additionalProperties: false`, a key it doesn't allow that copies one of the schema's own top-level keywords, name and value, is dropped (Gemini Nano copied the schema's `"required": ["edits"]` into a call beside the right `edits`, and the schema's check refused the whole call). Any other key the schema doesn't allow, such as a misspelled argument, stays for the check to report. `chat()` checks the tool's name and arguments, and reports a bad call back to the model as the tool's result. The step stopped at the call isn't in the thread's session (Chrome drops a stopped turn), so the next step sends the call along with its result. A call in a fence the reply left open, which needed its closing brackets, or one that lost a copy of its schema, is in the session as the model wrote it, not as read and without the call's id: the thread's session is closed after the step, and the next step's new session reads the call as read.
 
-In later steps the model sees its earlier calls as JSON lines in a ```` ```tool_call ```` fence (`{"name", "arguments", "id"}`), and the results as a user message with a ```` ```tool_result ```` fence, one line per result: `{"name", "result", "error", "id"}`, where `result` is the tool's JSON output (or its text, or the error message) and `error` is a boolean. A step that brings results then asks for the reply with `Now reply.`, the ask of a step with thinking (below): without it, Gemini Nano read the results as the user speaking and called one tool after another. The ask goes to a clone of the thread's session, which reads the step's messages (`append()`) and holds no ask; where the browser has no `append()`, the clone reads them itself. A session no thread keeps (`promptCache` retention `"none"`, or a second step on a busy thread) is asked itself, with no clone. `toolChoice: "none"` leaves the tools out; the Prompt API can't force a tool, so `"required"` and a named tool work like `"auto"`.
+In later steps the model sees its earlier calls as JSON lines in a ```` ```tool_call ```` fence (`{"name", "arguments"}`), and the results as a user message with a ```` ```tool_result ```` fence, one line per result: `{"name", "result", "error"}`, where `result` is the tool's JSON output (or its text, or the error message) and `error` is a boolean. Neither shows a call's id: shown ids, Gemini Nano wrote an `"id"` into a call's arguments, which a schema without other keys refuses. A step that brings results then asks for the reply with `Now reply.`, the ask of a step with thinking (below): without it, Gemini Nano read the results as the user speaking and called one tool after another. The ask goes to a clone of the thread's session, which reads the step's messages (`append()`) and holds no ask; where the browser has no `append()`, the clone reads them itself. A session no thread keeps (`promptCache` retention `"none"`, or a second step on a busy thread) is asked itself, with no clone. `toolChoice: "none"` leaves the tools out; the Prompt API can't force a tool, so `"required"` and a named tool work like `"auto"`.
 
 ## Thinking
 

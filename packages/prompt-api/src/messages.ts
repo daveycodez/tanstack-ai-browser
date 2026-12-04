@@ -125,7 +125,7 @@ export async function toLanguageModelMessages(
         }
         continue
       }
-      const line = toolResultLine(callId, toolNames.get(callId) ?? "tool", contentText(m.content), m.error)
+      const line = toolResultLine(toolNames.get(callId) ?? "tool", contentText(m.content), m.error)
       if (results) {
         ;(results as Array<string>).push(line)
         out[out.length - 1] = { role: "user", content: toolResultFence(results as Array<string>) }

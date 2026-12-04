@@ -236,11 +236,11 @@ test("earlier calls are a tool_call fence and their results one tool_result mess
     { role: "user", content: "Weather in Paris and Rome?" },
     {
       role: "assistant",
-      content: 'Checking.\n```tool_call\n{"name":"get_weather","arguments":{"city":"Paris"},"id":"c1"}\n{"name":"get_weather","arguments":{"city":"Rome"},"id":"c2"}\n```'
+      content: 'Checking.\n```tool_call\n{"name":"get_weather","arguments":{"city":"Paris"}}\n{"name":"get_weather","arguments":{"city":"Rome"}}\n```'
     },
     {
       role: "user",
-      content: '```tool_result\n{"name":"get_weather","result":{"temp":12},"error":false,"id":"c1"}\n{"name":"get_weather","result":"offline","error":true,"id":"c2"}\n```'
+      content: '```tool_result\n{"name":"get_weather","result":{"temp":12},"error":false}\n{"name":"get_weather","result":"offline","error":true}\n```'
     }
   ])
 })
@@ -1570,7 +1570,7 @@ test("a call repaired at the reply's end isn't what the session holds: the threa
   assert.equal(control.creates.length, 2, "a new session")
   const sent = control.appends[0].input as Array<{ role: string; content: string }>
   assert.equal(control.appends[0].session, control.sessions[1])
-  assert.equal(sent[1].content, `\`\`\`tool_call\n{"name":"get_weather","arguments":{"city":"Paris"},"id":"${id}"}\n\`\`\``, "the call as read, with its id")
+  assert.equal(sent[1].content, `\`\`\`tool_call\n{"name":"get_weather","arguments":{"city":"Paris"}}\n\`\`\``, "the call as read")
 
   // A whole call in a fence left open (Edge's Aion) needs no repair: the session goes on.
   Object.assign(control, { creates: [], destroyed: 0 })

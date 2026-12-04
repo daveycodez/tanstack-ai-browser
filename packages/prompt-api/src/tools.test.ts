@@ -271,15 +271,16 @@ test("the system prompt is the caller's, then the tools and their format, with n
   assert.deepEqual(parseToolCall(example), { name: "tool_name", arguments: {} })
   // No parameter names to copy: the tools' own are the only ones in the prompt.
   assert.doesNotMatch(prompt, /param1|value1/)
-  assert.match(prompt, /Tool results come back in a ```tool_result fence, a line of JSON each:\n\n```tool_result\n\{"name": "tool_name", "result": \{\.\.\.\}, "error": false, "id": "call_123"\}\n```$/)
+  assert.doesNotMatch(prompt, /"id"/, "no ids to copy")
+  assert.match(prompt, /Tool results come back in a ```tool_result fence, a line of JSON each:\n\n```tool_result\n\{"name": "tool_name", "result": \{\.\.\.\}, "error": false\}\n```$/)
   // The format only: no persona, and nothing on when to call a tool or how to answer.
   assert.doesNotMatch(prompt, /You are|helpful|If no tool|reasoning|Important/i)
   assert.equal(
     toolCallFence([{ id: "c1", type: "function", function: { name: "get_weather", arguments: '{"city":"Paris"}' } }]),
-    '```tool_call\n{"name":"get_weather","arguments":{"city":"Paris"},"id":"c1"}\n```'
+    '```tool_call\n{"name":"get_weather","arguments":{"city":"Paris"}}\n```'
   )
-  assert.equal(toolResultLine("c1", "get_weather", '{"temp":12}'), '{"name":"get_weather","result":{"temp":12},"error":false,"id":"c1"}')
-  assert.equal(toolResultLine("c1", "get_weather", "", "no such city"), '{"name":"get_weather","result":"no such city","error":true,"id":"c1"}')
+  assert.equal(toolResultLine("get_weather", '{"temp":12}'), '{"name":"get_weather","result":{"temp":12},"error":false}')
+  assert.equal(toolResultLine("get_weather", "", "no such city"), '{"name":"get_weather","result":"no such city","error":true}')
   assert.equal(toolResultFence(["a", "b"]), "```tool_result\na\nb\n```")
 })
 
