@@ -50,10 +50,10 @@ Elsewhere (Chrome's default Gemini Nano, Edge's Aion-1.1-Instruct), the Prompt A
 # Tools
 {"name":"get_weather","description":"Weather for a city","parameters":{ …the tool's input schema… }}
 
-To call a tool, write one call as JSON in a ```tool_call fence:
+To call a tool, write one call as JSON in a ```tool_call fence, with the tool's name and an object of its own parameters:
 
 ```tool_call
-{"name": "tool_name", "arguments": {"param1": "value1", "param2": "value2"}}
+{"name": "tool_name", "arguments": {...}}
 ```
 
 Tool results come back in a ```tool_result fence, a line of JSON each:
@@ -63,7 +63,7 @@ Tool results come back in a ```tool_result fence, a line of JSON each:
 ```
 ````
 
-It has no persona and no guidance on when to call a tool or how to answer: that's your system prompt's to say, as with a model whose chat template lists its tools. The WebLLM adapter writes the same prompt.
+It has no persona and no guidance on when to call a tool or how to answer: that's your system prompt's to say, as with a model whose chat template lists its tools. The example call names no parameters: shown `{"param1": "value1"}`, Gemini Nano copied it into calls to tools that have no such parameter. The WebLLM adapter writes a prompt of the same shape.
 
 The reply streams as text until a ```` ```tool_call ```` fence starts (```` ```tool-call ````, ```` ```tool_code ````, `<tool_call>…</tool_call>`, `<|tool_call>…<tool_call|>`, `<|tool_call_start|>…<|tool_call_end|>` and a Python-style `[name(key="value")]` work too); the fence is held back, and the first one that closes with a call in it ends the reply: the generation stops (text after the fence, in the piece that closed it, is shown after the call), and the step ends with `TOOL_CALL_START`, `TOOL_CALL_ARGS`, `TOOL_CALL_END` and `RUN_FINISHED` `finishReason: "tool_calls"`. One call per step. A call reads `name` and `arguments` (or `parameters`), as an object or a JSON string; Python-style calls (maybe in `print(…)`, positional arguments taking the parameters in the schema's order, the required ones first) and `call:name{key:value}` are read too. A JSON call short of closing brackets gets them added, and nothing else: Gemini Nano leaves off a nested call's last `}`. A fence without a call to one of the tools is shown as text and the reply goes on. A fence still open when the reply ends is the call if it holds a whole one (Edge's Aion ends its reply without closing the fence), else text; other code fences are text.
 

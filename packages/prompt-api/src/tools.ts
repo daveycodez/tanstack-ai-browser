@@ -43,6 +43,10 @@ function parametersOf(tool: Pick<Tool, "inputSchema">): Array<string> {
  * the adapter reads the first) and how results come back. When to call a
  * tool, and how to answer, are the caller's system prompt's to say, as with
  * a model whose chat template lists its tools.
+ *
+ * The call's example names no parameters: shown `{"param1": "value1"}`,
+ * Gemini Nano (Chrome) copied it, `{"param1":"mainboard"}` for a tool with no
+ * inputs, which failed the tool's schema.
  */
 function toolInstructions(tools: ReadonlyArray<Tool>) {
   const definitions = tools.map((tool) => ({ name: tool.name, description: tool.description, parameters: tool.inputSchema ?? { type: "object", properties: {} } }))
@@ -50,10 +54,10 @@ function toolInstructions(tools: ReadonlyArray<Tool>) {
   return `# Tools
 ${definitions.map((definition) => JSON.stringify(definition)).join("\n")}
 
-To call a tool, write one call as JSON in a \`\`\`tool_call fence:
+To call a tool, write one call as JSON in a \`\`\`tool_call fence, with the tool's name and an object of its own parameters:
 
 \`\`\`tool_call
-{"name": "tool_name", "arguments": {"param1": "value1", "param2": "value2"}}
+{"name": "tool_name", "arguments": {...}}
 \`\`\`
 
 Tool results come back in a \`\`\`tool_result fence, a line of JSON each:
@@ -104,11 +108,6 @@ export const toolResultFence = (lines: ReadonlyArray<string>) => `\`\`\`tool_res
 type ParameterNames = (tool: string) => ReadonlyArray<string> | undefined
 
 /**
- * The first tool call in a fence's body: a JSON object (or an array of them,
- * or one per line) with `name` and `arguments` (or `parameters`), the
- * arguments possibly a JSON string, its missing closing brackets added
- * (`parseJson`); else, as the whole body, a Python call,
-/**
  * The brackets JSON text leaves open, as the closers it lacks (innermost
  * first), past quoted text as `closing` reads it; undefined if it ends inside
  * a string, closes a bracket it didn't open, or lacks none.
@@ -153,6 +152,11 @@ function parseJson(text: string): { ok: true; value: unknown } | { ok: false } {
   }
 }
 
+/**
+ * The first tool call in a fence's body: a JSON object (or an array of them,
+ * or one per line) with `name` and `arguments` (or `parameters`), the
+ * arguments possibly a JSON string, its missing closing brackets added
+ * (`parseJson`); else, as the whole body, a Python call,
  * `name(key="v")` (maybe in `print(…)` or brackets; positional arguments take
  * the tool's parameters in the order its method lists them), or
  * `call:name{key:value}`.

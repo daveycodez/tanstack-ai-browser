@@ -174,7 +174,12 @@ test("the system prompt is the caller's, then the tools and their format, with n
   assert.equal(JSON.parse(second!).name, "get_tide")
   assert.equal(first, JSON.stringify(JSON.parse(first!)), "no indentation")
   assert.equal(blank, "")
-  assert.match(prompt, /To call a tool, write one call as JSON in a ```tool_call fence:\n\n```tool_call\n\{"name": "tool_name", "arguments": \{/)
+  assert.match(
+    prompt,
+    /To call a tool, write one call as JSON in a ```tool_call fence, with the tool's name and an object of its own parameters:\n\n```tool_call\n\{"name": "tool_name", "arguments": \{\.\.\.\}\}\n```/
+  )
+  // No parameter names to copy: the tools' own are the only ones in the prompt.
+  assert.doesNotMatch(prompt, /param1|value1/)
   assert.match(prompt, /Tool results come back in a ```tool_result fence, a line of JSON each:\n\n```tool_result\n\{"name": "tool_name", "result": \{\.\.\.\}, "error": false, "id": "call_123"\}\n```$/)
   // The format only: no persona, and nothing on when to call a tool or how to answer.
   assert.doesNotMatch(prompt, /You are|helpful|If no tool|reasoning|Important/i)
