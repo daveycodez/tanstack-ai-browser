@@ -103,7 +103,10 @@ import type { ModelMessage } from "@tanstack/ai"
  * of the 42 cases, to 25, 26 and 29. Asked to "say what the user's message
  * asks for" without the thinking, it passed 15.
  */
-export function draftInstruction(messages: ReadonlyArray<ModelMessage>, edits: boolean): string {
+export function draftInstruction(
+  messages: ReadonlyArray<ModelMessage>,
+  edits: boolean
+): string {
   const afterTool = messages.at(-1)?.role === "tool"
   if (edits) return afterTool ? AFTER_TOOL_INSTRUCTION : MESSAGE_INSTRUCTION
   return afterTool ? KEPT_AFTER_TOOL_INSTRUCTION : KEPT_MESSAGE_INSTRUCTION
@@ -126,7 +129,8 @@ const AFTER_TOOL_INSTRUCTION =
  * then played 3 times in 4; asked to "weigh the options, then say which you
  * choose", it named a move and played another 3 times in 4.
  */
-export const answerInstruction = (edits: boolean) => (edits ? ANSWER_INSTRUCTION : KEPT_ANSWER_INSTRUCTION)
+export const answerInstruction = (edits: boolean) =>
+  edits ? ANSWER_INSTRUCTION : KEPT_ANSWER_INSTRUCTION
 const ANSWER_INSTRUCTION =
   "Write notes for yourself, not to the user, before replying to the user's message below: what they're asking, and how you'll work out the answer. Don't write the reply yet."
 const KEPT_ANSWER_INSTRUCTION =
@@ -181,8 +185,13 @@ export const REPLY_PROMPT = "Now reply."
  * The instruction as the session's instructions, first or added last, isn't
  * followed: AFM 3 Core Advanced wrote its answer as the notes.
  */
-export const draftPrompt = (message: string | undefined, instructions: string) =>
-  [`Instructions:\n${instructions}`, message && `Message:\n${message}`].filter(Boolean).join("\n\n")
+export const draftPrompt = (
+  message: string | undefined,
+  instructions: string
+) =>
+  [`Instructions:\n${instructions}`, message && `Message:\n${message}`]
+    .filter(Boolean)
+    .join("\n\n")
 
 /**
  * The reply's prompt once the notes and their prompt are out of the session:
@@ -190,5 +199,12 @@ export const draftPrompt = (message: string | undefined, instructions: string) =
  * prompt), then the notes under "Notes:". The notes alone without a message;
  * the message as it is without notes.
  */
-export const thoughtsPrompt = (message: string | undefined, thoughts: string) =>
-  thoughts ? [message && `Message:\n${message}`, `Notes:\n${thoughts}`].filter(Boolean).join("\n\n") : (message ?? "")
+export const thoughtsPrompt = (
+  message: string | undefined,
+  thoughts: string
+) =>
+  thoughts
+    ? [message && `Message:\n${message}`, `Notes:\n${thoughts}`]
+        .filter(Boolean)
+        .join("\n\n")
+    : (message ?? "")
