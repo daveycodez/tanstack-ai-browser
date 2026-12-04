@@ -49,7 +49,7 @@
     "name": "wllama"
   },
   "peerDependencies": {
-    "@tanstack/ai": "^1.0.0"
+    "@tanstack/ai": "^1.10.1"
   },
   "devDependencies": {
     "@tanstack/ai": "1.11.0",

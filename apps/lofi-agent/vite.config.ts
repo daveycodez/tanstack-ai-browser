@@ -53,7 +53,7 @@ const config = defineConfig({
       // the browser, so its page is the same for every id (the id is only in
       // the router's state). The apps serve it for any session, as
       // sessions/$sessionId/index.html (electron/main.ts, and AppRouter in
-      // ios/App/App/SceneDelegate.swift).
+      // ios/App/App/CapacitorView.swift).
       pages: [{ path: "/sessions/$sessionId" }]
     }),
     viteReact()

@@ -1,6 +1,6 @@
 # @tanstack-ai-browser/litert-lm
 
-A [TanStack AI](https://tanstack.com/ai) adapter for [LiteRT-LM](https://developers.google.com/edge/litert-lm/js), Google's on-device LLM runtime, in the browser on WebGPU: Gemma 4 and other `.litertlm` models. It runs the official [`@litert-lm/core`](https://www.npmjs.com/package/@litert-lm/core) package (0.19.0), unmodified and through its public API.
+A [TanStack AI](https://tanstack.com/ai) adapter for [LiteRT-LM](https://developers.google.com/edge/litert-lm/js), Google's on-device LLM runtime, in the browser on WebGPU: Gemma 4 and other `.litertlm` models. It runs the official [`@litert-lm/core`](https://www.npmjs.com/package/@litert-lm/core) package (0.20.0), unmodified and through its public API.
 
 It is a thin layer. The model, the engine's settings and the sampling are LiteRT-LM's own, passed as given, and tool calling is LiteRT-LM's own: the model's calls come back from the runtime as calls, with their arguments as values, not as text to read them from. `chat()` runs the tools (approvals included) and the adapter sends their results back as LiteRT-LM's tool responses.
 

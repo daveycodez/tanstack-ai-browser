@@ -180,8 +180,8 @@ apps/lofi-agent/           the app (Nx project "lofi-agent")
 - [TanStack AI](https://tanstack.com/ai): `chat()` in the browser with the adapters from this repo, the headless chat kit (`@tanstack/ai-react/ui`) with `useChat`, the MCP client, and a generic interrupt (its schemas are Zod's)
 - [TanStack DB](https://tanstack.com/db): IndexedDB collections for everything the app saves, chat persistence included
 - [`@tanstack-ai-browser/transformers-js`](../../packages/transformers-js): Transformers.js 4.3.2 and onnxruntime-web on WebGPU, loaded from jsDelivr at runtime
-- [`@tanstack-ai-browser/wllama`](../../packages/wllama): the official wllama 3.13.0 (llama.cpp in WebAssembly), for the GGUF models, on WebGPU or the CPU
-- [`@tanstack-ai-browser/litert-lm`](../../packages/litert-lm): Gemma 4 on Google's LiteRT-LM web runtime (`@litert-lm/core` 0.19.0), on WebGPU
+- [`@tanstack-ai-browser/wllama`](../../packages/wllama): the official wllama 4.0.0 (llama.cpp in WebAssembly), for the GGUF models, on WebGPU or the CPU
+- [`@tanstack-ai-browser/litert-lm`](../../packages/litert-lm): Gemma 4 on Google's LiteRT-LM web runtime (`@litert-lm/core` 0.20.0), on WebGPU
 - [`@tanstack-ai-browser/apfel`](../../packages/apfel): Apple's on-device model through apfel
 - [`@tanstack-ai-browser/prompt-api`](../../packages/prompt-api): the browser's built-in model through the Prompt API
 - [`@tanstack-ai-browser/mlkit`](../../packages/mlkit): Gemini Nano in the Android app, through ML Kit's Prompt API
