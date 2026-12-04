@@ -370,3 +370,20 @@ test("a call with only declared keys is as written", () => {
   assert.deepEqual(call?.arguments, { edits })
   assert.equal(repaired, false)
 })
+
+test("a copy of the schema is dropped whatever order its keys are in; arrays keep their order", () => {
+  const listEvents = {
+    name: "list_events",
+    description: "",
+    inputSchema: { type: "object", properties: { calendarId: { type: "string" }, limit: { type: "integer" } }, required: ["calendarId", "limit"], additionalProperties: false }
+  }
+  const args = { calendarId: "work", limit: 5 }
+  for (const properties of [{ calendarId: { type: "string" }, limit: { type: "integer" } }, { limit: { type: "integer" }, calendarId: { type: "string" } }]) {
+    for (const pieces of [[fence("list_events", { ...args, properties })], [fence("list_events", { ...args, properties }).slice(0, -4)]]) {
+      const { call, repaired } = readWith([listEvents], pieces)
+      assert.deepEqual(call?.arguments, args)
+      assert.equal(repaired, true)
+    }
+  }
+  assert.deepEqual(readWith([listEvents], [fence("list_events", { ...args, required: ["limit", "calendarId"] })]).call?.arguments, { ...args, required: ["limit", "calendarId"] })
+})

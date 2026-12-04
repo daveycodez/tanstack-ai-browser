@@ -53,9 +53,20 @@ export function declaredArguments(tool: Pick<Tool, "inputSchema"> | undefined, a
     }
   })
   const declared = (key: string) => Object.hasOwn(schema.properties ?? {}, key) || patterns.some((pattern) => pattern.test(key))
-  const copied = (key: string, value: unknown) => Object.hasOwn(schema, key) && JSON.stringify(schema[key]) === JSON.stringify(value)
+  const copied = (key: string, value: unknown) => Object.hasOwn(schema, key) && sameJson(schema[key], value)
   const kept = Object.fromEntries(Object.entries(args).filter(([key, value]) => declared(key) || !copied(key, value)))
   return { args: kept, dropped: Object.keys(kept).length !== Object.keys(args).length }
+}
+
+/** Whether two JSON values are equal: objects whatever their keys' order, arrays in order. */
+function sameJson(a: unknown, b: unknown): boolean {
+  if (Array.isArray(a) || Array.isArray(b)) return Array.isArray(a) && Array.isArray(b) && a.length === b.length && a.every((item, i) => sameJson(item, b[i]))
+  if (isObject(a) || isObject(b)) {
+    if (!isObject(a) || !isObject(b)) return false
+    const keys = Object.keys(a)
+    return keys.length === Object.keys(b).length && keys.every((key) => Object.hasOwn(b, key) && sameJson(a[key], b[key]))
+  }
+  return a === b
 }
 
 /** A tool's parameter names in Python signature order: the required ones, then the rest. */
