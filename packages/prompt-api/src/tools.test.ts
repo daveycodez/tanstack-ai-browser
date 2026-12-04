@@ -307,16 +307,50 @@ function readWith(tools: Parameters<typeof toolCallReader>[0], pieces: Array<str
 
 const edits = [{ action: "add", card: "Thoughtseize", count: 1, board: "mainboard" }]
 
-test("a key the schema doesn't declare is dropped where it allows no others: Gemini Nano's copied \"required\"", () => {
+test("a copy of the schema's own \"required\" is dropped where it allows no other keys: Gemini Nano's", () => {
   const { call, repaired } = readWith([editCards], [`\`\`\`tool_call\n${JSON.stringify({ name: "edit_cards", arguments: { edits, required: ["edits"] } })}\n\`\`\``])
   assert.deepEqual(call, { name: "edit_cards", arguments: { edits } })
   assert.equal(repaired, true)
 })
 
 test("schema keywords copied into the arguments go too", () => {
-  const args = { type: "object", properties: { edits: {} }, edits, additionalProperties: false }
+  const { type, properties, additionalProperties } = editCards.inputSchema
+  const args = { type, properties, edits, additionalProperties }
   const { call } = readWith([editCards], [`\`\`\`tool_call\n${JSON.stringify({ name: "edit_cards", arguments: args })}\n\`\`\``])
   assert.deepEqual(call?.arguments, { edits })
+})
+
+const fence = (name: string, args: unknown) => `\`\`\`tool_call\n${JSON.stringify({ name, arguments: args })}\n\`\`\``
+
+test("a key named like a schema keyword but not a copy of the schema's stays, for the schema's check to report", () => {
+  const { call, repaired } = readWith([editCards], [fence("edit_cards", { edits, required: ["cards"] })])
+  assert.deepEqual(call?.arguments, { edits, required: ["cards"] })
+  assert.equal(repaired, false)
+})
+
+test("a misspelled optional argument stays: dropped, the call would be valid and do something else", () => {
+  const listEvents = {
+    name: "list_events",
+    description: "",
+    inputSchema: { type: "object", properties: { calendarId: { type: "string" } }, additionalProperties: false }
+  }
+  for (const pieces of [[fence("list_events", { calendar_id: "work" })], [fence("list_events", { calendar_id: "work" }).slice(0, -4)]]) {
+    const { call, repaired } = readWith([listEvents], pieces)
+    assert.deepEqual(call?.arguments, { calendar_id: "work" })
+    assert.equal(repaired, false)
+  }
+})
+
+test("keys a patternProperties pattern allows stay, and copies of the schema still go", () => {
+  const label = {
+    name: "label",
+    description: "",
+    inputSchema: { type: "object", patternProperties: { "^label_": { type: "string" } }, required: ["label_city"], additionalProperties: false }
+  }
+  for (const pieces of [[fence("label", { label_city: "Paris" })], [fence("label", { label_city: "Paris" }).slice(0, -4)]]) {
+    assert.deepEqual(readWith([label], pieces).call?.arguments, { label_city: "Paris" })
+  }
+  assert.deepEqual(readWith([label], [fence("label", { label_city: "Paris", required: ["label_city"] })]).call?.arguments, { label_city: "Paris" })
 })
 
 test("a call left in an open fence has its undeclared keys dropped too", () => {

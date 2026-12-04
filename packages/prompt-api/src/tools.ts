@@ -27,21 +27,34 @@ const PYTHON_CALL = /\[(\w+)\(/
 const isObject = (value: unknown): value is Record<string, unknown> =>
   !!value && typeof value === "object" && !Array.isArray(value)
 
-/** A tool's input schema, as far as a Python call's positional arguments and its declared keys need it. */
-type Schema = { properties?: Record<string, unknown>; required?: Array<string>; additionalProperties?: unknown }
+/** A tool's input schema, as far as a Python call's positional arguments and a copy of the schema's own keywords need it. */
+type Schema = { properties?: Record<string, unknown>; required?: Array<string>; additionalProperties?: unknown; patternProperties?: Record<string, unknown> }
 
 /**
- * A call's arguments with only the keys its tool's schema declares, where the
- * schema allows no others (`additionalProperties: false`); as they are
- * otherwise. Gemini Nano (Chrome) copied the schema's own `"required":
- * ["edits"]` into an `edit_cards` call beside the right `edits`, and the
- * schema's check then refused the whole call. `dropped` says whether a key went.
+ * A call's arguments without keys that copy its tool's schema: a key the
+ * schema doesn't declare (in `properties` or by a `patternProperties`
+ * pattern) whose name and value are one of the schema's own top-level
+ * keywords, as `"required": ["edits"]` is, where the schema allows no other
+ * keys (`additionalProperties: false`). Gemini Nano (Chrome) copied the
+ * schema's `"required": ["edits"]` into an `edit_cards` call beside the right
+ * `edits`, and the schema's check then refused the whole call. Any other key
+ * the schema doesn't allow stays, for that check to report: a misspelled
+ * optional argument dropped would be a valid call that does something else.
+ * `dropped` says whether a key went.
  */
 export function declaredArguments(tool: Pick<Tool, "inputSchema"> | undefined, args: unknown): { args: unknown; dropped: boolean } {
-  const schema = (tool?.inputSchema ?? {}) as Schema
+  const schema = (tool?.inputSchema ?? {}) as Schema & Record<string, unknown>
   if (schema.additionalProperties !== false || !isObject(args)) return { args, dropped: false }
-  const declared = Object.keys(schema.properties ?? {})
-  const kept = Object.fromEntries(Object.entries(args).filter(([key]) => declared.includes(key)))
+  const patterns = Object.keys(schema.patternProperties ?? {}).flatMap((pattern) => {
+    try {
+      return [new RegExp(pattern, "u")]
+    } catch {
+      return []
+    }
+  })
+  const declared = (key: string) => Object.hasOwn(schema.properties ?? {}, key) || patterns.some((pattern) => pattern.test(key))
+  const copied = (key: string, value: unknown) => Object.hasOwn(schema, key) && JSON.stringify(schema[key]) === JSON.stringify(value)
+  const kept = Object.fromEntries(Object.entries(args).filter(([key, value]) => declared(key) || !copied(key, value)))
   return { args: kept, dropped: Object.keys(kept).length !== Object.keys(args).length }
 }
 
@@ -353,10 +366,10 @@ export function toolCallReader(tools?: ReadonlyArray<Pick<Tool, "name" | "inputS
   let call: ParsedToolCall | undefined
   // Text after the call, in the piece that closed it.
   let trailing = ""
-  // The call as read isn't the model's text: `end` added a fence's closing brackets, or keys its schema doesn't declare went.
+  // The call as read isn't the model's text: `end` added a fence's closing brackets, or keys copying its schema went.
   let repaired = false
 
-  /** A call to one of `tools` (any, when not given), with only the keys its schema declares where it allows no others. */
+  /** A call to one of `tools` (any, when not given), without keys that copy its schema's own keywords. */
   const known = (parsed: ParsedToolCall | undefined): ParsedToolCall | undefined => {
     if (!parsed || (names && !names.includes(parsed.name))) return undefined
     const { args, dropped } = declaredArguments(tools?.find((t) => t.name === parsed.name), parsed.arguments)
@@ -408,7 +421,7 @@ export function toolCallReader(tools?: ReadonlyArray<Pick<Tool, "name" | "inputS
     /**
      * Whether the call isn't the model's own text, which a session holds:
      * `end` added closing brackets to a fence the reply left open, or keys
-     * the tool's schema doesn't declare were dropped.
+     * copying the tool's schema were dropped.
      */
     get repaired() {
       return repaired
