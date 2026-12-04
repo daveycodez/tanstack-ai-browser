@@ -1507,3 +1507,23 @@ test("maxOutputTokens covers the notes and the structured answer together; notes
   assert.deepEqual(result.data, { city: "Tokyo" })
   assert.deepEqual(control.prompts[1].input, withWorkingNotes([], "Needs the "))
 })
+
+test("a call in a fence the token cap leaves open isn't repaired: cut mid-number, it would run with another number", async () => {
+  const days = { name: "get_forecast", description: "Forecast", inputSchema: { type: "object", properties: { days: { type: "number" } } } }
+  control.pieces = ["```tool_call\n", '{"name": "get_forecast", "arguments": {"days": 1', "0}}\n```"]
+  const cut = await run({ tools: [days], modelOptions: { maxOutputTokens: 2 } })
+  assert.ok(!cut.some((c) => c.type === "TOOL_CALL_END"), "no call")
+  assert.equal(cut.at(-1)?.finishReason, "length")
+  assert.equal(textIn(cut), '```tool_call\n{"name": "get_forecast", "arguments": {"days": 1')
+  // The model's own end, short of the same brackets, is the call.
+  control.pieces = ["```tool_call\n", '{"name": "get_forecast", "arguments": {"days": 1']
+  const ended = await run({ tools: [days], threadId: "ended" })
+  assert.deepEqual(ended.find((c) => c.type === "TOOL_CALL_END")?.input, { days: 1 })
+})
+
+test("a call in a fence the notes' budget leaves open isn't repaired either", async () => {
+  control.drafts = [["```tool_call\n", '{"name": "get_weather", "arguments": {"city": "Par"}']]
+  const chunks = await run({ reasoning: { level: "high", summary: true, budgetTokens: 2 }, tools: [weather] })
+  assert.ok(!chunks.some((c) => c.type === "TOOL_CALL_END"), "no call")
+  assert.equal(chunks.at(-1)?.finishReason, "stop", "the reply follows the notes")
+})

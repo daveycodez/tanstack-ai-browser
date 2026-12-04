@@ -131,22 +131,23 @@ function missingClosers(text: string) {
 }
 
 /**
- * JSON text as a value; else, where it only lacks closing brackets, the value
- * with them added (a trailing comma dropped first). Gemini Nano (Chrome)
- * leaves off a nested call's last `}`, as in
+ * JSON text as a value; else, with `repair`, where it only lacks closing
+ * brackets, the value with them added. Gemini Nano (Chrome) leaves off a
+ * nested call's last `}`, as in
  * `{"name": "edit_deck", "arguments": {"add": [{"name": "Mountain", "copies": 3}]}`.
- * Nothing but closers is added.
+ * Nothing but closers is added: text that ends in a comma, a key or a string
+ * was going on, and isn't repaired.
  */
-function parseJson(text: string): { ok: true; value: unknown } | { ok: false } {
+function parseJson(text: string, repair: boolean): { ok: true; value: unknown } | { ok: false } {
   try {
     return { ok: true, value: JSON.parse(text) as unknown }
   } catch {
     // Repaired below, if closers are all it lacks.
   }
-  const closers = missingClosers(text)
+  const closers = repair ? missingClosers(text) : undefined
   if (!closers) return { ok: false }
   try {
-    return { ok: true, value: JSON.parse(text.trimEnd().replace(/,$/, "") + closers) as unknown }
+    return { ok: true, value: JSON.parse(text + closers) as unknown }
   } catch {
     return { ok: false }
   }
@@ -155,20 +156,22 @@ function parseJson(text: string): { ok: true; value: unknown } | { ok: false } {
 /**
  * The first tool call in a fence's body: a JSON object (or an array of them,
  * or one per line) with `name` and `arguments` (or `parameters`), the
- * arguments possibly a JSON string, its missing closing brackets added
- * (`parseJson`); else, as the whole body, a Python call,
+ * arguments possibly a JSON string; the whole body's missing closing brackets
+ * are added (`parseJson`) unless `repair` is false, and lines are read as
+ * written (a line of a call cut off can be a whole call once closed:
+ * `{"name": "edit_deck",` then the rest); else, as the whole body, a Python call,
  * `name(key="v")` (maybe in `print(…)` or brackets; positional arguments take
  * the tool's parameters in the order its method lists them), or
  * `call:name{key:value}`.
  */
-export function parseToolCall(body: string, parameterNames?: ParameterNames): ParsedToolCall | undefined {
+export function parseToolCall(body: string, parameterNames?: ParameterNames, repair = true): ParsedToolCall | undefined {
   const text = body.trim()
   const candidates: Array<unknown> = []
-  const whole = parseJson(text)
+  const whole = parseJson(text, repair)
   if (whole.ok) candidates.push(...(Array.isArray(whole.value) ? whole.value : [whole.value]))
   else {
     for (const line of text.split("\n")) {
-      const value = parseJson(line)
+      const value = parseJson(line, false)
       if (value.ok) candidates.push(value.value)
     }
   }
@@ -367,10 +370,15 @@ export function toolCallReader(tools?: ReadonlyArray<Pick<Tool, "name" | "inputS
       buffer += piece
       return read()
     },
-    end(): string {
+    /**
+     * The rest. `cut`: the adapter stopped the reply (at a token cap or
+     * budget), so an open fence's missing brackets aren't added: cut off
+     * mid-number, `"copies": 10` would be a call with `"copies": 1`.
+     */
+    end(cut = false): string {
       if (call) return ""
       if (start && !start.python) {
-        const parsed = parseToolCall(buffer.slice(start.start.length), parameterNames)
+        const parsed = parseToolCall(buffer.slice(start.start.length), parameterNames, !cut)
         if (parsed && (!names || names.includes(parsed.name))) {
           call = parsed
           buffer = ""

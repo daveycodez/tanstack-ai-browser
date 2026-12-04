@@ -60,9 +60,16 @@ test("a call that only lacks closing brackets gets them: nothing else is added",
   const editDeck = { name: "edit_deck", arguments: { add: [{ name: "Mountain", copies: 3 }] } }
   // Gemini Nano's call, one `}` short.
   assert.deepEqual(parseToolCall('{"name": "edit_deck", "arguments": {"add": [{"name": "Mountain", "copies": 3}]}'), editDeck)
-  // Two short, and a trailing comma.
+  // Two short.
   assert.deepEqual(parseToolCall('{"name": "edit_deck", "arguments": {"add": [{"name": "Mountain", "copies": 3}]'), editDeck)
-  assert.deepEqual(parseToolCall('{"name": "edit_deck", "arguments": {"add": [{"name": "Mountain", "copies": 3},'), editDeck)
+  // Over several lines, closed as a whole.
+  assert.deepEqual(parseToolCall('{"name": "edit_deck",\n"arguments": {"add": [{"name": "Mountain", "copies": 3}]}'), editDeck)
+  // A trailing comma: more was coming, so it isn't a call, nor is a line of it closed on its own.
+  assert.equal(parseToolCall('{"name": "edit_deck", "arguments": {"add": [{"name": "Mountain", "copies": 3},'), undefined)
+  assert.equal(parseToolCall('{"name": "edit_deck",'), undefined)
+  assert.equal(parseToolCall('{"name": "edit_deck",\n"arguments": {"add": "Moun'), undefined)
+  // Without repair (a reply the adapter cut off), it's read as written.
+  assert.equal(parseToolCall('{"name": "edit_deck", "arguments": {"add": [{"name": "Mountain", "copies": 3}]}', undefined, false), undefined)
   // Brackets in strings are text, escaped quotes included.
   assert.deepEqual(parseToolCall('{"name": "search", "arguments": {"query": "a \\"[{\\" b"'), { name: "search", arguments: { query: 'a "[{" b' } })
   // A valid call is read as it was.
@@ -89,6 +96,11 @@ test("a fenced call short of a closing bracket is the call, closed or left open;
   }
   assert.deepEqual(readWith(["Adding.\n```tool_call\n", body, "\n```"]), { shown: "Adding.\n", call: editDeck })
   assert.deepEqual(readWith(["```tool_call\n" + body]), { shown: "", call: editDeck })
+  // Cut off by the adapter (`end(true)`), an open fence's brackets aren't added.
+  const cut = toolCallReader([{ name: "edit_deck" }])
+  assert.equal(cut.push("```tool_call\n" + body), "")
+  assert.equal(cut.end(true), "```tool_call\n" + body)
+  assert.equal(cut.call, undefined)
   const fence = "```tool_call\n" + body + "\n```"
   assert.deepEqual(readWith([fence], [{ name: "other" }]), { shown: fence, call: undefined })
 })

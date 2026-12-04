@@ -581,6 +581,8 @@ export class PromptApiTextAdapter extends BaseTextAdapter<
     let notes = ""
     let pieces = 0
     let capped = false
+    // The budget stopped the notes: the model didn't end them.
+    let spent = false
     try {
       for await (const raw of clone.promptStreaming(input, { signal: generation })) {
         pieces++
@@ -593,7 +595,8 @@ export class PromptApiTextAdapter extends BaseTextAdapter<
           if (shown) yield shown
         }
         capped = cap.reached()
-        if (reader?.call || capped || budgeted.reached()) {
+        spent = budgeted.reached()
+        if (reader?.call || capped || spent) {
           stop.abort()
           break
         }
@@ -607,7 +610,8 @@ export class PromptApiTextAdapter extends BaseTextAdapter<
     }
     if (reader) {
       // What the reader held back: text, unless it's a call in a fence the draft left open.
-      const rest = reader.end()
+      // Not repaired where the cap or the budget stopped it.
+      const rest = reader.end(capped || spent)
       notes += rest
       if (rest) yield rest
       if (reader.call) calls.push({ id: nextId("call"), ...reader.call })
@@ -782,7 +786,8 @@ export class PromptApiTextAdapter extends BaseTextAdapter<
         if (replier !== session) replier.destroy()
       }
       if (reader) {
-        yield* textEvents(reader.end())
+        // A reply the cap stopped isn't the model's end: its open fence isn't repaired.
+        yield* textEvents(reader.end(capped))
         // Text after the call, in the piece that closed it, is shown too.
         yield* textEvents(reader.trailing)
       }
