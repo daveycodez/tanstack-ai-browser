@@ -96,6 +96,9 @@ export function earlierNotes(notes: ReadonlyArray<string>): Array<LanguageModelM
  *
  * The ask doesn't mention tools: ending "or required tool call", Apple's small
  * model called one to answer "Hello" (the afm adapter's reasoning.ts).
+ *
+ * A step without thinking asks the same, without notes, after a tool's results
+ * by prompt (the adapter's `chatStream`).
  */
 export function withWorkingNotes(input: Array<LanguageModelMessage>, notes: string): Array<LanguageModelMessage> {
   const ask = "Now reply."

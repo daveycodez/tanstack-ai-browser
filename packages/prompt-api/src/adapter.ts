@@ -713,6 +713,22 @@ export class PromptApiTextAdapter extends BaseTextAdapter<
         const replied = !draft.capped && draft.calls.length === 0
         read = appends ? [...step.input, ...(replied ? input : [])] : replied ? input : undefined
         if (replied) replier = await session.clone(signal ? { signal } : undefined)
+      } else if (!native && options.messages.at(-1)?.role === "tool") {
+        // Tools by prompt, a step that brings a tool's results: the reply is
+        // asked for, as a thinking step's is (`withWorkingNotes`, without
+        // notes). The results are a user message, a ```tool_result fence, and
+        // without the ask Gemini Nano (Chrome) read them as the user speaking
+        // and called one tool after another, to the agent loop's cap. The ask
+        // is a clone's, as a thinking step's is: the thread's session reads
+        // the step's messages (`append`) and stays the thread's, holding no ask.
+        const appends = typeof session.append === "function"
+        if (appends) {
+          if (step.input.length > 0) await session.append?.(step.input, signal ? { signal } : undefined)
+          if (kept) kept.seen = keys
+        }
+        input = withWorkingNotes(appends ? [] : step.input, "")
+        read = appends ? [...step.input, ...input] : input
+        replier = await session.clone(signal ? { signal } : undefined)
       }
       // Tools by prompt: calls are read out of the text. Without tools, or with
       // the browser's own tool use, the text is all text.
@@ -779,8 +795,9 @@ export class PromptApiTextAdapter extends BaseTextAdapter<
       if (kept && calls.length === 0) kept.notes = undefined
       // A finished reply is in the session now, a native call included. One
       // stopped at a call by prompt isn't: Chrome drops a stopped turn whole,
-      // so the next step sends it. Nor is a thinking step's, written by a clone.
-      if (kept && !stop.signal.aborted && !step.thinking) {
+      // so the next step sends it. Nor is one a clone wrote: a thinking step's,
+      // or one asked for after a tool's results.
+      if (kept && !stop.signal.aborted && !step.thinking && replier === session) {
         const toolCalls = calls.map((call) => ({ id: call.id, type: "function" as const, function: { name: call.name, arguments: JSON.stringify(call.arguments) } }))
         kept.seen = [...keys, messageKey({ role: "assistant", content: text, ...(toolCalls.length && { toolCalls }) })]
       }

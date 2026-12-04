@@ -69,7 +69,7 @@ The reply streams as text until a ```` ```tool_call ```` fence starts (```` ```t
 
 The call is emitted as written: `chat()` checks the tool's name and arguments, and reports a bad call back to the model as the tool's result. The step stopped at the call isn't in the thread's session (Chrome drops a stopped turn), so the next step sends the call along with its result.
 
-In later steps the model sees its earlier calls as JSON lines in a ```` ```tool_call ```` fence (`{"name", "arguments", "id"}`), and the results as a user message with a ```` ```tool_result ```` fence, one line per result: `{"name", "result", "error", "id"}`, where `result` is the tool's JSON output (or its text, or the error message) and `error` is a boolean. `toolChoice: "none"` leaves the tools out; the Prompt API can't force a tool, so `"required"` and a named tool work like `"auto"`.
+In later steps the model sees its earlier calls as JSON lines in a ```` ```tool_call ```` fence (`{"name", "arguments", "id"}`), and the results as a user message with a ```` ```tool_result ```` fence, one line per result: `{"name", "result", "error", "id"}`, where `result` is the tool's JSON output (or its text, or the error message) and `error` is a boolean. A step that brings results then asks for the reply with `Now reply.`, the ask of a step with thinking (below): without it, Gemini Nano read the results as the user speaking and called one tool after another. The ask goes to a clone of the thread's session, which reads the step's messages (`append()`) and holds no ask; where the browser has no `append()`, the clone reads them itself. `toolChoice: "none"` leaves the tools out; the Prompt API can't force a tool, so `"required"` and a named tool work like `"auto"`.
 
 ## Thinking
 

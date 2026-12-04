@@ -231,7 +231,8 @@ test("earlier calls are a tool_call fence and their results one tool_result mess
       { role: "tool", toolCallId: "c2", content: "", error: "offline" }
     ]
   })
-  assert.deepEqual(control.prompts[0].input, [
+  // The thread's session reads the conversation; the reply is asked of a clone (see below).
+  assert.deepEqual(control.appends[0].input, [
     { role: "user", content: "Weather in Paris and Rome?" },
     {
       role: "assistant",
@@ -574,9 +575,85 @@ test("a step stopped at a tool call isn't in the session, so the next step sends
     { tools: [weather] }
   )
   assert.equal(control.creates.length, 1, "the same session")
-  const input = control.prompts[1].input as Array<{ role: string; content: string }>
+  const input = control.appends[0].input as Array<{ role: string; content: string }>
+  assert.equal(control.appends[0].session, control.sessions[0])
   assert.deepEqual(input.map((m) => m.role), ["user", "assistant", "user"], "the question, the call and its result")
   assert.match(input[2].content, /```tool_result/)
+})
+
+test("tools by prompt: a step after a tool's results asks for the reply, on a clone, so the thread's session holds no ask", async () => {
+  const adapter = promptApiText("text")
+  const asked = { role: "user", content: "Weather in Paris?" }
+  const conversation = [
+    asked,
+    { role: "assistant", content: "", toolCalls: [{ id: "c1", type: "function", function: { name: "get_weather", arguments: '{"city":"Paris"}' } }] },
+    { role: "tool", toolCallId: "c1", content: '{"temperature":20}' }
+  ]
+  control.pieces = ["Sunny, 20 degrees."]
+  const chunks = await step(adapter, conversation, { tools: [weather] })
+  assert.equal(textIn(chunks), "Sunny, 20 degrees.")
+  // The thread's session reads the step's messages, and a clone of it is asked for the reply, as a thinking step's is.
+  assert.deepEqual(control.appends.map((a) => a.session), [control.sessions[0]])
+  assert.match((control.appends[0].input as Array<{ content: string }>)[2].content, /```tool_result/)
+  assert.deepEqual(control.prompts[0].input, withWorkingNotes([], ""))
+  assert.deepEqual(control.prompts[0].input, [{ role: "user", content: "Now reply." }])
+  assert.equal(control.prompts[0].session, control.clones[0])
+  assert.ok(control.destroyed >= 1, "the clone ends with the reply")
+  for (const { input } of control.appends) assert.doesNotMatch(JSON.stringify(input), /Now reply/)
+
+  // The next step goes on from the thread's session: it reads the reply (a clone's) and the new message, and no ask.
+  control.pieces = ["Rain tomorrow."]
+  const next = [...conversation, { role: "assistant", content: "Sunny, 20 degrees." }, { role: "user", content: "And tomorrow?" }]
+  await step(adapter, next, { tools: [weather] })
+  assert.equal(control.creates.length, 1, "the same session")
+  assert.equal(control.prompts[1].session, control.sessions[0])
+  assert.deepEqual(control.prompts[1].input, [{ role: "assistant", content: "Sunny, 20 degrees." }, { role: "user", content: "And tomorrow?" }])
+})
+
+test("tools by prompt: a step after a user's message asks for nothing more", async () => {
+  await run({ tools: [weather] })
+  assert.deepEqual(control.prompts[0].input, [{ role: "user", content: "Weather in Paris?" }])
+  assert.equal(control.clones.length, 0)
+  assert.equal(control.appends.length, 0)
+})
+
+test("tools by prompt, where the browser has no append: the clone reads the step's messages, then the ask", async () => {
+  const append = FakeSession.prototype.append
+  delete (FakeSession.prototype as { append?: unknown }).append
+  try {
+    const conversation = [
+      { role: "user", content: "Weather in Paris?" },
+      { role: "assistant", content: "", toolCalls: [{ id: "c1", type: "function", function: { name: "get_weather", arguments: '{"city":"Paris"}' } }] },
+      { role: "tool", toolCallId: "c1", content: '{"temperature":20}' }
+    ]
+    const adapter = promptApiText("text")
+    await step(adapter, conversation, { tools: [weather] })
+    const input = control.prompts[0].input as Array<{ role: string; content: string }>
+    assert.equal(control.prompts[0].session, control.clones[0])
+    assert.deepEqual(input.map((m) => m.role), ["user", "assistant", "user", "user"])
+    assert.deepEqual(input.at(-1), { role: "user", content: "Now reply." })
+    // The thread's session holds nothing of it: the next step sends the whole conversation again.
+    await step(adapter, [...conversation, { role: "assistant", content: "Hello there" }, { role: "user", content: "Thanks" }], { tools: [weather] })
+    assert.equal(control.creates.length, 1)
+    assert.equal((control.prompts[1].input as Array<unknown>).length, 5)
+  } finally {
+    FakeSession.prototype.append = append
+  }
+})
+
+test("with the browser's own tool use, a step after a tool's results is prompted as it was, with no ask", async () => {
+  await withToolUse(async () => {
+    await run({
+      tools: [weather],
+      messages: [
+        { role: "user", content: "Weather in Paris?" },
+        { role: "assistant", content: "", toolCalls: [{ id: "c1", type: "function", function: { name: "get_weather", arguments: '{"city":"Paris"}' } }] },
+        { role: "tool", toolCallId: "c1", content: '{"temperature":20}' }
+      ]
+    })
+    assert.equal(control.clones.length, 0)
+    assert.equal((control.prompts[0].input as Array<unknown>).length, 3)
+  })
 })
 
 test("a thread's session reports an overflow to onContextOverflow", async () => {
