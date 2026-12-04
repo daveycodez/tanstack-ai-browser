@@ -240,7 +240,7 @@ test("earlier calls are a tool_call fence and their results one tool_result mess
     },
     {
       role: "user",
-      content: '```tool_result\n{"name":"get_weather","result":{"temp":12},"error":false}\n{"name":"get_weather","result":"offline","error":true}\n```'
+      content: '```tool_result\n{"name":"get_weather","arguments":{"city":"Paris"},"result":{"temp":12},"error":false}\n{"name":"get_weather","arguments":{"city":"Rome"},"result":"offline","error":true}\n```'
     }
   ])
 })

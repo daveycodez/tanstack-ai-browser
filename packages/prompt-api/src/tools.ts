@@ -119,8 +119,9 @@ export function toolSystemPrompt(system: string, tools: ReadonlyArray<Tool>): st
  * Earlier tool calls in the conversation: JSON lines in a ```tool_call fence,
  * without their ids, as the results and the tools block's example are: shown
  * them, Gemini Nano (Chrome) wrote an `"id"` into a call of its own, which a
- * schema without other keys refused. A step reads one call, so nothing needs
- * an id to match a result to its call.
+ * schema without other keys refused. A step reads one call; where a history
+ * calls one tool more than once in a message, its result lines name the
+ * call's arguments (`toolResultLine`).
  */
 export function toolCallFence(calls: NonNullable<ModelMessage["toolCalls"]>): string {
   const lines = calls.map((call) => {
@@ -135,8 +136,12 @@ export function toolCallFence(calls: NonNullable<ModelMessage["toolCalls"]>): st
   return `\`\`\`tool_call\n${lines.join("\n")}\n\`\`\``
 }
 
-/** A tool's result, a line of the ```tool_result fence: the JSON output (or text, or the error). */
-export function toolResultLine(name: string, content: string, error?: string): string {
+/**
+ * A tool's result, a line of the ```tool_result fence: the JSON output (or
+ * text, or the error), and the call's `args` where given (its tool was called
+ * more than once in a message: without ids, they tell its result from the others').
+ */
+export function toolResultLine(name: string, content: string, error?: string, args?: unknown): string {
   let result: unknown = error ?? content
   if (error === undefined) {
     try {
@@ -145,7 +150,7 @@ export function toolResultLine(name: string, content: string, error?: string): s
       // Plain text.
     }
   }
-  return JSON.stringify({ name, result: result ?? null, error: error !== undefined })
+  return JSON.stringify({ name, ...(args !== undefined && { arguments: args }), result: result ?? null, error: error !== undefined })
 }
 
 /** A step's tool results: a line each in one ```tool_result fence. */

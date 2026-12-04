@@ -105,7 +105,16 @@ export async function toLanguageModelMessages(
 ): Promise<Array<LanguageModelMessage>> {
   const out: Array<LanguageModelMessage> = []
   const toolNames = new Map<string, string>()
-  for (const m of messages) for (const call of m.toolCalls ?? []) toolNames.set(call.id, call.function.name)
+  // A call's arguments where its tool is called more than once in the message: its result line names them, the
+  // one link to its call without ids.
+  const repeated = new Map<string, unknown>()
+  for (const m of messages) {
+    const calls = m.toolCalls ?? []
+    for (const call of calls) {
+      toolNames.set(call.id, call.function.name)
+      if (calls.filter((other) => other.function.name === call.function.name).length > 1) repeated.set(call.id, argumentsOf(call.function.arguments))
+    }
+  }
   let results: Array<string> | Array<LanguageModelContent> | undefined
   for (const m of messages.slice(start)) {
     if (m.role === "tool") {
@@ -125,7 +134,7 @@ export async function toLanguageModelMessages(
         }
         continue
       }
-      const line = toolResultLine(toolNames.get(callId) ?? "tool", contentText(m.content), m.error)
+      const line = toolResultLine(toolNames.get(callId) ?? "tool", contentText(m.content), m.error, repeated.get(callId))
       if (results) {
         ;(results as Array<string>).push(line)
         out[out.length - 1] = { role: "user", content: toolResultFence(results as Array<string>) }

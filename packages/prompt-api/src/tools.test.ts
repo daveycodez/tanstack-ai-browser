@@ -388,3 +388,32 @@ test("a copy of the schema is dropped whatever order its keys are in; arrays kee
   }
   assert.deepEqual(readWith([listEvents], [fence("list_events", { ...args, required: ["limit", "calendarId"] })]).call?.arguments, { ...args, required: ["limit", "calendarId"] })
 })
+
+test("results of a tool called twice in a message name their call's arguments, so swapped results read differently; one call's result names none", async () => {
+  const { toLanguageModelMessages } = await import("./messages.js")
+  const calls = [
+    { id: "p", type: "function" as const, function: { name: "get_weather", arguments: '{"city":"Paris"}' } },
+    { id: "r", type: "function" as const, function: { name: "get_weather", arguments: '{"city":"Rome"}' } }
+  ]
+  const results = (paris: string, rome: string, reversed = false) => {
+    const lines = [
+      { role: "tool" as const, toolCallId: "p", content: paris },
+      { role: "tool" as const, toolCallId: "r", content: rome }
+    ]
+    return toLanguageModelMessages([{ role: "user", content: "Paris and Rome?" }, { role: "assistant", content: "", toolCalls: calls }, ...(reversed ? lines.reverse() : lines)])
+  }
+  const a = await results('{"temp":12}', '{"temp":28}')
+  const b = await results('{"temp":28}', '{"temp":12}')
+  assert.notDeepEqual(a, b)
+  const reversed = (await results('{"temp":12}', '{"temp":28}', true)).at(-1)?.content as string
+  assert.equal(
+    reversed,
+    '```tool_result\n{"name":"get_weather","arguments":{"city":"Rome"},"result":{"temp":28},"error":false}\n{"name":"get_weather","arguments":{"city":"Paris"},"result":{"temp":12},"error":false}\n```'
+  )
+  const single = await toLanguageModelMessages([
+    { role: "user", content: "Paris?" },
+    { role: "assistant", content: "", toolCalls: [calls[0]!] },
+    { role: "tool", toolCallId: "p", content: '{"temp":12}' }
+  ])
+  assert.equal(single.at(-1)?.content, '```tool_result\n{"name":"get_weather","result":{"temp":12},"error":false}\n```')
+})
