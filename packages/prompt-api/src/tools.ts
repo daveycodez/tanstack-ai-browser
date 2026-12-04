@@ -23,12 +23,6 @@ const DELIMITERS: Array<Delimiter> = [
 ]
 /** A Python-style call, `[name(...)]`. */
 const PYTHON_CALL = /\[(\w+)\(/
-/**
- * A body that starts as a Python-style call (`name(`, `[name(`, `print(name(`)
- * or `call:name{`: that call or none, never a JSON line inside it (its
- * argument, on a line of its own, would be read as the call).
- */
-const OTHER_CALL = /^(?:print\(\s*)?(?:\[\s*)?\w+\(|^call:\w+\{/
 
 const isObject = (value: unknown): value is Record<string, unknown> =>
   !!value && typeof value === "object" && !Array.isArray(value)
@@ -121,49 +115,39 @@ type ParameterNames = (tool: string) => ReadonlyArray<string> | undefined
  * a string, closes a bracket it didn't open, or lacks none.
  */
 function missingClosers(text: string) {
-  return scan(text).closers
-}
-
-/**
- * The lines of JSON text that start a record of their own: outside any
- * bracket and any string, as `missingClosers` reads it. A line inside an
- * object (a call nested in another's arguments, on a line of its own) isn't
- * one, so it's never read as the call.
- */
-function recordLines(text: string) {
-  return scan(text).lines
-}
-
-/** JSON text read outside strings: the closers it lacks (see `missingClosers`), and its lines that start at the top level. */
-function scan(text: string): { closers: string | undefined; lines: Array<string> } {
   const pairs: Record<string, string> = { "[": "]", "{": "}" }
   const stack: Array<string> = []
-  const lines: Array<string> = []
   let quoted = false
-  // A closer that closes nothing it opened: no closers, and the lines read on.
-  let broken = false
-  // The text ends inside a string.
-  let open = false
-  let from = 0
-  for (let i = 0; i <= text.length; i++) {
+  for (let i = 0; i < text.length; i++) {
     const c = text[i]
-    if (c === "\n" || i === text.length) {
-      // A line that starts outside brackets and strings is a record's.
-      if (from >= 0) lines.push(text.slice(from, i))
-      if (i === text.length) open = quoted
-      // JSON strings hold no raw newline: one left open ends with its line.
-      quoted = false
-      from = stack.length === 0 ? i + 1 : -1
-    } else if (quoted) {
+    if (quoted) {
       if (c === "\\") i++
       else if (c === '"') quoted = false
     } else if (c === '"') quoted = true
     else if (pairs[c]) stack.push(pairs[c])
     else if (c === "]" || c === "}") {
-      if (stack.pop() !== c) broken = true
+      if (stack.pop() !== c) return undefined
     }
   }
-  return { closers: broken || open || stack.length === 0 ? undefined : stack.reverse().join(""), lines }
+  return quoted || stack.length === 0 ? undefined : stack.reverse().join("")
+}
+
+/**
+ * A body of JSON lines, each a record: their values, or undefined if any
+ * line that isn't blank isn't JSON as written. A body with any other line
+ * (a call around its argument, `name (` or under a comment, or an object over
+ * several lines) isn't read a line at a time: the JSON on one of its lines
+ * would be read as the call, a call nested in another's arguments among them.
+ */
+function jsonLines(text: string): Array<unknown> | undefined {
+  const values: Array<unknown> = []
+  for (const line of text.split("\n")) {
+    if (!line.trim()) continue
+    const value = parseJson(line, false)
+    if (!value.ok) return undefined
+    values.push(value.value)
+  }
+  return values
 }
 
 /**
@@ -193,11 +177,9 @@ function parseJson(text: string, repair: boolean): { ok: true; value: unknown } 
  * The first tool call in a fence's body: a JSON object (or an array of them,
  * or one per line) with `name` and `arguments` (or `parameters`), the
  * arguments possibly a JSON string; the whole body's missing closing brackets
- * are added (`parseJson`) unless `repair` is false, and lines are read as
- * written (a line of a call cut off can be a whole call once closed:
- * `{"name": "edit_deck",` then the rest), and only those that start a record
- * (`recordLines`: a call nested in another's arguments, on a line of its own,
- * isn't the call); else, as the whole body, a Python call,
+ * are added (`parseJson`) unless `repair` is false; a body of lines is read
+ * a line at a time only when each line is JSON as written (`jsonLines`);
+ * else, as the whole body, a Python call,
  * `name(key="v")` (maybe in `print(…)` or brackets; positional arguments take
  * the tool's parameters in the order its method lists them), or
  * `call:name{key:value}`.
@@ -207,12 +189,7 @@ export function parseToolCall(body: string, parameterNames?: ParameterNames, rep
   const candidates: Array<unknown> = []
   const whole = parseJson(text, repair)
   if (whole.ok) candidates.push(...(Array.isArray(whole.value) ? whole.value : [whole.value]))
-  else if (!OTHER_CALL.test(text)) {
-    for (const line of recordLines(text)) {
-      const value = parseJson(line, false)
-      if (value.ok) candidates.push(value.value)
-    }
-  }
+  else candidates.push(...(jsonLines(text) ?? []))
   for (const call of candidates) {
     if (!isObject(call) || typeof call.name !== "string" || !call.name) continue
     let args: unknown = call.arguments ?? call.parameters ?? {}

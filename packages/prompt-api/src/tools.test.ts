@@ -109,9 +109,22 @@ test("a Python-style or call:name{} body is that call, never a JSON line inside 
   assert.equal(parseToolCall('print(batch(\n{"name":"lookup","arguments":{}}'), undefined)
   assert.equal(parseToolCall('[batch(\n{"name":"lookup","arguments":{}}'), undefined)
   assert.equal(parseToolCall('call:batch{step:\n{"name":"lookup","arguments":{}}'), undefined)
+  // Any other wrapping, a space before `(` or a comment above the call, is
+  // text: a body is read a line at a time only when every line is a record.
+  const inner = '\n  {"name":"lookup","arguments":{"q":"x"}}\n'
+  for (const wrapped of ["batch (" + inner + ")", "batch (" + inner, "# look it up\nbatch(" + inner + ")", "# look it up\nbatch(" + inner]) {
+    assert.equal(parseToolCall(wrapped), undefined, wrapped)
+    for (const [ending, cut] of [["\n```", false], ["", false], ["", true]] as const) {
+      const reader = toolCallReader(tools)
+      const shown = reader.push("```tool_code\n" + wrapped + ending) + reader.end(cut)
+      assert.deepEqual({ shown, call: reader.call }, { shown: "```tool_code\n" + wrapped + ending, call: undefined }, JSON.stringify([wrapped, ending, cut]))
+    }
+  }
+  // JSON lines with blank lines between them are still read.
+  assert.deepEqual(parseToolCall('{"name":"lookup","arguments":{}}\n\n{"name":"batch"}'), { name: "lookup", arguments: {} })
 })
 
-test("a call nested in another's arguments is never the call: lines are read only where a record starts", () => {
+test("a call nested in another's arguments is never the call: a body is read a line at a time only when every line is JSON", () => {
   const tools = [{ name: "batch" }, { name: "lookup" }]
   const batch = { name: "batch", arguments: { steps: [{ name: "lookup", arguments: { q: "x" } }] } }
   // One `}` short, over several lines.
@@ -132,7 +145,7 @@ test("a call nested in another's arguments is never the call: lines are read onl
   assert.deepEqual(readWith(["```tool_call\n" + body], true), { shown: "```tool_call\n" + body, call: undefined }, "cut off: text")
   // JSON lines, each a record of its own, are still read: the first is the call.
   assert.deepEqual(parseToolCall('{"name":"lookup","arguments":{"q":"x"}}\n{"name":"batch"}'), { name: "lookup", arguments: { q: "x" } })
-  // A line inside a string that spans lines isn't a record either.
+  // Nor where a string spans lines.
   assert.equal(parseToolCall('{"name":"batch","arguments":{"note":"a\n{\\"name\\":\\"lookup\\"}\n"'), undefined)
 })
 
