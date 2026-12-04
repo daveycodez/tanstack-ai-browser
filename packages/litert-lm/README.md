@@ -1,6 +1,6 @@
 # @tanstack-ai-browser/litert-lm
 
-A [TanStack AI](https://tanstack.com/ai) adapter for [LiteRT-LM](https://developers.google.com/edge/litert-lm/js), Google's on-device LLM runtime, in the browser on WebGPU: Gemma 4 and other `.litertlm` models. It runs the official [`@litert-lm/core`](https://www.npmjs.com/package/@litert-lm/core) package (0.19.0), unmodified and through its public API.
+A [TanStack AI](https://tanstack.com/ai) adapter for [LiteRT-LM](https://developers.google.com/edge/litert-lm/js), Google's on-device LLM runtime, in the browser on WebGPU: Gemma 4 and other `.litertlm` models. It runs the official [`@litert-lm/core`](https://www.npmjs.com/package/@litert-lm/core) package (0.20.0), unmodified and through its public API.
 
 It is a thin layer. The model, the engine's settings and the sampling are LiteRT-LM's own, passed as given, and tool calling is LiteRT-LM's own: the model's calls come back from the runtime as calls, with their arguments as values, not as text to read them from. `chat()` runs the tools (approvals included) and the adapter sends their results back as LiteRT-LM's tool responses.
 
@@ -26,7 +26,9 @@ import { litertLmText } from "@tanstack-ai-browser/litert-lm"
 const adapter = litertLmText("litert-community/gemma-4-E2B-it-litert-lm")
 if ((await adapter.availability()) !== "unavailable") {
   // Downloads the model if it isn't stored yet, and loads it.
-  await adapter.create({ onDownloadProgress: (progress) => console.log(progress) })
+  await adapter.create({
+    onDownloadProgress: (progress) => console.log(progress)
+  })
   const stream = chat({ adapter, threadId, messages, tools })
 }
 ```
@@ -67,12 +69,12 @@ Any other model LiteRT-LM's web runtime takes loads too. For one the catalog doe
 
 `modelOptions` are LiteRT-LM's own, under their own names:
 
-| `modelOptions`              | LiteRT-LM                                                                                   |
-| --------------------------- | ------------------------------------------------------------------------------------------- |
-| `samplerParams`             | `SessionConfig.samplerParams` (`type`, `temperature`, `k`, `p`, `seed`)                     |
-| `maxOutputTokens`           | `SessionConfig.maxOutputTokens`: thinking and the answer share it                           |
-| `enableConstrainedDecoding` | `ConversationConfig.enableConstrainedDecoding`: tool calls held to the tools' schemas       |
-| `enableThinking`            | the chat template's `enable_thinking`, over `chat()`'s `reasoning`                          |
+| `modelOptions`              | LiteRT-LM                                                                             |
+| --------------------------- | ------------------------------------------------------------------------------------- |
+| `samplerParams`             | `SessionConfig.samplerParams` (`type`, `temperature`, `k`, `p`, `seed`)               |
+| `maxOutputTokens`           | `SessionConfig.maxOutputTokens`: thinking and the answer share it                     |
+| `enableConstrainedDecoding` | `ConversationConfig.enableConstrainedDecoding`: tool calls held to the tools' schemas |
+| `enableThinking`            | the chat template's `enable_thinking`, over `chat()`'s `reasoning`                    |
 
 Left out, each is the model's own default.
 
@@ -92,7 +94,7 @@ Messages are text. An image or audio part ends the run with the code `unsupporte
 
 ## Stored models
 
-`@litert-lm/core` 0.19 streams a model from its URL on every load and stores nothing. The adapter downloads the file once into the page's Cache Storage (the cache named `MODEL_CACHE`), reporting its progress, and loads the engine from there afterwards, offline too. A model is stored whole or not at all, under the URL it came from; for a Hugging Face model that URL names the commit the repository was at. What a name resolved to is kept per backend, since the backend picks the file. An interrupted download starts over.
+The adapter downloads a model once into the page's Cache Storage (the cache named `MODEL_CACHE`), reporting its progress, and loads the engine from there afterwards, offline too. `@litert-lm/core` itself streams a model from its URL on every load and stores nothing. A model is stored whole or not at all, under the URL it came from; for a Hugging Face model that URL names the commit the repository was at. What a name resolved to is kept per backend, since the backend picks the file. An interrupted download starts over.
 
 Where a page has no Cache Storage, the runtime gets the model's URL and streams it itself.
 

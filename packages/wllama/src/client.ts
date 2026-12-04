@@ -5,11 +5,10 @@
  * System once, and loads them from there afterwards.
  *
  * wllama is the official `@wllama/wllama` package, unmodified, used through
- * its public API. Its package has no `exports` and its `main` names a file
- * it doesn't ship, so its built ES module is imported by path.
+ * its public API.
  */
-import { LoggerWithoutDebug, ModelManager, Wllama } from "@wllama/wllama/esm/index.js"
-import type { WllamaCompat } from "@wllama/wllama/esm/index.js"
+import { LoggerWithoutDebug, ModelManager, Wllama } from "@wllama/wllama"
+import type { WllamaCompat } from "@wllama/wllama"
 
 import { mmprojUrl, modelUrl } from "./catalog.js"
 import type { WllamaModel } from "./catalog.js"
@@ -18,7 +17,8 @@ import type { WllamaModel } from "./catalog.js"
  * Where a model stands in this browser, with the Prompt API's values
  * (`LanguageModel.availability()`).
  */
-export type Availability = "unavailable" | "downloadable" | "downloading" | "available"
+export type Availability =
+  "unavailable" | "downloadable" | "downloading" | "available"
 
 /** A download's progress, from 0 to 1. */
 export type DownloadProgressCallback = (progress: number) => void
@@ -40,7 +40,7 @@ export type LoadSettings = {
 }
 
 /** The version of `@wllama/wllama` this package depends on. */
-export const WLLAMA_VERSION = "3.13.0"
+export const WLLAMA_VERSION = "4.0.0"
 
 /**
  * wllama's WebAssembly file on jsDelivr, for `WLLAMA_VERSION`: the URL of
@@ -72,7 +72,9 @@ const abortable = <T>(promise: Promise<T>, signal: AbortSignal | undefined) =>
         promise,
         new Promise<never>((_, reject) => {
           if (signal.aborted) reject(signal.reason)
-          signal.addEventListener("abort", () => reject(signal.reason), { once: true })
+          signal.addEventListener("abort", () => reject(signal.reason), {
+            once: true
+          })
         })
       ])
     : promise
@@ -100,7 +102,13 @@ export async function unloadModel(model?: WllamaModel) {
 export async function loadModel(
   model: WllamaModel,
   settings: LoadSettings,
-  { onDownloadProgress, signal }: { onDownloadProgress?: DownloadProgressCallback; signal?: AbortSignal } = {}
+  {
+    onDownloadProgress,
+    signal
+  }: {
+    onDownloadProgress?: DownloadProgressCallback
+    signal?: AbortSignal
+  } = {}
 ): Promise<Wllama> {
   signal?.throwIfAborted()
   // A name that isn't a model throws here, before anything is unloaded.
@@ -112,31 +120,39 @@ export async function loadModel(
     void unloadModel()
     const wllama = new Wllama(
       { default: settings.wasmUrl ?? WLLAMA_WASM_URL },
-      { logger: settings.debug ? console : LoggerWithoutDebug, suppressNativeLog: !settings.debug }
+      {
+        logger: settings.debug ? console : LoggerWithoutDebug,
+        suppressNativeLog: !settings.debug
+      }
     )
     if (settings.compat) wllama.setCompat(settings.compat)
     const abort = new AbortController()
     // This caller's callback first: wllama may report progress at once.
-    const listeners = new Set<DownloadProgressCallback>(onDownloadProgress ? [onDownloadProgress] : [])
+    const listeners = new Set<DownloadProgressCallback>(
+      onDownloadProgress ? [onDownloadProgress] : []
+    )
     const promise = teardown
       .then(() => {
         abort.signal.throwIfAborted()
-        return wllama.loadModelFromUrl(projector ? { url, mmprojUrl: projector } : url, {
-          signal: abort.signal,
-          progressCallback: ({ loaded: bytes, total }) => {
-            // A model in storage reports its whole size once, without downloading.
-            if (!total || bytes >= total) return
-            downloading.add(model)
-            for (const listener of listeners) listener(bytes / total)
-          },
-          // 0: llama.cpp's "the model's training context" (wllama's default is 1,024).
-          n_ctx: settings.contextLength ?? 0,
-          // The whole context in sliding-window layers' cache (LFM3's), so a
-          // follow-up reuses what was read before.
-          swa_full: true,
-          ...(settings.gpu === false && { n_gpu_layers: 0 }),
-          ...(settings.threads && { n_threads: settings.threads })
-        })
+        return wllama.loadModelFromUrl(
+          projector ? { url, mmprojUrl: projector } : url,
+          {
+            signal: abort.signal,
+            progressCallback: ({ loaded: bytes, total }) => {
+              // A model in storage reports its whole size once, without downloading.
+              if (!total || bytes >= total) return
+              downloading.add(model)
+              for (const listener of listeners) listener(bytes / total)
+            },
+            // 0: llama.cpp's "the model's training context" (wllama's default is 1,024).
+            n_ctx: settings.contextLength ?? 0,
+            // The whole context in sliding-window layers' cache (LFM3's), so a
+            // follow-up reuses what was read before.
+            swa_full: true,
+            ...(settings.gpu === false && { n_gpu_layers: 0 }),
+            ...(settings.threads && { n_threads: settings.threads })
+          }
+        )
       })
       .then(() => {
         // Unloaded meanwhile: a load that ends anyway (from storage) is stale.
@@ -144,7 +160,15 @@ export async function loadModel(
         return wllama
       })
       .finally(() => downloading.delete(model))
-    const current = { model, key, wllama, promise, ready: false, abort, listeners }
+    const current = {
+      model,
+      key,
+      wllama,
+      promise,
+      ready: false,
+      abort,
+      listeners
+    }
     loaded = current
     promise.then(
       () => {
@@ -188,7 +212,9 @@ export async function availability(model: WllamaModel): Promise<Availability> {
   try {
     storage ??= new ModelManager()
     const saved = await storage.getModels()
-    return saved.some((m) => m.url === modelUrl(model)) ? "available" : "downloadable"
+    return saved.some((m) => m.url === modelUrl(model))
+      ? "available"
+      : "downloadable"
   } catch {
     return "downloadable"
   }

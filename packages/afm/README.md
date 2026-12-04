@@ -7,7 +7,7 @@ Tool calling is the framework's own. The model's arguments always fit each tool'
 ## Requirements
 
 - iOS 26 or later on a device with Apple Intelligence (iPhone 15 Pro and later), with Apple Intelligence turned on. The iOS Simulator uses the Mac's model.
-- Capacitor 8 with Swift Package Manager.
+- Capacitor 9 with Swift Package Manager.
 
 ## Install
 
@@ -86,7 +86,13 @@ Apple's model doesn't reason on its own. With `chat({ reasoning: "high" })` the 
 
 ```ts
 chat({ adapter, threadId, messages, tools, reasoning: "high" })
-chat({ adapter, threadId, messages, tools, reasoning: { level: "high", budgetTokens: 200 } })
+chat({
+  adapter,
+  threadId,
+  messages,
+  tools,
+  reasoning: { level: "high", budgetTokens: 200 }
+})
 ```
 
 A turn thinks at the user's message, and again at each tool's results. The notes and the reply are responses of the thread's own session (a session made for the notes would read the whole conversation again). The notes' prompt is one user message, the instruction above the message it asks about (the same format as the Prompt API and apfel adapters'):

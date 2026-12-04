@@ -8,8 +8,14 @@ import {
   defineConfig
 } from "vite"
 
-export default defineConfig({
-  define: { __CHECKERS_BENCH_REVISION__: JSON.stringify(execFileSync("git", ["rev-parse", "--short", "HEAD"], { encoding: "utf8" }).trim() + "+working") },
+export default defineConfig(({ isPreview }) => ({
+  define: {
+    __CHECKERS_BENCH_REVISION__: JSON.stringify(
+      execFileSync("git", ["rev-parse", "--short", "HEAD"], {
+        encoding: "utf8"
+      }).trim() + "+working"
+    )
+  },
   resolve: {
     conditions: ["@tanstack-ai-browser/source", ...defaultClientConditions]
   },
@@ -20,10 +26,18 @@ export default defineConfig({
   },
   worker: { format: "es" },
   plugins: [
-    cloudflare({ viteEnvironment: { name: "ssr" } }),
+    cloudflare({
+      viteEnvironment: { name: "ssr" },
+      // No Workers debugger in preview servers, which include the one the
+      // prerender starts: the plugin picks the first free port from 9229 up
+      // and binds it later, so builds running in parallel can pick the same
+      // port, and the loser's server answers every page with a 500
+      // (EADDRINUSE). `vite dev` keeps the debugger.
+      inspectorPort: isPreview ? false : undefined
+    }),
     tanstackStart({
       prerender: { enabled: true, crawlLinks: true, failOnError: true }
     }),
     react()
   ]
-})
+}))
