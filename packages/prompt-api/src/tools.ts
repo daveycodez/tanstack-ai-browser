@@ -115,21 +115,49 @@ type ParameterNames = (tool: string) => ReadonlyArray<string> | undefined
  * a string, closes a bracket it didn't open, or lacks none.
  */
 function missingClosers(text: string) {
+  return scan(text).closers
+}
+
+/**
+ * The lines of JSON text that start a record of their own: outside any
+ * bracket and any string, as `missingClosers` reads it. A line inside an
+ * object (a call nested in another's arguments, on a line of its own) isn't
+ * one, so it's never read as the call.
+ */
+function recordLines(text: string) {
+  return scan(text).lines
+}
+
+/** JSON text read outside strings: the closers it lacks (see `missingClosers`), and its lines that start at the top level. */
+function scan(text: string): { closers: string | undefined; lines: Array<string> } {
   const pairs: Record<string, string> = { "[": "]", "{": "}" }
   const stack: Array<string> = []
+  const lines: Array<string> = []
   let quoted = false
-  for (let i = 0; i < text.length; i++) {
+  // A closer that closes nothing it opened: no closers, and the lines read on.
+  let broken = false
+  // The text ends inside a string.
+  let open = false
+  let from = 0
+  for (let i = 0; i <= text.length; i++) {
     const c = text[i]
-    if (quoted) {
+    if (c === "\n" || i === text.length) {
+      // A line that starts outside brackets and strings is a record's.
+      if (from >= 0) lines.push(text.slice(from, i))
+      if (i === text.length) open = quoted
+      // JSON strings hold no raw newline: one left open ends with its line.
+      quoted = false
+      from = stack.length === 0 ? i + 1 : -1
+    } else if (quoted) {
       if (c === "\\") i++
       else if (c === '"') quoted = false
     } else if (c === '"') quoted = true
     else if (pairs[c]) stack.push(pairs[c])
     else if (c === "]" || c === "}") {
-      if (stack.pop() !== c) return undefined
+      if (stack.pop() !== c) broken = true
     }
   }
-  return quoted || stack.length === 0 ? undefined : stack.reverse().join("")
+  return { closers: broken || open || stack.length === 0 ? undefined : stack.reverse().join(""), lines }
 }
 
 /**
@@ -161,7 +189,9 @@ function parseJson(text: string, repair: boolean): { ok: true; value: unknown } 
  * arguments possibly a JSON string; the whole body's missing closing brackets
  * are added (`parseJson`) unless `repair` is false, and lines are read as
  * written (a line of a call cut off can be a whole call once closed:
- * `{"name": "edit_deck",` then the rest); else, as the whole body, a Python call,
+ * `{"name": "edit_deck",` then the rest), and only those that start a record
+ * (`recordLines`: a call nested in another's arguments, on a line of its own,
+ * isn't the call); else, as the whole body, a Python call,
  * `name(key="v")` (maybe in `print(…)` or brackets; positional arguments take
  * the tool's parameters in the order its method lists them), or
  * `call:name{key:value}`.
@@ -172,7 +202,7 @@ export function parseToolCall(body: string, parameterNames?: ParameterNames, rep
   const whole = parseJson(text, repair)
   if (whole.ok) candidates.push(...(Array.isArray(whole.value) ? whole.value : [whole.value]))
   else {
-    for (const line of text.split("\n")) {
+    for (const line of recordLines(text)) {
       const value = parseJson(line, false)
       if (value.ok) candidates.push(value.value)
     }

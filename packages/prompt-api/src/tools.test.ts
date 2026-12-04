@@ -82,6 +82,31 @@ test("a call that only lacks closing brackets gets them: nothing else is added",
   assert.equal(parseToolCall('{"arguments": {"add": []}'), undefined)
 })
 
+test("a call nested in another's arguments is never the call: lines are read only where a record starts", () => {
+  const tools = [{ name: "batch" }, { name: "lookup" }]
+  const batch = { name: "batch", arguments: { steps: [{ name: "lookup", arguments: { q: "x" } }] } }
+  // One `}` short, over several lines.
+  const body = '{"name":"batch","arguments":{"steps":[\n{"name":"lookup","arguments":{"q":"x"}}\n]}'
+  const readWith = (pieces: Array<string>, cut = false) => {
+    const reader = toolCallReader(tools)
+    let shown = ""
+    for (const piece of pieces) {
+      shown += reader.push(piece)
+      if (reader.call) break
+    }
+    return { shown: shown + reader.end(cut), call: reader.call }
+  }
+  assert.deepEqual(parseToolCall(body), batch)
+  assert.equal(parseToolCall(body, undefined, false), undefined, "without repair: no call, not the nested one")
+  assert.deepEqual(readWith(["```tool_call\n" + body + "\n```"]).call, batch, "fence closed")
+  assert.deepEqual(readWith(["```tool_call\n" + body]).call, batch, "fence left open")
+  assert.deepEqual(readWith(["```tool_call\n" + body], true), { shown: "```tool_call\n" + body, call: undefined }, "cut off: text")
+  // JSON lines, each a record of its own, are still read: the first is the call.
+  assert.deepEqual(parseToolCall('{"name":"lookup","arguments":{"q":"x"}}\n{"name":"batch"}'), { name: "lookup", arguments: { q: "x" } })
+  // A line inside a string that spans lines isn't a record either.
+  assert.equal(parseToolCall('{"name":"batch","arguments":{"note":"a\n{\\"name\\":\\"lookup\\"}\n"'), undefined)
+})
+
 test("a fenced call short of a closing bracket is the call, closed or left open; to an unknown tool it's text", () => {
   const body = '{"name": "edit_deck", "arguments": {"add": [{"name": "Mountain", "copies": 3}]}'
   const editDeck = { name: "edit_deck", arguments: { add: [{ name: "Mountain", copies: 3 }] } }
