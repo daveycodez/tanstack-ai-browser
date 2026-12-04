@@ -23,6 +23,12 @@ const DELIMITERS: Array<Delimiter> = [
 ]
 /** A Python-style call, `[name(...)]`. */
 const PYTHON_CALL = /\[(\w+)\(/
+/**
+ * A body that starts as a Python-style call (`name(`, `[name(`, `print(name(`)
+ * or `call:name{`: that call or none, never a JSON line inside it (its
+ * argument, on a line of its own, would be read as the call).
+ */
+const OTHER_CALL = /^(?:print\(\s*)?(?:\[\s*)?\w+\(|^call:\w+\{/
 
 const isObject = (value: unknown): value is Record<string, unknown> =>
   !!value && typeof value === "object" && !Array.isArray(value)
@@ -201,7 +207,7 @@ export function parseToolCall(body: string, parameterNames?: ParameterNames, rep
   const candidates: Array<unknown> = []
   const whole = parseJson(text, repair)
   if (whole.ok) candidates.push(...(Array.isArray(whole.value) ? whole.value : [whole.value]))
-  else {
+  else if (!OTHER_CALL.test(text)) {
     for (const line of recordLines(text)) {
       const value = parseJson(line, false)
       if (value.ok) candidates.push(value.value)

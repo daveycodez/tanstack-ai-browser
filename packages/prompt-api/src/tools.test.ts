@@ -82,6 +82,35 @@ test("a call that only lacks closing brackets gets them: nothing else is added",
   assert.equal(parseToolCall('{"arguments": {"add": []}'), undefined)
 })
 
+test("a Python-style or call:name{} body is that call, never a JSON line inside it; left open, it's text", () => {
+  const tools = [
+    { name: "batch", inputSchema: { type: "object", properties: { step: { type: "object" } }, required: ["step"] } },
+    { name: "lookup" }
+  ]
+  const readWith = (body: string) => {
+    const reader = toolCallReader(tools)
+    let shown = reader.push("```tool_code\n" + body)
+    if (!reader.call) shown += reader.push("\n```")
+    return { shown: shown + reader.end(), call: reader.call }
+  }
+  const step = { name: "lookup", arguments: { q: "x" } }
+  const body = 'batch(\n  {"name":"lookup","arguments":{"q":"x"}}\n)'
+  assert.deepEqual(readWith(body).call, { name: "batch", arguments: { step } }, "over several lines, as on one")
+  assert.deepEqual(readWith('batch({"name":"lookup","arguments":{"q":"x"}})').call, { name: "batch", arguments: { step } })
+  // Stopped before its `)`: no call, and not the JSON inside it.
+  const open = 'batch(\n  {"name":"lookup","arguments":{"q":"x"}}'
+  assert.equal(parseToolCall(open), undefined)
+  for (const cut of [false, true]) {
+    const reader = toolCallReader(tools)
+    const shown = reader.push("```tool_code\n" + open) + reader.end(cut)
+    assert.deepEqual({ shown, call: reader.call }, { shown: "```tool_code\n" + open, call: undefined }, cut ? "cut off" : "ended")
+  }
+  // print(), brackets and call:name{} bodies too.
+  assert.equal(parseToolCall('print(batch(\n{"name":"lookup","arguments":{}}'), undefined)
+  assert.equal(parseToolCall('[batch(\n{"name":"lookup","arguments":{}}'), undefined)
+  assert.equal(parseToolCall('call:batch{step:\n{"name":"lookup","arguments":{}}'), undefined)
+})
+
 test("a call nested in another's arguments is never the call: lines are read only where a record starts", () => {
   const tools = [{ name: "batch" }, { name: "lookup" }]
   const batch = { name: "batch", arguments: { steps: [{ name: "lookup", arguments: { q: "x" } }] } }
