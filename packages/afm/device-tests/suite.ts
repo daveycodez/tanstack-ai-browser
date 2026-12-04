@@ -49,6 +49,24 @@ type Chunk = { type: string; [key: string]: unknown }
 /** One turn through `chat()`: what it called and answered, and the messages it adds to the conversation. */
 type Adapter = ReturnType<typeof afmText>
 
+/** A reasoning level the suite runs at: the adapter thinks at each (any level is its working notes). */
+type Level = "minimal" | "high"
+
+/**
+ * A control token of a model's own call format (Gemini's `<ctrl46>` string delimiter, say), or what's left
+ * of one: the notes are plain thinking, and a call's arguments are the values the model meant.
+ */
+const CONTROL = /<ctrl\d+>|\bctrl\d{2}/i
+const controlIn = (notes: Array<string>, turn: Turn) => {
+  const note = notes.find((n) => CONTROL.test(n))
+  if (note !== undefined)
+    return `a control token in the notes: ${JSON.stringify(note.slice(0, 400))}`
+  const call = turn.calls.find((c) => CONTROL.test(JSON.stringify(c.args)))
+  if (call)
+    return `a control token in ${call.name}'s arguments: ${JSON.stringify(call.args)}`
+  return undefined
+}
+
 async function turn(
   adapter: Adapter,
   threadId: string,
@@ -56,7 +74,7 @@ async function turn(
   prompt: string,
   system: Array<string>,
   only?: Array<string>,
-  reasoning?: "high"
+  reasoning?: Level
 ) {
   const all = makeTools().tools
   const tools = only ? all.filter((tool) => only.includes(tool.name)) : all
@@ -95,6 +113,7 @@ async function turn(
     { role: "user", content: prompt }
   ]
   try {
+    // Minimal isn't one of the model's typed levels: an app with one level picker for every model (DeckGen's) sends it, and it resolves to high.
     for await (const raw of chat({
       adapter,
       threadId,
@@ -102,7 +121,7 @@ async function turn(
       tools,
       systemPrompts: system,
       abortController,
-      ...(reasoning && { reasoning })
+      ...(reasoning && { reasoning: reasoning as "high" })
     })) {
       const chunk = raw as Chunk
       if (chunk.type === "REASONING_MESSAGE_CONTENT") {
@@ -214,7 +233,7 @@ async function runCase(
   test: Case,
   run: number,
   system: Array<string>,
-  reasoning?: "high",
+  reasoning?: Level,
   noTools = false
 ) {
   const threadId = `afm-tools-${test.name}-${run}-${Date.now().toString(36)}`
@@ -240,7 +259,7 @@ async function runCase(
     parts.push(
       `${test.turns.length > 1 ? `turn ${index + 1}: ` : ""}${thought}${describe(result)}`
     )
-    failed = step.check(result)
+    failed = controlIn(notes, result) ?? step.check(result)
     if (failed) {
       failed = `${test.turns.length > 1 ? `turn ${index + 1}: ` : ""}${failed}`
       break
@@ -263,8 +282,8 @@ async function main() {
     ? CASES.filter((c) => wanted.includes(c.name) || wanted.includes(c.group))
     : CASES
   const system = query.get("system") === "none" ? [] : [SYSTEM_PROMPT]
-  const reasoning =
-    query.get("reasoning") === "high" ? ("high" as const) : undefined
+  const level = query.get("reasoning")
+  const reasoning = level === "high" || level === "minimal" ? level : undefined
   // No tools at all: what a case does without any to reach for (an edit that sticks, say).
   const noTools = query.get("tools") === "none"
   const variant = query.get("variant") ?? "adapter"
@@ -329,7 +348,7 @@ async function main() {
   const label =
     (await adapter.variant())?.displayName ?? "Apple's on-device model"
   log(
-    `MODEL ${label}${system.length ? "" : ", no system prompt"}${reasoning ? `, reasoning high (${variant}${keeps ? ", draft kept" : after ? ", draft out after the reply" : ""}${afterTool === "adapter" ? "" : `, after tools: ${afterTool}`}${older ? ", as iOS 26" : ""})` : ""}`
+    `MODEL ${label}${system.length ? "" : ", no system prompt"}${reasoning ? `, reasoning ${reasoning} (${variant}${keeps ? ", draft kept" : after ? ", draft out after the reply" : ""}${afterTool === "adapter" ? "" : `, after tools: ${afterTool}`}${older ? ", as iOS 26" : ""})` : ""}`
   )
   const tally = new Map<string, { passed: number; total: number }>()
   for (const test of cases) {

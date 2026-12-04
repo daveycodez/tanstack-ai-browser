@@ -1176,10 +1176,11 @@ test("reasoning high: the thread's session drafts working notes with tool callin
   )
   assert.deepEqual([draft.turn, reply.turn], [1, 2])
   assert.equal(draft.prompt, drafting("Weather in Paris?", asked))
-  assert.deepEqual(draft.options, {
-    temperature: 0.2,
-    toolCallingMode: "disallowed"
-  })
+  assert.deepEqual(
+    draft.options,
+    { temperature: 0.2 },
+    "the notes may call a tool: kept from it, the model writes the call out in them"
+  )
   assert.equal(reply.prompt, REPLY_PROMPT)
   assert.deepEqual(reply.options, { temperature: 0.2 })
   // The step's tokens are both responses', the notes' as reasoning tokens.
@@ -1724,8 +1725,8 @@ test("a tool's results get notes of their own (iOS/macOS 27): the response is en
   const responds = editing.named("respond") as Array<Respond>
   assert.equal(
     responds[2].options.toolCallingMode,
-    "disallowed",
-    "notes call no tool"
+    undefined,
+    "the notes may call a tool"
   )
   assert.deepEqual(
     editing.named("finishToolCalls"),
@@ -1746,6 +1747,92 @@ test("a tool's results get notes of their own (iOS/macOS 27): the response is en
   ])
   assert.equal(editing.named("createSession").length, 1)
 })
+
+for (const level of ["minimal", "high"] as const) {
+  test(`at reasoning ${level}, iOS/macOS 27's notes may call a tool: the call is the step's, as the model made it, and its results get notes`, async () => {
+    const editing = new EditingNative()
+    const CART_CALL = {
+      id: "c1",
+      name: "add_to_cart",
+      arguments: '{"items":[{"name":"apple","quantity":2}]}'
+    }
+    editing.replies = [
+      [
+        { type: "delta", text: "They want apples in the cart." },
+        {
+          type: "toolCalls",
+          calls: [CART_CALL],
+          usage: { inputTokens: 100, outputTokens: 12 }
+        }
+      ],
+      [{ type: "done", text: "Two apples are in the cart." }],
+      [{ type: "done", text: "Added two apples." }]
+    ]
+    const cart = {
+      name: "add_to_cart",
+      description: "Adds items to the cart",
+      inputSchema: { type: "object", properties: { items: { type: "array" } } }
+    }
+    const adapter = afmText({ native: editing })
+    const reasoning = { reasoning: { level, summary: true } }
+    const messages = [user("Add 2 apples to my cart")]
+    const called = await run(adapter, { ...reasoning, tools: [cart], messages })
+    assert.equal(reasoningIn(called), "They want apples in the cart.")
+    assert.equal(called.at(-1)?.finishReason, "tool_calls")
+    const args = called
+      .filter((c) => c.type === "TOOL_CALL_ARGS")
+      .map((c) => c.delta)
+      .join("")
+    assert.equal(
+      args,
+      CART_CALL.arguments,
+      "the arguments the model wrote, from a call it made"
+    )
+
+    const withCart = [
+      ...messages,
+      {
+        role: "assistant",
+        content: "",
+        toolCalls: [
+          {
+            id: "c1",
+            type: "function",
+            function: { name: "add_to_cart", arguments: CART_CALL.arguments }
+          }
+        ]
+      },
+      { role: "tool", toolCallId: "c1", content: '{"added":2}' }
+    ]
+    const answered = await run(adapter, {
+      ...reasoning,
+      tools: [cart],
+      messages: withCart
+    })
+    assert.equal(reasoningIn(answered), "Two apples are in the cart.")
+    assert.equal(textIn(answered), "Added two apples.")
+    const responds = editing.named("respond") as Array<Respond>
+    // Neither the notes at the message nor those at the results are kept from calling (the source of the
+    // `<ctrl46>` call text in AFM 3 Core's notes): the step's own mode, none here.
+    assert.deepEqual(
+      responds.map((r) => r.options.toolCallingMode),
+      [undefined, undefined, undefined]
+    )
+    assert.deepEqual(shaping(editing), [
+      ["respond", drafting("Add 2 apples to my cart", messages, true)],
+      ["finishToolCalls", '{"added":2}'],
+      ["respond", `Instructions:\n${AFTER_TOOL}`],
+      ["trimTranscript", 2],
+      ["respond", "Notes:\nTwo apples are in the cart."],
+      // The message's notes prompt, which made the call, and the reply's: the turn's two, then the message alone.
+      ["rewriteTurn", 2]
+    ])
+    assert.deepEqual(
+      editing.named("rewriteTurn").map((r) => r.prompt),
+      ["Add 2 apples to my cart"]
+    )
+  })
+}
 
 test("before iOS/macOS 27 the notes stay in the session for the reply, and all of the turn's thinking comes out once it's done", async () => {
   const old = new RebuildingNative()

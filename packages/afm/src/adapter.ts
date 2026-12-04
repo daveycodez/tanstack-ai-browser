@@ -715,7 +715,7 @@ export class AfmTextAdapter extends BaseTextAdapter<
       const respond = async (
         prompt: string,
         tokens: number | undefined,
-        toolCallingMode: "required" | "disallowed" | undefined
+        toolCallingMode: "required" | undefined
       ) => {
         const queue = new EventQueue()
         thread.turn += 1
@@ -874,7 +874,7 @@ export class AfmTextAdapter extends BaseTextAdapter<
             await respond(
               draftPrompt(undefined, draftInstruction(options.messages, takes)),
               draftTokens,
-              "disallowed"
+              undefined
             )
           )
         } else {
@@ -897,12 +897,16 @@ export class AfmTextAdapter extends BaseTextAdapter<
           await respond(
             draftPrompt(message, draftInstruction(options.messages, takes)),
             draftTokens,
-            "disallowed"
+            undefined
           )
         )
       }
+      // The notes' response may call tools, on every OS: told it mustn't (iOS/macOS 27's "disallowed"), AFM 3 Core
+      // wrote the call out in the notes instead, in its own call format, string delimiters and all
+      // (`add_to_cart{items:[{name:<ctrl46>apple<ctrl46>,…`), and the call that followed copied them into its
+      // arguments ("ctrl46applectrl46"): 4 to 6 of 40 runs on an iPhone. Asked for notes, it rarely calls.
       if (drafted?.type === "toolCalls") {
-        // A call the notes' response made all the same (before iOS/macOS 27 the framework can't be told not to) is the step's.
+        // A call the notes' response made all the same is the step's.
         first = drafted
       } else if (drafted) {
         draftUsage = drafted.usage
