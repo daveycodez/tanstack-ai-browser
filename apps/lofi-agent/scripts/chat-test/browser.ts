@@ -8,11 +8,14 @@ import type { AnyTextAdapter } from "@tanstack/ai"
 import { promptApiText } from "@tanstack-ai-browser/prompt-api"
 import { webgllmText } from "@tanstack-ai-browser/webgllm"
 
-import { run } from "./run"
+import { CHAT_NAMES, run } from "./run"
+import type { Chat } from "./run"
 
 type Model = {
   name: string
-  adapter: () => AnyTextAdapter & { create?: (options?: object) => Promise<unknown> }
+  adapter: () => AnyTextAdapter & {
+    create?: (options?: object) => Promise<unknown>
+  }
   /** Whether `reasoning` switches its thinking on and off. */
   switchable: boolean
   /** Its reasoning when it can't switch: always on, or none. */
@@ -20,8 +23,16 @@ type Model = {
 }
 
 const MODELS: Record<string, Model> = {
-  gemini: { name: "Gemini Nano", adapter: () => promptApiText(), switchable: false },
-  lfm3: { name: "LFM3 1.7B", adapter: () => webgllmText("LiquidAI/LFM3-1.7B-GGUF"), switchable: true },
+  gemini: {
+    name: "Gemini Nano",
+    adapter: () => promptApiText(),
+    switchable: false
+  },
+  lfm3: {
+    name: "LFM3 1.7B",
+    adapter: () => webgllmText("LiquidAI/LFM3-1.7B-GGUF"),
+    switchable: true
+  },
   "lfm2.5": {
     name: "LFM2.5 1.2B Instruct",
     adapter: () => webgllmText("LiquidAI/LFM2.5-1.2B-Instruct-GGUF"),
@@ -57,7 +68,9 @@ const post = (path: string, body: string) =>
 if ("LanguageModel" in globalThis) recordPrompts()
 
 const show = (line: string) => {
-  document.body.append(Object.assign(document.createElement("div"), { textContent: line }))
+  document.body.append(
+    Object.assign(document.createElement("div"), { textContent: line })
+  )
 }
 
 try {
@@ -72,6 +85,8 @@ try {
     adapter,
     reasoning,
     ask: params.getAll("ask"),
+    chat: CHAT_NAMES.find((name) => name === params.get("chat")) as
+      Chat | undefined,
     progress: (line) => {
       show(line)
       void post("/progress", line)
@@ -81,7 +96,8 @@ try {
   const response = await post("/result", log)
   if ((await response.text()) === "more") window.location.reload()
 } catch (error) {
-  const message = error instanceof Error ? error.stack ?? error.message : String(error)
+  const message =
+    error instanceof Error ? (error.stack ?? error.message) : String(error)
   show(`ERROR: ${message}`)
   await post("/error", message)
 }
@@ -99,14 +115,24 @@ function recordPrompts() {
   type Session = {
     append: (input: unknown, options?: unknown) => Promise<unknown>
     prompt: (input: unknown, options?: PromptOptions) => Promise<string>
-    promptStreaming: (input: unknown, options?: PromptOptions) => ReadableStream<string>
+    promptStreaming: (
+      input: unknown,
+      options?: PromptOptions
+    ) => ReadableStream<string>
     clone: (options?: unknown) => Promise<Session>
   }
   type CreateOptions = { initialPrompts?: Array<Message> }
   type LanguageModel = { create: (options?: CreateOptions) => Promise<Session> }
   const asMessages = (input: unknown): Array<Message> =>
-    typeof input === "string" ? [{ role: "user", content: input }] : (input as Array<Message>)
-  const record = (history: Array<Message>, input: unknown, options: PromptOptions | undefined, reply: string) =>
+    typeof input === "string"
+      ? [{ role: "user", content: input }]
+      : (input as Array<Message>)
+  const record = (
+    history: Array<Message>,
+    input: unknown,
+    options: PromptOptions | undefined,
+    reply: string
+  ) =>
     void post(
       "/request",
       JSON.stringify({
@@ -142,7 +168,10 @@ function recordPrompts() {
           },
           flush() {
             record(before, input, options, reply)
-            history.push(...asMessages(input), { role: "assistant", content: reply })
+            history.push(...asMessages(input), {
+              role: "assistant",
+              content: reply
+            })
           }
         })
       )
