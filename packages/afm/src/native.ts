@@ -32,6 +32,8 @@ export type NativeAvailability = {
   editsTranscript?: boolean
   /** Whether a response can be ended at its tool calls (`finishToolCalls`). */
   stopsAtToolCalls?: boolean
+  /** Whether `finishToolCalls` puts a result's `arguments` in its call's place in the conversation. */
+  rewritesToolCalls?: boolean
 }
 
 /**
@@ -40,26 +42,57 @@ export type NativeAvailability = {
  * `reference`s.
  */
 export type NativeSchema =
-  | { kind: "object"; name: string; description?: string; properties: Array<NativeProperty> }
-  | { kind: "array"; items: NativeSchema; minimumElements?: number; maximumElements?: number }
+  | {
+      kind: "object"
+      name: string
+      description?: string
+      properties: Array<NativeProperty>
+    }
+  | {
+      kind: "array"
+      items: NativeSchema
+      minimumElements?: number
+      maximumElements?: number
+    }
   | { kind: "string"; choices?: Array<string>; constant?: string }
   | { kind: "integer" | "number"; minimum?: number; maximum?: number }
   | { kind: "boolean" }
   | { kind: "null" }
-  | { kind: "anyOf"; name: string; description?: string; choices: Array<NativeSchema> }
+  | {
+      kind: "anyOf"
+      name: string
+      description?: string
+      choices: Array<NativeSchema>
+    }
   | { kind: "reference"; name: string }
 
-export type NativeProperty = { name: string; description?: string; optional: boolean; schema: NativeSchema }
+export type NativeProperty = {
+  name: string
+  description?: string
+  optional: boolean
+  schema: NativeSchema
+}
 
 /** A root schema and the definitions its references name. */
-export type NativeGenerationSchema = { root: NativeSchema; definitions: Array<NativeSchema> }
+export type NativeGenerationSchema = {
+  root: NativeSchema
+  definitions: Array<NativeSchema>
+}
 
-export type NativeTool = { name: string; description: string; parameters: NativeGenerationSchema }
+export type NativeTool = {
+  name: string
+  description: string
+  parameters: NativeGenerationSchema
+}
 
 /** A message of the conversation a session starts from. */
 export type NativeMessage =
   | { role: "user"; text: string }
-  | { role: "assistant"; text: string; toolCalls?: Array<{ id: string; name: string; arguments: string }> }
+  | {
+      role: "assistant"
+      text: string
+      toolCalls?: Array<{ id: string; name: string; arguments: string }>
+    }
   | { role: "tool"; toolCallId: string; name: string; text: string }
 
 /**
@@ -70,12 +103,21 @@ export type NativeMessage =
  * the transcript: with the model's own count from 26.4, else an estimate
  * (`estimated`).
  */
-export type NativeUsage = { inputTokens: number; cachedTokens?: number; outputTokens: number; estimated?: boolean }
+export type NativeUsage = {
+  inputTokens: number
+  cachedTokens?: number
+  outputTokens: number
+  estimated?: boolean
+}
 
 /** What a session sends while it responds, for the `turn` of the `respond` call. */
 export type NativeEvent = { sessionId: string; turn: number } & (
   | { type: "delta"; text: string }
-  | { type: "toolCalls"; calls: Array<{ id: string; name: string; arguments: string }>; usage?: NativeUsage }
+  | {
+      type: "toolCalls"
+      calls: Array<{ id: string; name: string; arguments: string }>
+      usage?: NativeUsage
+    }
   | { type: "done"; text: string; usage?: NativeUsage }
   | { type: "error"; code: string; message: string }
   /** The response was ended at its tool calls (`finishToolCalls`): their results are in the session's conversation, after them. */
@@ -94,10 +136,13 @@ export type AfmGuardrails = "default" | "permissiveContentTransformations"
  * prompt gives the same answer), or random among the `topK` likeliest or those
  * within `topP` of the probability mass, with a `seed` to repeat it.
  */
-export type AfmSampling = "greedy" | { topK: number; seed?: number } | { topP: number; seed?: number }
+export type AfmSampling =
+  "greedy" | { topK: number; seed?: number } | { topP: number; seed?: number }
 
 export interface AfmNative {
-  availability(options?: { guardrails?: AfmGuardrails }): Promise<NativeAvailability>
+  availability(options?: {
+    guardrails?: AfmGuardrails
+  }): Promise<NativeAvailability>
   createSession(options: {
     sessionId: string
     instructions?: string
@@ -132,7 +177,10 @@ export interface AfmNative {
    * session takes its place and reads the conversation again. Not in every host's
    * native side.
    */
-  trimTranscript?(options: { sessionId: string; entries: number }): Promise<void>
+  trimTranscript?(options: {
+    sessionId: string
+    entries: number
+  }): Promise<void>
   /**
    * After a thinking turn's reply: the turn's part of a session's conversation, from
    * the `prompts`-th last prompt on, becomes what a turn without thinking holds. That
@@ -140,7 +188,11 @@ export interface AfmNative {
    * and their results, and its last response: its other prompts and responses go.
    * Between responses. Not in every host's native side.
    */
-  rewriteTurn?(options: { sessionId: string; prompts: number; prompt?: string }): Promise<void>
+  rewriteTurn?(options: {
+    sessionId: string
+    prompts: number
+    prompt?: string
+  }): Promise<void>
   /**
    * Ends a session's response at the tool calls it waits on, instead of returning their
    * results into it (`availability().stopsAtToolCalls`). A `stopped` event follows, with
@@ -152,14 +204,29 @@ export interface AfmNative {
    * (before iOS/macOS 27): the turn's last `prompts` prompts aren't in that session, and
    * `prompt` (the user's message) is where the first of them was; what they were
    * answered with stays.
+   *
+   * A result's `arguments` (JSON), where the tool was run with other arguments than the
+   * model's (control-tokens.ts): its call holds them in the conversation, as the tool got them.
    */
-  finishToolCalls?(options: { sessionId: string; results: Array<{ callId: string; output: string }>; prompts?: number; prompt?: string }): Promise<void>
+  finishToolCalls?(options: {
+    sessionId: string
+    results: Array<{ callId: string; output: string; arguments?: string }>
+    prompts?: number
+    prompt?: string
+  }): Promise<void>
   /** A tool's result: the session's waiting call returns it, and the response goes on. */
-  submitToolResult(options: { sessionId: string; callId: string; output: string }): Promise<void>
+  submitToolResult(options: {
+    sessionId: string
+    callId: string
+    output: string
+  }): Promise<void>
   /** Stops a session's response. */
   cancel(options: { sessionId: string }): Promise<void>
   deleteSession(options: { sessionId: string }): Promise<void>
-  addListener(eventName: "event", listener: (event: NativeEvent) => void): Promise<PluginListenerHandle>
+  addListener(
+    eventName: "event",
+    listener: (event: NativeEvent) => void
+  ): Promise<PluginListenerHandle>
 }
 
 let loading: Promise<{ plugin: AfmNative }> | undefined
@@ -169,22 +236,32 @@ let loading: Promise<{ plugin: AfmNative }> | undefined
  * promise of the plugin itself would wait on it forever.
  */
 const capacitor = () =>
-  (loading ??= import("@capacitor/core").then(({ registerPlugin }) => ({ plugin: registerPlugin<AfmNative>("Afm") })))
+  (loading ??= import("@capacitor/core").then(({ registerPlugin }) => ({
+    plugin: registerPlugin<AfmNative>("Afm")
+  })))
 
 /**
  * The Capacitor plugin (iOS), loading Capacitor on its first call. Elsewhere
  * its calls reject: Capacitor has no web version of it.
  */
 export const Afm: AfmNative = {
-  availability: async (options) => (await capacitor()).plugin.availability(options),
-  createSession: async (options) => (await capacitor()).plugin.createSession(options),
+  availability: async (options) =>
+    (await capacitor()).plugin.availability(options),
+  createSession: async (options) =>
+    (await capacitor()).plugin.createSession(options),
   prewarm: async (options) => (await capacitor()).plugin.prewarm(options),
   respond: async (options) => (await capacitor()).plugin.respond(options),
-  submitToolResult: async (options) => (await capacitor()).plugin.submitToolResult(options),
-  trimTranscript: async (options) => (await capacitor()).plugin.trimTranscript?.(options),
-  rewriteTurn: async (options) => (await capacitor()).plugin.rewriteTurn?.(options),
-  finishToolCalls: async (options) => (await capacitor()).plugin.finishToolCalls?.(options),
+  submitToolResult: async (options) =>
+    (await capacitor()).plugin.submitToolResult(options),
+  trimTranscript: async (options) =>
+    (await capacitor()).plugin.trimTranscript?.(options),
+  rewriteTurn: async (options) =>
+    (await capacitor()).plugin.rewriteTurn?.(options),
+  finishToolCalls: async (options) =>
+    (await capacitor()).plugin.finishToolCalls?.(options),
   cancel: async (options) => (await capacitor()).plugin.cancel(options),
-  deleteSession: async (options) => (await capacitor()).plugin.deleteSession(options),
-  addListener: async (name, listener) => (await capacitor()).plugin.addListener(name, listener)
+  deleteSession: async (options) =>
+    (await capacitor()).plugin.deleteSession(options),
+  addListener: async (name, listener) =>
+    (await capacitor()).plugin.addListener(name, listener)
 }

@@ -21,17 +21,46 @@
  * what the session has read is reused from turn to turn.
  */
 import { buildBaseUsage, EventType, normalizeSystemPrompts } from "@tanstack/ai"
-import type { AdapterYieldChunk, ModelMessage, TextOptions, TokenUsage, Tool } from "@tanstack/ai"
+import type {
+  AdapterYieldChunk,
+  ModelMessage,
+  TextOptions,
+  TokenUsage,
+  Tool
+} from "@tanstack/ai"
 import { resolveReasoning } from "@tanstack/ai/adapter-internals"
 import { BaseTextAdapter } from "@tanstack/ai/adapters"
-import type { StructuredOutputOptions, StructuredOutputResult } from "@tanstack/ai/adapters"
+import type {
+  StructuredOutputOptions,
+  StructuredOutputResult
+} from "@tanstack/ai/adapters"
 
+import {
+  callsWithoutControlTokens,
+  controlTokenFilter,
+  controlTokensIn,
+  withoutControlTokens
+} from "./control-tokens.js"
 import { contentText, toNativeMessages } from "./messages.js"
 import { AFM_MODEL_REASONING } from "./model-meta.js"
 import type { AfmChatModel, AfmModelReasoningByName } from "./model-meta.js"
 import { Afm } from "./native.js"
-import type { AfmGuardrails, AfmNative, AfmSampling, NativeEvent, NativeMessage, NativeUsage, UnavailableReason } from "./native.js"
-import { answerInstruction, draftInstruction, draftPrompt, REPLY_PROMPT, thoughtsPrompt } from "./reasoning.js"
+import type {
+  AfmGuardrails,
+  AfmNative,
+  AfmSampling,
+  NativeEvent,
+  NativeMessage,
+  NativeUsage,
+  UnavailableReason
+} from "./native.js"
+import {
+  answerInstruction,
+  draftInstruction,
+  draftPrompt,
+  REPLY_PROMPT,
+  thoughtsPrompt
+} from "./reasoning.js"
 import { answerIn, jsonAsk, underLabel } from "./repair.js"
 import { toNativeSchema } from "./schema.js"
 import * as SystemLanguageModel from "./system-language-model.js"
@@ -79,7 +108,8 @@ export type AfmTextModelOptions = {
   includeSchemaInPrompt?: boolean
 }
 
-export type Availability = "unavailable" | "downloadable" | "downloading" | "available"
+export type Availability =
+  "unavailable" | "downloadable" | "downloading" | "available"
 
 type MetadataByModality = {
   text: unknown
@@ -106,7 +136,8 @@ class EventQueue {
     while (this.events.length === 0) {
       signal?.throwIfAborted()
       await new Promise<void>((resolve, reject) => {
-        const abort = () => reject(signal?.reason ?? new DOMException("Aborted", "AbortError"))
+        const abort = () =>
+          reject(signal?.reason ?? new DOMException("Aborted", "AbortError"))
         this.wake = () => {
           signal?.removeEventListener("abort", abort)
           resolve()
@@ -138,7 +169,12 @@ type Thread = {
    * the reply, or one holding the notes), and the user's message they stand for
    * (none for a turn that began with a tool's result).
    */
-  thought?: { prompts: number; message: string | undefined }
+  thought?: {
+    prompts: number
+    message: string | undefined
+  }
+  /** Calls waiting for results whose control tokens came out: their arguments as `chat()` got them, by call id. */
+  repaired: Map<string, string>
 }
 
 const KEPT_SESSIONS = 4
@@ -149,20 +185,29 @@ const messageKey = (m: ModelMessage) =>
     ? JSON.stringify([
         "assistant",
         contentText(m.content).trim(),
-        (m.toolCalls ?? []).map((call) => [call.id, call.function.name, call.function.arguments])
+        (m.toolCalls ?? []).map((call) => [
+          call.id,
+          call.function.name,
+          call.function.arguments
+        ])
       ])
     : JSON.stringify([m.role, contentText(m.content), m.toolCallId ?? null])
 
-function offeredTools(options: TextOptions<AfmTextModelOptions>): ReadonlyArray<Tool> {
+function offeredTools(
+  options: TextOptions<AfmTextModelOptions>
+): ReadonlyArray<Tool> {
   const { toolChoice, tools = [] } = options
   if (toolChoice === "none") return []
-  if (typeof toolChoice === "object") return tools.filter((tool) => tool.name === toolChoice.name)
+  if (typeof toolChoice === "object")
+    return tools.filter((tool) => tool.name === toolChoice.name)
   return tools
 }
 
 /** The framework's tool-calling mode for a step: "required" when a tool must be called ("required", or the one tool named). */
 const toolCallingModeOf = (options: TextOptions<AfmTextModelOptions>) =>
-  options.toolChoice === "required" || typeof options.toolChoice === "object" ? ("required" as const) : undefined
+  options.toolChoice === "required" || typeof options.toolChoice === "object"
+    ? ("required" as const)
+    : undefined
 
 /** The session's instructions: the caller's system prompts, as given (when to call tools is the caller's to say). */
 const instructionsOf = (options: TextOptions<AfmTextModelOptions>) =>
@@ -188,7 +233,9 @@ const usageOf = (usage: NativeUsage | undefined): TokenUsage | undefined =>
       totalTokens: usage.inputTokens + usage.outputTokens
     }),
     // The prompt tokens the framework reused, as TanStack reports them: left out for none, or where the framework can't say.
-    ...(usage.cachedTokens ? { promptTokensDetails: { cachedTokens: usage.cachedTokens } } : {}),
+    ...(usage.cachedTokens
+      ? { promptTokensDetails: { cachedTokens: usage.cachedTokens } }
+      : {}),
     // Before iOS/macOS 26.4 the native side can only estimate the tokens: said to be an estimate.
     ...(usage.estimated && { providerUsageDetails: { estimated: true } })
   }
@@ -197,7 +244,10 @@ const usageOf = (usage: NativeUsage | undefined): TokenUsage | undefined =>
  * A thinking step's tokens: its two responses' together (the draft's, then
  * the reply's), the draft's output as the reply's reasoning tokens.
  */
-const thinkingUsageOf = (draft: NativeUsage | undefined, reply: NativeUsage | undefined): TokenUsage | undefined => {
+const thinkingUsageOf = (
+  draft: NativeUsage | undefined,
+  reply: NativeUsage | undefined
+): TokenUsage | undefined => {
   if (!draft || !reply) return usageOf(draft ?? reply)
   const cachedTokens = (draft.cachedTokens ?? 0) + (reply.cachedTokens ?? 0)
   return {
@@ -216,15 +266,80 @@ const thinkingUsageOf = (draft: NativeUsage | undefined, reply: NativeUsage | un
  * model's one): its token budget, if it has one. Undefined for a step that
  * doesn't think: reasoning off or none, or a budget of no tokens.
  */
-function thinkingOf(options: TextOptions<AfmTextModelOptions>, model: AfmChatModel) {
-  const reasoning = resolveReasoning(options.reasoning, AFM_MODEL_REASONING[model])
+function thinkingOf(
+  options: TextOptions<AfmTextModelOptions>,
+  model: AfmChatModel
+) {
+  const reasoning = resolveReasoning(
+    options.reasoning,
+    AFM_MODEL_REASONING[model]
+  )
   if (reasoning?.level !== "high") return undefined
-  if (reasoning.budgetTokens !== undefined && reasoning.budgetTokens <= 0) return undefined
+  if (reasoning.budgetTokens !== undefined && reasoning.budgetTokens <= 0)
+    return undefined
   return { budget: reasoning.budgetTokens }
 }
 
 let ids = 0
-const nextId = (prefix: string) => `${prefix}_${Date.now().toString(36)}_${(ids++).toString(36)}`
+const nextId = (prefix: string) =>
+  `${prefix}_${Date.now().toString(36)}_${(ids++).toString(36)}`
+
+/** The strings in a text that's JSON (a tool's result, a call's arguments), decoded; none for other text. */
+function decodedStrings(text: string): Array<string> {
+  let parsed: unknown
+  try {
+    parsed = JSON.parse(text)
+  } catch {
+    return []
+  }
+  // Walked with a stack of its own, not by recursion: JSON nested deeper than the call stack is still JSON.
+  const found: Array<string> = []
+  const left: Array<unknown> = [parsed]
+  while (left.length > 0) {
+    const value = left.pop()
+    if (typeof value === "string") found.push(value)
+    else if (Array.isArray(value)) for (const item of value) left.push(item)
+    else if (value && typeof value === "object")
+      for (const [key, item] of Object.entries(value)) {
+        // A key is text a tool returned too: a directory listing keyed by path.
+        found.push(key)
+        left.push(item)
+      }
+  }
+  return found
+}
+
+/** A conversation's text, its tool calls' arguments, and the strings of its JSON (keys and values), decoded. */
+// The system prompt and the offered tools' descriptions and schemas (their enums, their defaults) are the caller's text too.
+function conversationStrings(options: TextOptions<AfmTextModelOptions>) {
+  const texts = [
+    instructionsOf(options),
+    ...offeredTools(options).flatMap((tool) => [
+      tool.description ?? "",
+      JSON.stringify(tool.inputSchema ?? {})
+    ]),
+    ...options.messages.flatMap((m) => [
+      contentText(m.content),
+      ...(m.role === "assistant"
+        ? (m.toolCalls ?? []).map((call) => call.function.arguments)
+        : [])
+    ])
+  ]
+  return [...texts, ...texts.flatMap(decodedStrings)]
+}
+
+/** What a conversation holds that a call's values keep: its strings (see `conversationStrings`), and its control tokens. */
+function heldBy(options: TextOptions<AfmTextModelOptions>) {
+  const all = conversationStrings(options)
+  return {
+    values: (value: string) => all.some((text) => text.includes(value)),
+    tokens: controlTokensIn(all.join("\n"))
+  }
+}
+
+/** The control tokens a conversation holds itself: the caller's, the user's or a tool's, not a leak. */
+const suppliedTokens = (options: TextOptions<AfmTextModelOptions>) =>
+  controlTokensIn(conversationStrings(options).join("\n"))
 
 /** The model's tool calls, as the events `chat()` runs them from. */
 function* toolCallChunks(
@@ -233,8 +348,23 @@ function* toolCallChunks(
   model: string
 ): Generator<AdapterYieldChunk> {
   for (const [index, call] of calls.entries()) {
-    yield { type: EventType.TOOL_CALL_START, toolCallId: call.id, toolCallName: call.name, parentMessageId, index, model, timestamp: Date.now() }
-    yield { type: EventType.TOOL_CALL_ARGS, toolCallId: call.id, delta: call.arguments, args: call.arguments, model, timestamp: Date.now() }
+    yield {
+      type: EventType.TOOL_CALL_START,
+      toolCallId: call.id,
+      toolCallName: call.name,
+      parentMessageId,
+      index,
+      model,
+      timestamp: Date.now()
+    }
+    yield {
+      type: EventType.TOOL_CALL_ARGS,
+      toolCallId: call.id,
+      delta: call.arguments,
+      args: call.arguments,
+      model,
+      timestamp: Date.now()
+    }
     yield {
       type: EventType.TOOL_CALL_END,
       toolCallId: call.id,
@@ -248,7 +378,12 @@ function* toolCallChunks(
 }
 
 /** A failed or stopped step's RUN_ERROR, with the error's code (`aborted` for a stop). */
-function runError(error: unknown, aborted: boolean, runId: string, model: string): AdapterYieldChunk {
+function runError(
+  error: unknown,
+  aborted: boolean,
+  runId: string,
+  model: string
+): AdapterYieldChunk {
   const message = error instanceof Error ? error.message : String(error)
   const code = aborted ? "aborted" : (error as { code?: unknown })?.code
   return {
@@ -264,7 +399,9 @@ function runError(error: unknown, aborted: boolean, runId: string, model: string
 }
 
 const signalOf = (options: TextOptions<AfmTextModelOptions>) =>
-  options.abortController?.signal ?? (options.request as RequestInit | undefined)?.signal ?? undefined
+  options.abortController?.signal ??
+  (options.request as RequestInit | undefined)?.signal ??
+  undefined
 
 const parse = (json: string): unknown => {
   try {
@@ -301,14 +438,16 @@ export class AfmTextAdapter extends BaseTextAdapter<
 
   constructor(config: AfmConfig, model: AfmChatModel) {
     super({}, model)
-    this.native = config.native ?? (globalThis as { afm?: AfmNative }).afm ?? Afm
+    this.native =
+      config.native ?? (globalThis as { afm?: AfmNative }).afm ?? Afm
     this.guardrails = config.guardrails
     this.sampling = config.sampling
     this.includeSchemaInPrompt = config.includeSchemaInPrompt
   }
 
   private readonly sampling: AfmSampling | undefined
-  private abilities: Promise<{ edits: boolean; stops: boolean }> | undefined
+  private abilities:
+    Promise<{ edits: boolean; stops: boolean; rewrites: boolean }> | undefined
 
   /** What the native side can do to a session's conversation, asked once. */
   private able() {
@@ -316,11 +455,27 @@ export class AfmTextAdapter extends BaseTextAdapter<
     const finishes = typeof this.native.finishToolCalls === "function"
     return (this.abilities ??=
       trims || finishes
-        ? this.native.availability(this.guardrails ? { guardrails: this.guardrails } : undefined).then(
-            (answer) => ({ edits: trims && answer.editsTranscript === true, stops: finishes && answer.stopsAtToolCalls === true }),
-            () => ({ edits: false, stops: false })
-          )
-        : Promise.resolve({ edits: false, stops: false }))
+        ? this.native
+            .availability(
+              this.guardrails ? { guardrails: this.guardrails } : undefined
+            )
+            .then(
+              (answer) => ({
+                edits: trims && answer.editsTranscript === true,
+                stops: finishes && answer.stopsAtToolCalls === true,
+                rewrites:
+                  finishes &&
+                  answer.stopsAtToolCalls === true &&
+                  answer.rewritesToolCalls === true
+              }),
+              () => ({ edits: false, stops: false, rewrites: false })
+            )
+        : Promise.resolve({ edits: false, stops: false, rewrites: false }))
+  }
+
+  /** Whether the native side, ending a response at its tool calls, puts other arguments in a call's place. */
+  private async rewritesToolCalls() {
+    return (await this.able()).rewrites
   }
 
   /** Whether the native side takes entries back out of a session's own conversation (iOS/macOS 27). */
@@ -349,8 +504,12 @@ export class AfmTextAdapter extends BaseTextAdapter<
   /** Whether Apple's model can run here: "downloading" while Apple Intelligence gets it. */
   async availability(): Promise<Availability> {
     try {
-      const answer = await this.native.availability(this.guardrails ? { guardrails: this.guardrails } : undefined)
-      return answer.available ? "available" : AVAILABILITY[answer.reason ?? "unavailable"]
+      const answer = await this.native.availability(
+        this.guardrails ? { guardrails: this.guardrails } : undefined
+      )
+      return answer.available
+        ? "available"
+        : AVAILABILITY[answer.reason ?? "unavailable"]
     } catch {
       return "unavailable"
     }
@@ -359,7 +518,11 @@ export class AfmTextAdapter extends BaseTextAdapter<
   /** Tokens a session holds (iOS/macOS 26.0 and later). */
   async contextSize(): Promise<number | undefined> {
     try {
-      return (await this.native.availability(this.guardrails ? { guardrails: this.guardrails } : undefined)).contextSize
+      return (
+        await this.native.availability(
+          this.guardrails ? { guardrails: this.guardrails } : undefined
+        )
+      ).contextSize
     } catch {
       return undefined
     }
@@ -373,8 +536,12 @@ export class AfmTextAdapter extends BaseTextAdapter<
    */
   async variant(): Promise<SystemLanguageModel.Variant | undefined> {
     try {
-      const answer = await this.native.availability(this.guardrails ? { guardrails: this.guardrails } : undefined)
-      return answer.available ? SystemLanguageModel.Variant.fromNative(answer) : undefined
+      const answer = await this.native.availability(
+        this.guardrails ? { guardrails: this.guardrails } : undefined
+      )
+      return answer.available
+        ? SystemLanguageModel.Variant.fromNative(answer)
+        : undefined
     } catch {
       return undefined
     }
@@ -385,7 +552,10 @@ export class AfmTextAdapter extends BaseTextAdapter<
     options.signal?.throwIfAborted()
     const answer = await this.native.availability()
     options.signal?.throwIfAborted()
-    if (!answer.available) throw new Error(`Apple's on-device model is unavailable here (${answer.reason ?? "unavailable"})`)
+    if (!answer.available)
+      throw new Error(
+        `Apple's on-device model is unavailable here (${answer.reason ?? "unavailable"})`
+      )
     return this
   }
 
@@ -397,7 +567,11 @@ export class AfmTextAdapter extends BaseTextAdapter<
    * used again, the adapter listens again.
    */
   async destroy(): Promise<void> {
-    const all = new Set([...this.threads.values(), ...this.paused.values(), ...this.queues.values()])
+    const all = new Set([
+      ...this.threads.values(),
+      ...this.paused.values(),
+      ...this.queues.values()
+    ])
     for (const thread of all) this.close(thread)
     this.threads.clear()
     this.paused.clear()
@@ -418,9 +592,17 @@ export class AfmTextAdapter extends BaseTextAdapter<
   /** Ends a session. A response still streaming from it ends with an error. */
   private close(thread: Thread) {
     this.queues.delete(thread.sessionId)
-    thread.queue?.push({ type: "error", code: "closed", message: "The session was closed", sessionId: thread.sessionId, turn: thread.turn })
+    thread.queue?.push({
+      type: "error",
+      code: "closed",
+      message: "The session was closed",
+      sessionId: thread.sessionId,
+      turn: thread.turn
+    })
     thread.queue = undefined
-    void this.native.deleteSession({ sessionId: thread.sessionId }).catch(() => undefined)
+    void this.native
+      .deleteSession({ sessionId: thread.sessionId })
+      .catch(() => undefined)
   }
 
   /** Keeps a thread's session, ending the least recently used past the limit. */
@@ -450,6 +632,7 @@ export class AfmTextAdapter extends BaseTextAdapter<
       queue: undefined,
       written: "",
       waiting: new Set(),
+      repaired: new Map(),
       busy: true
     }
     const instructions = instructionsOf(options)
@@ -459,10 +642,15 @@ export class AfmTextAdapter extends BaseTextAdapter<
       tools: tools.map((tool) => ({
         name: tool.name,
         description: tool.description ?? "",
-        parameters: toNativeSchema(tool.inputSchema ?? { type: "object", properties: {} }, tool.name)
+        parameters: toNativeSchema(
+          tool.inputSchema ?? { type: "object", properties: {} },
+          tool.name
+        )
       })),
       messages,
-      ...(this.guardrailsOf(options) && { guardrails: this.guardrailsOf(options) })
+      ...(this.guardrailsOf(options) && {
+        guardrails: this.guardrailsOf(options)
+      })
     })
     return thread
   }
@@ -492,25 +680,65 @@ export class AfmTextAdapter extends BaseTextAdapter<
     ])
     const keys = options.messages.map(messageKey)
     // A kept session, or one whose response waits for tool results.
-    const held = (retain ? this.threads.get(key) : undefined) ?? this.paused.get(key)
-    const holds = !!held && !held.busy && held.settings === settings && held.seen.every((k, i) => k === keys[i])
+    const held =
+      (retain ? this.threads.get(key) : undefined) ?? this.paused.get(key)
+    const holds =
+      !!held &&
+      !held.busy &&
+      held.settings === settings &&
+      held.seen.every((k, i) => k === keys[i])
 
     // The results of the tool calls the session's response waits on.
     if (holds && held.queue && held.waiting.size > 0) {
       const results = options.messages
         .slice(held.seen.length)
-        .filter((m) => m.role === "tool" && !!m.toolCallId && held.waiting.has(m.toolCallId))
-      if (results.length === held.waiting.size) {
-        held.busy = true
+        .filter(
+          (m) =>
+            m.role === "tool" &&
+            !!m.toolCallId &&
+            held.waiting.has(m.toolCallId)
+        )
+      // A call whose control tokens came out is put in the session's conversation as the tool got it only
+      // where the response is ended at the calls (a thinking step's, see `stops`) by a native side that
+      // writes other arguments in. Elsewhere the session still holds the model's arguments: a new session
+      // holds the conversation as chat() has it.
+      const rewrites = [...held.waiting].some((id) => held.repaired.has(id))
+      // Held while the native side is asked, so that no other step takes the session meanwhile.
+      held.busy = true
+      const rewritten =
+        rewrites &&
+        !!thinkingOf(options, this.model) &&
+        !!held.thought &&
+        (await this.rewritesToolCalls())
+      if (results.length === held.waiting.size && (!rewrites || rewritten)) {
         this.paused.delete(key)
-        return { key, thread: held, kept: this.threads.get(key) === held, keys, results }
+        return {
+          key,
+          thread: held,
+          kept: this.threads.get(key) === held,
+          keys,
+          results
+        }
       }
+      // Not resumed: the session is let go, and ended below.
+      held.busy = false
     }
     // A new message to the session's finished response.
     const last = options.messages.at(-1)
-    if (holds && !held.queue && keys.length === held.seen.length + 1 && last?.role === "user") {
+    if (
+      holds &&
+      !held.queue &&
+      keys.length === held.seen.length + 1 &&
+      last?.role === "user"
+    ) {
       held.busy = true
-      return { key, thread: held, kept: true, keys, prompt: contentText(last.content) }
+      return {
+        key,
+        thread: held,
+        kept: true,
+        keys,
+        prompt: contentText(last.content)
+      }
     }
     // A new session for the conversation, prompted with its last message.
     if (held && !held.busy) {
@@ -520,13 +748,26 @@ export class AfmTextAdapter extends BaseTextAdapter<
     }
     const prompted = last?.role === "user"
     const before = prompted ? options.messages.slice(0, -1) : options.messages
-    const thread = await this.open(options, tools, settings, toNativeMessages(before))
+    const thread = await this.open(
+      options,
+      tools,
+      settings,
+      toNativeMessages(before)
+    )
     const kept = retain && !this.threads.get(key)?.busy
     if (kept) this.keep(key, thread)
-    return { key, thread, kept, keys, prompt: prompted ? contentText(last.content) : "" }
+    return {
+      key,
+      thread,
+      kept,
+      keys,
+      prompt: prompted ? contentText(last.content) : ""
+    }
   }
 
-  async *chatStream(options: TextOptions<AfmTextModelOptions>): AsyncIterable<AdapterYieldChunk> {
+  async *chatStream(
+    options: TextOptions<AfmTextModelOptions>
+  ): AsyncIterable<AdapterYieldChunk> {
     const runId = options.runId ?? nextId("run")
     const { threadId } = options
     const messageId = nextId("msg")
@@ -558,11 +799,16 @@ export class AfmTextAdapter extends BaseTextAdapter<
       const thinking = thinkingOf(options, model)
       // Whether a response can be ended at its tool calls, for notes about their results.
       const canStop = thinking ? await this.stopsAtToolCalls() : false
-      const { temperature, maximumResponseTokens: max } = options.modelOptions ?? {}
+      const { temperature, maximumResponseTokens: max } =
+        options.modelOptions ?? {}
       // A new message starts a new turn: nothing of an earlier turn's thinking is left to take out.
       if (!step.results) thread.thought = undefined
       // A response of the session's to `prompt`, as events.
-      const respond = async (prompt: string, tokens: number | undefined, toolCallingMode: "required" | "disallowed" | undefined) => {
+      const respond = async (
+        prompt: string,
+        tokens: number | undefined,
+        toolCallingMode: "required" | "disallowed" | undefined
+      ) => {
         const queue = new EventQueue()
         thread.turn += 1
         thread.written = ""
@@ -576,7 +822,9 @@ export class AfmTextAdapter extends BaseTextAdapter<
           options: {
             ...(temperature !== undefined && { temperature }),
             ...(tokens !== undefined && { maximumResponseTokens: tokens }),
-            ...(this.samplingOf(options) && { sampling: this.samplingOf(options) }),
+            ...(this.samplingOf(options) && {
+              sampling: this.samplingOf(options)
+            }),
             ...(toolCallingMode && { toolCallingMode })
           }
         })
@@ -590,33 +838,84 @@ export class AfmTextAdapter extends BaseTextAdapter<
       // the turn's reply is done (`thread.thought`).
       const reasoningId = nextId("reasoning")
       let notes = ""
-      const noteEvents = function* (delta: string): Generator<AdapterYieldChunk> {
+      // The notes as the model wrote them (`notes`), and as they're shown and handed on: without control
+      // tokens (control-tokens.ts), but for those the conversation holds itself. (A step without notes
+      // has none to look for.)
+      const supplied: ReadonlySet<string> = thinking
+        ? suppliedTokens(options)
+        : new Set()
+      const shown = controlTokenFilter(supplied)
+      const handed = (text: string) => withoutControlTokens(text, supplied)
+      const showNote = function* (delta: string): Generator<AdapterYieldChunk> {
+        if (!delta) return
+        yield {
+          type: EventType.REASONING_MESSAGE_CONTENT,
+          messageId: reasoningId,
+          delta,
+          model,
+          timestamp: timestamp()
+        }
+      }
+      const noteEvents = function* (
+        delta: string
+      ): Generator<AdapterYieldChunk> {
         if (!delta) return
         if (!notes) {
-          yield { type: EventType.REASONING_START, messageId: reasoningId, model, timestamp: timestamp() }
-          yield { type: EventType.REASONING_MESSAGE_START, messageId: reasoningId, role: "reasoning", model, timestamp: timestamp() }
+          yield {
+            type: EventType.REASONING_START,
+            messageId: reasoningId,
+            model,
+            timestamp: timestamp()
+          }
+          yield {
+            type: EventType.REASONING_MESSAGE_START,
+            messageId: reasoningId,
+            role: "reasoning",
+            model,
+            timestamp: timestamp()
+          }
         }
         notes += delta
-        yield { type: EventType.REASONING_MESSAGE_CONTENT, messageId: reasoningId, delta, model, timestamp: timestamp() }
+        yield* showNote(shown.push(delta))
       }
       const endNotes = function* (): Generator<AdapterYieldChunk> {
         if (!notes) return
-        yield { type: EventType.REASONING_MESSAGE_END, messageId: reasoningId, model, timestamp: timestamp() }
-        yield { type: EventType.REASONING_END, messageId: reasoningId, model, timestamp: timestamp() }
+        yield* showNote(shown.flush())
+        yield {
+          type: EventType.REASONING_MESSAGE_END,
+          messageId: reasoningId,
+          model,
+          timestamp: timestamp()
+        }
+        yield {
+          type: EventType.REASONING_END,
+          messageId: reasoningId,
+          model,
+          timestamp: timestamp()
+        }
       }
       type Drafted = Extract<NativeEvent, { type: "done" | "toolCalls" }>
       /** A response read as notes: to its end, or to the tool calls it makes instead. */
-      const readNotes = async function* (queue: EventQueue): AsyncGenerator<AdapterYieldChunk, Drafted> {
+      const readNotes = async function* (
+        queue: EventQueue
+      ): AsyncGenerator<AdapterYieldChunk, Drafted> {
         let ended: Drafted | undefined
         try {
           while (!ended) {
             const event = await queue.next(signal)
             if (event.type === "delta") yield* noteEvents(event.text)
-            else if (event.type === "error") throw Object.assign(new Error(event.message), { code: event.code })
-            else if (event.type === "stopped") throw new Error("The notes' response was ended at tool calls nobody asked it to end at")
+            else if (event.type === "error")
+              throw Object.assign(new Error(event.message), {
+                code: event.code
+              })
+            else if (event.type === "stopped")
+              throw new Error(
+                "The notes' response was ended at tool calls nobody asked it to end at"
+              )
             else {
               // Any of the notes not sent as deltas.
-              if (event.type === "done" && event.text.startsWith(notes)) yield* noteEvents(event.text.slice(notes.length))
+              if (event.type === "done" && event.text.startsWith(notes))
+                yield* noteEvents(event.text.slice(notes.length))
               ended = event
             }
           }
@@ -628,7 +927,13 @@ export class AfmTextAdapter extends BaseTextAdapter<
         return ended
       }
       // The budget caps the notes; `maximumResponseTokens` covers the notes and the reply together.
-      const draftTokens = !thinking ? max : thinking.budget === undefined ? max : max === undefined ? thinking.budget : Math.min(thinking.budget, max)
+      const draftTokens = !thinking
+        ? max
+        : thinking.budget === undefined
+          ? max
+          : max === undefined
+            ? thinking.budget
+            : Math.min(thinking.budget, max)
       // Whether the notes and their prompt come back out of the session before the reply: where the session's
       // own conversation can be changed (iOS/macOS 27), which keeps what it has read. Elsewhere they stay for
       // the reply: taking them out would be another session, and AFM 2 Core (an iPad on iOS 26) did far worse
@@ -644,24 +949,58 @@ export class AfmTextAdapter extends BaseTextAdapter<
       if (step.results) {
         if (stops && thread.thought) {
           const ending = thread.queue as EventQueue
-          const results = step.results.map((result) => ({ callId: result.toolCallId as string, output: contentText(result.content) }))
+          // A call whose control tokens came out is in the session's conversation as the tool got it.
+          const { repaired } = thread
+          const results = step.results.map((result) => {
+            const callId = result.toolCallId as string
+            const args = repaired.get(callId)
+            return {
+              callId,
+              output: contentText(result.content),
+              ...(args !== undefined && { arguments: args })
+            }
+          })
           // Where the notes stayed in the session, so did the turn's asks. A native side that makes a new session
           // here (before iOS/macOS 27) leaves them out of it: the user's message, then the notes and the calls.
           const { prompts, message: asked } = thread.thought
           const tidies = !takes && prompts > 0
-          await this.native.finishToolCalls?.({ sessionId: thread.sessionId, results, ...(tidies && { prompts, ...(asked !== undefined && { prompt: asked }) }) })
+          await this.native.finishToolCalls?.({
+            sessionId: thread.sessionId,
+            results,
+            ...(tidies && {
+              prompts,
+              ...(asked !== undefined && { prompt: asked })
+            })
+          })
           if (tidies) thread.thought.prompts = asked !== undefined ? 1 : 0
-          for (const result of results) thread.waiting.delete(result.callId)
+          for (const result of results) {
+            thread.waiting.delete(result.callId)
+            repaired.delete(result.callId)
+          }
           const ended = await ending.next(signal)
-          if (ended.type === "error") throw Object.assign(new Error(ended.message), { code: ended.code })
-          if (ended.type !== "stopped") throw new Error(`The response went on (${ended.type}) instead of ending at its tool calls`)
+          if (ended.type === "error")
+            throw Object.assign(new Error(ended.message), { code: ended.code })
+          if (ended.type !== "stopped")
+            throw new Error(
+              `The response went on (${ended.type}) instead of ending at its tool calls`
+            )
           // The results are in the session's conversation, after the calls: the instruction alone asks about them.
-          drafted = yield* readNotes(await respond(draftPrompt(undefined, draftInstruction(options.messages, takes)), draftTokens, "disallowed"))
+          drafted = yield* readNotes(
+            await respond(
+              draftPrompt(undefined, draftInstruction(options.messages, takes)),
+              draftTokens,
+              "disallowed"
+            )
+          )
         } else {
           for (const result of step.results) {
             const callId = result.toolCallId as string
             thread.waiting.delete(callId)
-            await this.native.submitToolResult({ sessionId: thread.sessionId, callId, output: contentText(result.content) })
+            await this.native.submitToolResult({
+              sessionId: thread.sessionId,
+              callId,
+              output: contentText(result.content)
+            })
           }
         }
       } else if (!thinking) {
@@ -669,45 +1008,92 @@ export class AfmTextAdapter extends BaseTextAdapter<
       } else {
         message = step.prompt || undefined
         thread.thought = { prompts: 0, message }
-        drafted = yield* readNotes(await respond(draftPrompt(message, draftInstruction(options.messages, takes)), draftTokens, "disallowed"))
+        drafted = yield* readNotes(
+          await respond(
+            draftPrompt(message, draftInstruction(options.messages, takes)),
+            draftTokens,
+            "disallowed"
+          )
+        )
       }
       if (drafted?.type === "toolCalls") {
         // A call the notes' response made all the same (before iOS/macOS 27 the framework can't be told not to) is the step's.
         first = drafted
       } else if (drafted) {
         draftUsage = drafted.usage
-        const left = max === undefined ? undefined : max - (drafted.usage?.outputTokens ?? 0)
+        const left =
+          max === undefined
+            ? undefined
+            : max - (drafted.usage?.outputTokens ?? 0)
         if (left !== undefined && left <= 0) {
           // Notes that used the cap up leave no reply. Their session holds the draft's instruction and the notes,
           // and no reply to take them out around: it ends, as a failed step's does, and the next step starts anew.
           this.close(thread)
-          if (this.threads.get(step.key) === thread) this.threads.delete(step.key)
+          if (this.threads.get(step.key) === thread)
+            this.threads.delete(step.key)
           if (this.paused.get(step.key) === thread) this.paused.delete(step.key)
           discarded = true
           const usage = usageOf(drafted.usage)
-          yield { type: EventType.RUN_FINISHED, runId, threadId, model, timestamp: timestamp(), finishReason: "length", ...(usage && { usage }) }
+          yield {
+            type: EventType.RUN_FINISHED,
+            runId,
+            threadId,
+            model,
+            timestamp: timestamp(),
+            finishReason: "length",
+            ...(usage && { usage })
+          }
           return
         }
         // The notes and their prompt come out, and the reply is to the message with the notes. Where they
         // stay (see `takes`), the reply is asked for after them.
         if (takes) {
-          await this.native.trimTranscript?.({ sessionId: thread.sessionId, entries: 2 })
+          await this.native.trimTranscript?.({
+            sessionId: thread.sessionId,
+            entries: 2
+          })
           if (thread.thought) thread.thought.prompts -= 1
         }
-        await respond(takes ? thoughtsPrompt(message, notes) : REPLY_PROMPT, left, toolCallingModeOf(options))
+        await respond(
+          takes ? thoughtsPrompt(message, handed(notes)) : REPLY_PROMPT,
+          left,
+          toolCallingModeOf(options)
+        )
       }
 
       // This step's text (its assistant message), and the events that write it.
       let text = ""
-      const textEvents = function* (delta: string): Generator<AdapterYieldChunk> {
+      const textEvents = function* (
+        delta: string
+      ): Generator<AdapterYieldChunk> {
         if (!delta) return
-        if (!text) yield { type: EventType.TEXT_MESSAGE_START, messageId, role: "assistant", model, timestamp: timestamp() }
+        if (!text)
+          yield {
+            type: EventType.TEXT_MESSAGE_START,
+            messageId,
+            role: "assistant",
+            model,
+            timestamp: timestamp()
+          }
         text += delta
         thread.written += delta
-        yield { type: EventType.TEXT_MESSAGE_CONTENT, messageId, delta, content: text, model, timestamp: timestamp() }
+        yield {
+          type: EventType.TEXT_MESSAGE_CONTENT,
+          messageId,
+          delta,
+          content: text,
+          model,
+          timestamp: timestamp()
+        }
       }
       const endText = function* (): Generator<AdapterYieldChunk> {
-        if (text) yield { type: EventType.TEXT_MESSAGE_END, messageId, model, timestamp: timestamp() }
+        if (text)
+          yield {
+            type: EventType.TEXT_MESSAGE_END,
+            messageId,
+            model,
+            timestamp: timestamp()
+          }
       }
       const queue = thread.queue as EventQueue
       for (;;) {
@@ -718,7 +1104,28 @@ export class AfmTextAdapter extends BaseTextAdapter<
         } else if (event.type === "toolCalls") {
           yield* endText()
           for (const call of event.calls) thread.waiting.add(call.id)
-          yield* toolCallChunks(event.calls, messageId, model)
+          // In a turn with notes, the calls' arguments without the control tokens the notes leaked (control-tokens.ts):
+          // tokens the conversation doesn't hold, and wrappers the notes draft as a call's delimiters around the
+          // same value. Values the conversation holds as they are (the user's, a tool's result) stay.
+          // Only this step's notes: a call is checked against the draft it followed, not an earlier step's.
+          const held =
+            notes && event.calls.some((call) => call.arguments.includes("ctrl"))
+              ? heldBy(options)
+              : undefined
+          // Each drafted call is the evidence for at most one call of the batch.
+          const repairs =
+            held &&
+            callsWithoutControlTokens(event.calls, held.values, {
+              tokens: held.tokens,
+              notes: [notes]
+            })
+          const calls = event.calls.map((call, index) => {
+            const args = repairs?.[index] ?? call.arguments
+            if (args === call.arguments) return call
+            thread.repaired.set(call.id, args)
+            return { ...call, arguments: args }
+          })
+          yield* toolCallChunks(calls, messageId, model)
           // The response waits for the results, which the next step sends.
           thread.seen = keys
           paused = true
@@ -726,22 +1133,40 @@ export class AfmTextAdapter extends BaseTextAdapter<
           if (!step.kept) this.paused.set(step.key, thread)
           // The tokens of the pass that made the calls (the next step's pass reads their results), with a draft's before it.
           const usage = thinkingUsageOf(draftUsage, event.usage)
-          yield { type: EventType.RUN_FINISHED, runId, threadId, model, timestamp: timestamp(), finishReason: "tool_calls", ...(usage && { usage }) }
+          yield {
+            type: EventType.RUN_FINISHED,
+            runId,
+            threadId,
+            model,
+            timestamp: timestamp(),
+            finishReason: "tool_calls",
+            ...(usage && { usage })
+          }
           return
         } else if (event.type === "done") {
           // Any of the response not sent as deltas.
-          if (event.text.startsWith(thread.written)) yield* textEvents(event.text.slice(thread.written.length))
+          if (event.text.startsWith(thread.written))
+            yield* textEvents(event.text.slice(thread.written.length))
           yield* endText()
           thread.queue = undefined
           this.queues.delete(thread.sessionId)
-          thread.seen = [...keys, messageKey({ role: "assistant", content: text })]
+          thread.seen = [
+            ...keys,
+            messageKey({ role: "assistant", content: text })
+          ]
           // A thinking turn's notes, out of the session's conversation: the message as the user sent it,
           // then the reply. (A native side that can't leaves them in, as they were.)
           if (thread.thought) {
             const { prompts, message } = thread.thought
             thread.thought = undefined
             if (prompts > 0) {
-              await this.native.rewriteTurn?.({ sessionId: thread.sessionId, prompts, ...(message !== undefined && { prompt: message }) })?.catch(() => undefined)
+              await this.native
+                .rewriteTurn?.({
+                  sessionId: thread.sessionId,
+                  prompts,
+                  ...(message !== undefined && { prompt: message })
+                })
+                ?.catch(() => undefined)
             }
           }
           const usage = thinkingUsageOf(draftUsage, event.usage)
@@ -756,7 +1181,9 @@ export class AfmTextAdapter extends BaseTextAdapter<
           }
           return
         } else if (event.type === "stopped") {
-          throw new Error("The response was ended at tool calls nobody asked it to end at")
+          throw new Error(
+            "The response was ended at tool calls nobody asked it to end at"
+          )
         } else {
           throw Object.assign(new Error(event.message), { code: event.code })
         }
@@ -764,13 +1191,21 @@ export class AfmTextAdapter extends BaseTextAdapter<
     } catch (error) {
       const aborted = !!signal?.aborted
       if (step) {
-        if (aborted) void this.native.cancel({ sessionId: step.thread.sessionId }).catch(() => undefined)
+        if (aborted)
+          void this.native
+            .cancel({ sessionId: step.thread.sessionId })
+            .catch(() => undefined)
         // A stopped or failed response leaves the session behind: the next step starts a new one.
         this.close(step.thread)
-        if (this.threads.get(step.key) === step.thread) this.threads.delete(step.key)
-        if (this.paused.get(step.key) === step.thread) this.paused.delete(step.key)
+        if (this.threads.get(step.key) === step.thread)
+          this.threads.delete(step.key)
+        if (this.paused.get(step.key) === step.thread)
+          this.paused.delete(step.key)
       }
-      options.logger.errors("afm chatStream failed", { error, source: "afm.chatStream" })
+      options.logger.errors("afm chatStream failed", {
+        error,
+        source: "afm.chatStream"
+      })
       yield runError(error, aborted, runId, model)
     } finally {
       if (step) {
@@ -788,13 +1223,21 @@ export class AfmTextAdapter extends BaseTextAdapter<
    * and its own wrapper keeps only a parse failure's ("structured-output-parse-failed"),
    * so without this a guardrail violation lost its code.
    */
-  async *structuredOutputStream(options: StructuredOutputOptions<AfmTextModelOptions>): AsyncIterable<AdapterYieldChunk> {
+  async *structuredOutputStream(
+    options: StructuredOutputOptions<AfmTextModelOptions>
+  ): AsyncIterable<AdapterYieldChunk> {
     const { chatOptions } = options
     const runId = chatOptions.runId ?? nextId("run")
     const { threadId } = chatOptions
     const messageId = nextId("msg")
     const model = this.model
-    yield { type: EventType.RUN_STARTED, runId, threadId, model, timestamp: Date.now() }
+    yield {
+      type: EventType.RUN_STARTED,
+      runId,
+      threadId,
+      model,
+      timestamp: Date.now()
+    }
     let result: StructuredOutputResult<unknown>
     try {
       // With reasoning, the working notes come first, as reasoning events.
@@ -802,8 +1245,15 @@ export class AfmTextAdapter extends BaseTextAdapter<
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error)
       const own = (error as { code?: unknown } | undefined)?.code
-      const parseFailed = error instanceof SyntaxError || (error instanceof Error && error.cause instanceof SyntaxError)
-      const code = typeof own === "string" ? own : parseFailed ? "structured-output-parse-failed" : undefined
+      const parseFailed =
+        error instanceof SyntaxError ||
+        (error instanceof Error && error.cause instanceof SyntaxError)
+      const code =
+        typeof own === "string"
+          ? own
+          : parseFailed
+            ? "structured-output-parse-failed"
+            : undefined
       yield {
         type: EventType.RUN_ERROR,
         runId,
@@ -816,9 +1266,26 @@ export class AfmTextAdapter extends BaseTextAdapter<
       }
       return
     }
-    yield { type: EventType.TEXT_MESSAGE_START, messageId, role: "assistant", model, timestamp: Date.now() }
-    yield { type: EventType.TEXT_MESSAGE_CONTENT, messageId, delta: result.rawText, model, timestamp: Date.now() }
-    yield { type: EventType.TEXT_MESSAGE_END, messageId, model, timestamp: Date.now() }
+    yield {
+      type: EventType.TEXT_MESSAGE_START,
+      messageId,
+      role: "assistant",
+      model,
+      timestamp: Date.now()
+    }
+    yield {
+      type: EventType.TEXT_MESSAGE_CONTENT,
+      messageId,
+      delta: result.rawText,
+      model,
+      timestamp: Date.now()
+    }
+    yield {
+      type: EventType.TEXT_MESSAGE_END,
+      messageId,
+      model,
+      timestamp: Date.now()
+    }
     yield {
       type: EventType.CUSTOM,
       name: "structured-output.complete",
@@ -860,7 +1327,9 @@ export class AfmTextAdapter extends BaseTextAdapter<
    * the notes in hand, as a reply is (see reasoning.ts). The session is the
    * answer's own and has no tools.
    */
-  private async *answerStructured(options: StructuredOutputOptions<AfmTextModelOptions>): AsyncGenerator<AdapterYieldChunk, StructuredOutputResult<unknown>> {
+  private async *answerStructured(
+    options: StructuredOutputOptions<AfmTextModelOptions>
+  ): AsyncGenerator<AdapterYieldChunk, StructuredOutputResult<unknown>> {
     const { chatOptions, outputSchema } = options
     const signal = signalOf(chatOptions)
     signal?.throwIfAborted()
@@ -868,15 +1337,24 @@ export class AfmTextAdapter extends BaseTextAdapter<
     const model = this.model
     const last = chatOptions.messages.at(-1)
     const prompted = last?.role === "user"
-    const before = prompted ? chatOptions.messages.slice(0, -1) : chatOptions.messages
+    const before = prompted
+      ? chatOptions.messages.slice(0, -1)
+      : chatOptions.messages
     const message = prompted ? contentText(last.content) : ""
     const earlier = toNativeMessages(before)
     const thread = await this.open(chatOptions, [], "", earlier)
     try {
-      const { temperature, maximumResponseTokens: max } = chatOptions.modelOptions ?? {}
-      const include = chatOptions.modelOptions?.includeSchemaInPrompt ?? this.includeSchemaInPrompt
+      const { temperature, maximumResponseTokens: max } =
+        chatOptions.modelOptions ?? {}
+      const include =
+        chatOptions.modelOptions?.includeSchemaInPrompt ??
+        this.includeSchemaInPrompt
       /** A response of the session's to `prompt`, as events; with a `schema`, held to it. */
-      const respond = async (prompt: string, tokens: number | undefined, schema?: ReturnType<typeof toNativeSchema>) => {
+      const respond = async (
+        prompt: string,
+        tokens: number | undefined,
+        schema?: ReturnType<typeof toNativeSchema>
+      ) => {
         const queue = new EventQueue()
         thread.turn += 1
         thread.queue = queue
@@ -889,8 +1367,11 @@ export class AfmTextAdapter extends BaseTextAdapter<
           options: {
             ...(temperature !== undefined && { temperature }),
             ...(tokens !== undefined && { maximumResponseTokens: tokens }),
-            ...(this.samplingOf(chatOptions) && { sampling: this.samplingOf(chatOptions) }),
-            ...(schema !== undefined && include === false && { includeSchemaInPrompt: false })
+            ...(this.samplingOf(chatOptions) && {
+              sampling: this.samplingOf(chatOptions)
+            }),
+            ...(schema !== undefined &&
+              include === false && { includeSchemaInPrompt: false })
           }
         })
         return queue
@@ -906,31 +1387,83 @@ export class AfmTextAdapter extends BaseTextAdapter<
         const takes = await this.editsTranscript()
         const reasoningId = nextId("reasoning")
         // The budget caps the notes; `maximumResponseTokens` covers the notes and the answer together.
-        const draftTokens = thinking.budget === undefined ? max : max === undefined ? thinking.budget : Math.min(thinking.budget, max)
-        const queue = await respond(draftPrompt(message, answerInstruction(takes)), draftTokens)
+        const draftTokens =
+          thinking.budget === undefined
+            ? max
+            : max === undefined
+              ? thinking.budget
+              : Math.min(thinking.budget, max)
+        const queue = await respond(
+          draftPrompt(message, answerInstruction(takes)),
+          draftTokens
+        )
         let notes = ""
-        const noteEvents = function* (delta: string): Generator<AdapterYieldChunk> {
+        // The notes as the model wrote them (`notes`), and as they're shown and handed on: without control
+        // tokens (control-tokens.ts), but for those the conversation holds itself.
+        const supplied = suppliedTokens(chatOptions)
+        const shown = controlTokenFilter(supplied)
+        const showNote = function* (
+          delta: string
+        ): Generator<AdapterYieldChunk> {
+          if (!delta) return
+          yield {
+            type: EventType.REASONING_MESSAGE_CONTENT,
+            messageId: reasoningId,
+            delta,
+            model,
+            timestamp: Date.now()
+          }
+        }
+        const noteEvents = function* (
+          delta: string
+        ): Generator<AdapterYieldChunk> {
           if (!delta) return
           if (!notes) {
-            yield { type: EventType.REASONING_START, messageId: reasoningId, model, timestamp: Date.now() }
-            yield { type: EventType.REASONING_MESSAGE_START, messageId: reasoningId, role: "reasoning", model, timestamp: Date.now() }
+            yield {
+              type: EventType.REASONING_START,
+              messageId: reasoningId,
+              model,
+              timestamp: Date.now()
+            }
+            yield {
+              type: EventType.REASONING_MESSAGE_START,
+              messageId: reasoningId,
+              role: "reasoning",
+              model,
+              timestamp: Date.now()
+            }
           }
           notes += delta
-          yield { type: EventType.REASONING_MESSAGE_CONTENT, messageId: reasoningId, delta, model, timestamp: Date.now() }
+          yield* showNote(shown.push(delta))
         }
         const endNotes = function* (): Generator<AdapterYieldChunk> {
           if (!notes) return
-          yield { type: EventType.REASONING_MESSAGE_END, messageId: reasoningId, model, timestamp: Date.now() }
-          yield { type: EventType.REASONING_END, messageId: reasoningId, model, timestamp: Date.now() }
+          yield* showNote(shown.flush())
+          yield {
+            type: EventType.REASONING_MESSAGE_END,
+            messageId: reasoningId,
+            model,
+            timestamp: Date.now()
+          }
+          yield {
+            type: EventType.REASONING_END,
+            messageId: reasoningId,
+            model,
+            timestamp: Date.now()
+          }
         }
         try {
           for (;;) {
             const event = await queue.next(signal)
             if (event.type === "delta") yield* noteEvents(event.text)
-            else if (event.type === "error") throw Object.assign(new Error(event.message), { code: event.code })
+            else if (event.type === "error")
+              throw Object.assign(new Error(event.message), {
+                code: event.code
+              })
             else if (event.type === "done") {
               // Any of the notes not sent as deltas.
-              if (event.text.startsWith(notes)) yield* noteEvents(event.text.slice(notes.length))
+              if (event.text.startsWith(notes))
+                yield* noteEvents(event.text.slice(notes.length))
               draft = event.usage
               break
             }
@@ -941,33 +1474,80 @@ export class AfmTextAdapter extends BaseTextAdapter<
         }
         yield* endNotes()
         left = max === undefined ? undefined : max - (draft?.outputTokens ?? 0)
-        if (left !== undefined && left <= 0) throw Object.assign(new Error("The notes used up maximumResponseTokens: none are left for the answer"), { code: "length" })
+        if (left !== undefined && left <= 0)
+          throw Object.assign(
+            new Error(
+              "The notes used up maximumResponseTokens: none are left for the answer"
+            ),
+            { code: "length" }
+          )
         // The notes and their prompt come out where the session's conversation can be changed, and the answer is
         // to the message with the notes; elsewhere they stay, and the answer is asked for after them.
-        if (takes) await this.native.trimTranscript?.({ sessionId: thread.sessionId, entries: 2 })
-        prompt = takes ? thoughtsPrompt(message, notes) : REPLY_PROMPT
-        whole = thoughtsPrompt(message, notes)
+        if (takes)
+          await this.native.trimTranscript?.({
+            sessionId: thread.sessionId,
+            entries: 2
+          })
+        const handed = withoutControlTokens(notes, supplied)
+        prompt = takes ? thoughtsPrompt(message, handed) : REPLY_PROMPT
+        whole = thoughtsPrompt(message, handed)
       }
 
       const schema = toNativeSchema(outputSchema, "Answer")
       let ended = await ending(await respond(prompt, left, schema), signal)
       // A prompt the framework took for an unsupported language is asked once more under a label in English,
       // in a session of its own (repair.ts).
-      if (ended.type === "error" && ended.code === "unsupportedLanguageOrLocale" && whole && underLabel(whole) !== whole) {
+      if (
+        ended.type === "error" &&
+        ended.code === "unsupportedLanguageOrLocale" &&
+        whole &&
+        underLabel(whole) !== whole
+      ) {
         whole = underLabel(whole)
-        ended = await this.reasked(chatOptions, earlier, whole, schema, left, signal)
+        ended = await this.reasked(
+          chatOptions,
+          earlier,
+          whole,
+          schema,
+          left,
+          signal
+        )
       }
       if (ended.type === "done") {
-        const usage = draft ? thinkingUsageOf(draft, ended.usage) : usageOf(ended.usage)
+        const usage = draft
+          ? thinkingUsageOf(draft, ended.usage)
+          : usageOf(ended.usage)
         // The answer as the framework held it to the schema (a SyntaxError, TanStack's parse failure, if it isn't JSON).
-        return { data: JSON.parse(ended.text) as unknown, rawText: ended.text, model, ...(usage && { usage }) }
+        return {
+          data: JSON.parse(ended.text) as unknown,
+          rawText: ended.text,
+          model,
+          ...(usage && { usage })
+        }
       }
       // An answer the guardrails refused is asked for once more as text, where they are the permissive ones (repair.ts).
-      if (ended.code === "guardrailViolation" && this.guardrailsOf(chatOptions) === "permissiveContentTransformations") {
-        const repair = await this.repaired(chatOptions, earlier, whole, outputSchema, left, signal)
+      if (
+        ended.code === "guardrailViolation" &&
+        this.guardrailsOf(chatOptions) === "permissiveContentTransformations"
+      ) {
+        const repair = await this.repaired(
+          chatOptions,
+          earlier,
+          whole,
+          outputSchema,
+          left,
+          signal
+        )
         if (repair) {
-          const usage = draft ? thinkingUsageOf(draft, repair.usage) : usageOf(repair.usage)
-          return { data: repair.data, rawText: JSON.stringify(repair.data), model, ...(usage && { usage }) }
+          const usage = draft
+            ? thinkingUsageOf(draft, repair.usage)
+            : usageOf(repair.usage)
+          return {
+            data: repair.data,
+            rawText: JSON.stringify(repair.data),
+            model,
+            ...(usage && { usage })
+          }
         }
       }
       throw Object.assign(new Error(ended.message), { code: ended.code })
@@ -995,7 +1575,9 @@ export class AfmTextAdapter extends BaseTextAdapter<
       thread.queue = queue
       this.queues.set(thread.sessionId, thread)
       const { temperature } = chatOptions.modelOptions ?? {}
-      const include = chatOptions.modelOptions?.includeSchemaInPrompt ?? this.includeSchemaInPrompt
+      const include =
+        chatOptions.modelOptions?.includeSchemaInPrompt ??
+        this.includeSchemaInPrompt
       await this.native.respond({
         sessionId: thread.sessionId,
         turn: 1,
@@ -1004,7 +1586,9 @@ export class AfmTextAdapter extends BaseTextAdapter<
         options: {
           ...(temperature !== undefined && { temperature }),
           ...(tokens !== undefined && { maximumResponseTokens: tokens }),
-          ...(this.samplingOf(chatOptions) && { sampling: this.samplingOf(chatOptions) }),
+          ...(this.samplingOf(chatOptions) && {
+            sampling: this.samplingOf(chatOptions)
+          }),
           ...(include === false && { includeSchemaInPrompt: false })
         }
       })
@@ -1046,7 +1630,9 @@ export class AfmTextAdapter extends BaseTextAdapter<
           options: {
             ...(temperature !== undefined && { temperature }),
             ...(tokens !== undefined && { maximumResponseTokens: tokens }),
-            ...(this.samplingOf(chatOptions) && { sampling: this.samplingOf(chatOptions) })
+            ...(this.samplingOf(chatOptions) && {
+              sampling: this.samplingOf(chatOptions)
+            })
           }
         })
         for (;;) {
@@ -1071,7 +1657,10 @@ export class AfmTextAdapter extends BaseTextAdapter<
 type Ended = Extract<NativeEvent, { type: "done" | "error" }>
 
 /** Reads a response to its end. */
-async function ending(queue: EventQueue, signal: AbortSignal | undefined): Promise<Ended> {
+async function ending(
+  queue: EventQueue,
+  signal: AbortSignal | undefined
+): Promise<Ended> {
   for (;;) {
     const event = await queue.next(signal)
     if (event.type === "done" || event.type === "error") return event
