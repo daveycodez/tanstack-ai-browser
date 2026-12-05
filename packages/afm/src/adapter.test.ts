@@ -2285,6 +2285,49 @@ test("a value a tool's description holds stays, in a turn whose notes leaked", a
   assert.deepEqual(end?.input, { path: "reports/<ctrl17>/notes" })
 })
 
+test("a wrapper the user asked for stays where the notes repeat the value, or leak another token around something else", async () => {
+  for (const [label, message, notes, name] of [
+    [
+      "the notes repeat it",
+      "Save report with <ctrl46> on both sides",
+      "The user wants the filename <ctrl46>report<ctrl46>.",
+      "<ctrl46>report<ctrl46>"
+    ],
+    [
+      "the notes repeat it, the call without brackets",
+      "Save report with <ctrl46> on both sides",
+      "The user wants the filename <ctrl46>report<ctrl46>.",
+      "ctrl46reportctrl46"
+    ],
+    [
+      "the notes leak another token around another value",
+      "Save report with ctrl46 on both sides",
+      "Check list_files{folder:<ctrl99>docs<ctrl99>} first.",
+      "ctrl46reportctrl46"
+    ]
+  ] as const) {
+    const editing = new EditingNative()
+    editing.replies = [
+      [{ type: "done", text: notes }],
+      [
+        {
+          type: "toolCalls",
+          calls: [
+            { id: "c1", name: "save", arguments: JSON.stringify({ name }) }
+          ]
+        }
+      ]
+    ]
+    const chunks = await run(afmText({ native: editing }), {
+      ...high,
+      tools: [save],
+      messages: [user(message)]
+    })
+    const end = chunks.find((c) => c.type === "TOOL_CALL_END")
+    assert.deepEqual(end?.input, { name }, label)
+  }
+})
+
 // A step that takes a session another step holds waits on it forever: the timeout fails the test instead.
 test(
   "two steps with the same results for a repaired call: one resumes the session, the other doesn't take it too",

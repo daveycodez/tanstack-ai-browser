@@ -172,9 +172,7 @@ type Thread = {
   thought?: {
     prompts: number
     message: string | undefined
-    /** Whether the turn's notes held control tokens the conversation doesn't (control-tokens.ts). */
-    leaked?: boolean
-    /** The turn's notes as the model wrote them, control tokens and all. */
+    /** The turn's notes as the model wrote them, control tokens and all: what its calls may have copied (control-tokens.ts). */
     notes?: string
   }
   /** Calls waiting for results whose control tokens came out: their arguments as `chat()` got them, by call id. */
@@ -887,12 +885,6 @@ export class AfmTextAdapter extends BaseTextAdapter<
         yield* showNote(shown.flush())
         if (thread.thought)
           thread.thought.notes = (thread.thought.notes ?? "") + notes
-        // Tokens in the notes the conversation doesn't hold: the turn's calls may have copied them.
-        if (
-          thread.thought &&
-          [...controlTokensIn(notes)].some((token) => !supplied.has(token))
-        )
-          thread.thought.leaked = true
         yield {
           type: EventType.REASONING_MESSAGE_END,
           messageId: reasoningId,
@@ -1116,11 +1108,9 @@ export class AfmTextAdapter extends BaseTextAdapter<
         } else if (event.type === "toolCalls") {
           yield* endText()
           for (const call of event.calls) thread.waiting.add(call.id)
-          // In a turn whose notes leaked control tokens, the calls' arguments without them (control-tokens.ts),
-          // but for values the conversation holds as they are: the user's, or a tool's result passed on.
-          // In any thinking turn, a value whose one outer pair of tokens comes off to leave text the conversation
-          // holds is that text: a wrapper around a path the user asked for, a token of the same kind inside it.
-          const leaked = !!thread.thought?.leaked
+          // In a turn with notes, the calls' arguments without the control tokens the notes leaked (control-tokens.ts):
+          // tokens the conversation doesn't hold, and wrappers the notes draft as a call's delimiters around the
+          // same value. Values the conversation holds as they are (the user's, a tool's result) stay.
           const held =
             thread.thought &&
             event.calls.some((call) => call.arguments.includes("ctrl"))
@@ -1131,11 +1121,7 @@ export class AfmTextAdapter extends BaseTextAdapter<
             const args = argumentsWithoutControlTokens(
               call.arguments,
               held.values,
-              {
-                tokens: held.tokens,
-                notes: thread.thought?.notes ?? "",
-                leaked
-              }
+              { tokens: held.tokens, notes: thread.thought?.notes ?? "" }
             )
             if (args === call.arguments) return call
             thread.repaired.set(call.id, args)

@@ -93,3 +93,39 @@ test("arguments nested deeper than the call stack come through as written", () =
     '{"a":' + "[".repeat(20000) + '"ctrl46xctrl46"' + "]".repeat(20000) + "}"
   assert.equal(argumentsWithoutControlTokens(deep), deep)
 })
+
+test("with notes, a wrapper comes off only where they draft it as a call's delimiters: on one side or both, as the iPhone copied it", () => {
+  const notes =
+    "send_email{to:<ctrl46>alice@example.com<ctrl46>,subject:<ctrl46>Meeting moved<ctrl46>}"
+  assert.equal(
+    argumentsWithoutControlTokens(
+      '{"to":"ctrl46alice@example.com","subject":"ctrl46Meeting moved ctrl46"}',
+      () => false,
+      { notes }
+    ),
+    '{"to":"alice@example.com","subject":"Meeting moved"}'
+  )
+  // The same value, not drafted as a delimited string: as written.
+  assert.equal(
+    argumentsWithoutControlTokens(
+      '{"to":"ctrl46alice@example.com"}',
+      () => false,
+      {
+        notes: "Email <ctrl46>alice@example.com<ctrl46>."
+      }
+    ),
+    '{"to":"ctrl46alice@example.com"}'
+  )
+  // A token the conversation supplied isn't a leak: a wrapper of it comes off only around a value kept.
+  assert.equal(
+    argumentsWithoutControlTokens(
+      '{"to":"ctrl46alice@example.com"}',
+      () => false,
+      {
+        notes,
+        tokens: new Set(["<ctrl46>"])
+      }
+    ),
+    '{"to":"ctrl46alice@example.com"}'
+  )
+})
