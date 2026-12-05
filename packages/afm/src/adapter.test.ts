@@ -1970,6 +1970,90 @@ test("a path a tool returned in JSON, its backslashes escaped there, stays as th
   assert.deepEqual(end?.input, { path: "C:\\logs\\<ctrl46>.txt" })
 })
 
+test("a path a tool returned as a key of its JSON (a directory listing) stays as the model passed it on", async () => {
+  const editing = new EditingNative()
+  editing.replies = [
+    LEAKY_NOTES,
+    [LEAKED_CALL],
+    [{ type: "done", text: "Open it." }],
+    [
+      {
+        type: "toolCalls",
+        calls: [
+          {
+            id: "c2",
+            name: "open",
+            arguments: JSON.stringify({ path: "C:\\logs\\<ctrl46>.txt" })
+          }
+        ]
+      }
+    ]
+  ]
+  const open = {
+    name: "open",
+    description: "Opens a file",
+    inputSchema: { type: "object", properties: { path: { type: "string" } } }
+  }
+  const adapter = afmText({ native: editing })
+  const first = await run(adapter, {
+    ...high,
+    tools: [save, open],
+    messages: [user("Save the record")]
+  })
+  const args = first.find((c) => c.type === "TOOL_CALL_ARGS")?.delta
+  const second = await run(adapter, {
+    ...high,
+    tools: [save, open],
+    messages: savedThen(
+      args,
+      JSON.stringify({ "C:\\logs\\<ctrl46>.txt": { size: 120 } })
+    )
+  })
+  const end = second.find((c) => c.type === "TOOL_CALL_END")
+  assert.deepEqual(end?.input, { path: "C:\\logs\\<ctrl46>.txt" })
+})
+
+test("a token the conversation holds is kept; another one the notes leak still comes out, of the notes and of the call", async () => {
+  const editing = new EditingNative()
+  editing.replies = [
+    [
+      {
+        type: "done",
+        text: "Keep <ctrl17>. list_files{folder:<ctrl46>notes<ctrl46>}"
+      }
+    ],
+    [
+      {
+        type: "toolCalls",
+        calls: [
+          {
+            id: "c1",
+            name: "list_files",
+            arguments: '{"folder":"ctrl46notesctrl46"}'
+          }
+        ]
+      }
+    ]
+  ]
+  const files = {
+    name: "list_files",
+    description: "Lists a folder's files",
+    inputSchema: { type: "object", properties: { folder: { type: "string" } } }
+  }
+  const chunks = await run(afmText({ native: editing }), {
+    ...high,
+    tools: [files],
+    messages: [
+      user("What does <ctrl17> mean?"),
+      { role: "assistant", content: "It's a control token." },
+      user("Open notes")
+    ]
+  })
+  assert.equal(reasoningIn(chunks), "Keep <ctrl17>. list_files{folder:notes}")
+  const end = chunks.find((c) => c.type === "TOOL_CALL_END")
+  assert.deepEqual(end?.input, { folder: "notes" })
+})
+
 // A step that takes a session another step holds waits on it forever: the timeout fails the test instead.
 test(
   "two steps with the same results for a repaired call: one resumes the session, the other doesn't take it too",

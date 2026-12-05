@@ -71,3 +71,19 @@ test("values `kept` keeps stay as written; the others lose their tokens", () => 
     '{"a":"<ctrl46>","b":"ctrl46reportctrl46","c":"apple"}'
   )
 })
+
+test("tokens in `kept` stay in text and in a stream; the others come out", () => {
+  const kept = new Set(["<ctrl17>"])
+  assert.equal(
+    withoutControlTokens("a <ctrl17> b <ctrl46>c<ctrl46>", kept),
+    "a <ctrl17> b c"
+  )
+  const filter = controlTokenFilter(kept)
+  assert.equal(
+    filter.push("x <ctrl1") +
+      filter.push("7> <ctr") +
+      filter.push("l46>y") +
+      filter.flush(),
+    "x <ctrl17> y"
+  )
+})

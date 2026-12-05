@@ -17,8 +17,8 @@
  * So the tokens come out of the notes before they're shown or handed back,
  * and, in a turn whose notes held them, out of a call's string values before
  * the call is passed on. A conversation that holds the tokens itself (a user
- * asking about the text `<ctrl46>`) keeps them in the notes: there they're the
- * user's, not a leak. A call's value the conversation holds as it is (a file
+ * asking about the text `<ctrl46>`) keeps those tokens in the notes: there
+ * they're the user's, not a leak. Other tokens still come out. A call's value the conversation holds as it is (a file
  * name the user typed, a tool's result passed on) is kept too.
  */
 
@@ -29,25 +29,29 @@ const PARTIAL = /<(?:c(?:t(?:r(?:l\d*)?)?)?)?$/
 /** A string value wrapped in one token on each side, its brackets gone: "ctrl46applectrl46". */
 const WRAPPED = /^ctrl(\d+)([\s\S]*)ctrl\1$/
 
-/** Whether `text` holds a control token. */
-export const hasControlTokens = (text: string) => /<ctrl\d+>/.test(text)
+/** The control tokens in `text`. */
+export const controlTokensIn = (text: string): ReadonlySet<string> =>
+  new Set(text.match(TOKEN) ?? [])
 
-/** `text` without control tokens. */
-export const withoutControlTokens = (text: string) => text.replace(TOKEN, "")
+/** `text` without control tokens, but for the ones in `kept`. */
+export const withoutControlTokens = (
+  text: string,
+  kept: ReadonlySet<string> = new Set()
+) => text.replace(TOKEN, (token) => (kept.has(token) ? token : ""))
 
 /**
  * A stream's pieces without control tokens: `push` gives each piece's text to
  * pass on, holding back a token's start until the next piece finishes it or
  * shows it isn't one, and `flush` gives what's held at the end.
  */
-export function controlTokenFilter() {
+export function controlTokenFilter(kept: ReadonlySet<string> = new Set()) {
   let held = ""
   return {
     push(piece: string) {
       const text = held + piece
       const at = text.search(PARTIAL)
       held = at === -1 ? "" : text.slice(at)
-      return withoutControlTokens(at === -1 ? text : text.slice(0, at))
+      return withoutControlTokens(at === -1 ? text : text.slice(0, at), kept)
     },
     flush() {
       const rest = held

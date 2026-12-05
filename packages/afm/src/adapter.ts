@@ -38,7 +38,7 @@ import type {
 import {
   argumentsWithoutControlTokens,
   controlTokenFilter,
-  hasControlTokens,
+  controlTokensIn,
   withoutControlTokens
 } from "./control-tokens.js"
 import { contentText, toNativeMessages } from "./messages.js"
@@ -286,17 +286,6 @@ let ids = 0
 const nextId = (prefix: string) =>
   `${prefix}_${Date.now().toString(36)}_${(ids++).toString(36)}`
 
-/** A conversation's text: its messages', and its tool calls' arguments. */
-const conversationText = (messages: ReadonlyArray<ModelMessage>) =>
-  messages
-    .flatMap((m) => [
-      contentText(m.content),
-      ...(m.role === "assistant"
-        ? (m.toolCalls ?? []).map((call) => call.function.arguments)
-        : [])
-    ])
-    .join("\n")
-
 /** The strings in a text that's JSON (a tool's result, a call's arguments), decoded; none for other text. */
 function decodedStrings(text: string): Array<string> {
   let parsed: unknown
@@ -310,27 +299,36 @@ function decodedStrings(text: string): Array<string> {
     if (typeof value === "string") found.push(value)
     else if (Array.isArray(value)) value.forEach(walk)
     else if (value && typeof value === "object")
-      Object.values(value).forEach(walk)
+      for (const [key, item] of Object.entries(value)) {
+        // A key is text a tool returned too: a directory listing keyed by path.
+        found.push(key)
+        walk(item)
+      }
   }
   walk(parsed)
   return found
 }
 
-/** Whether `value` is in a conversation as it is: in its text, or among the strings of its JSON, decoded. */
-function holdsValue(messages: ReadonlyArray<ModelMessage>) {
+/** A conversation's text, its tool calls' arguments, and the strings of its JSON (keys and values), decoded. */
+function conversationStrings(messages: ReadonlyArray<ModelMessage>) {
   const texts = messages.flatMap((m) => [
     contentText(m.content),
     ...(m.role === "assistant"
       ? (m.toolCalls ?? []).map((call) => call.function.arguments)
       : [])
   ])
-  const all = [...texts, ...texts.flatMap(decodedStrings)]
+  return [...texts, ...texts.flatMap(decodedStrings)]
+}
+
+/** Whether `value` is in a conversation as it is (see `conversationStrings`). */
+function holdsValue(messages: ReadonlyArray<ModelMessage>) {
+  const all = conversationStrings(messages)
   return (value: string) => all.some((text) => text.includes(value))
 }
 
-/** Whether a conversation holds control tokens itself: in its text, or in its tool calls' arguments. */
-const holdsControlTokens = (messages: ReadonlyArray<ModelMessage>) =>
-  hasControlTokens(conversationText(messages))
+/** The control tokens a conversation holds itself: the user's or a tool's, not a leak. */
+const suppliedTokens = (messages: ReadonlyArray<ModelMessage>) =>
+  controlTokensIn(conversationStrings(messages).join("\n"))
 
 /** The model's tool calls, as the events `chat()` runs them from. */
 function* toolCallChunks(
@@ -830,11 +828,10 @@ export class AfmTextAdapter extends BaseTextAdapter<
       const reasoningId = nextId("reasoning")
       let notes = ""
       // The notes as the model wrote them (`notes`), and as they're shown and handed on: without control
-      // tokens (control-tokens.ts), unless the conversation holds them itself.
-      const literal = holdsControlTokens(options.messages)
-      const shown = controlTokenFilter()
-      const handed = (text: string) =>
-        literal ? text : withoutControlTokens(text)
+      // tokens (control-tokens.ts), but for those the conversation holds itself.
+      const supplied = suppliedTokens(options.messages)
+      const shown = controlTokenFilter(supplied)
+      const handed = (text: string) => withoutControlTokens(text, supplied)
       const showNote = function* (delta: string): Generator<AdapterYieldChunk> {
         if (!delta) return
         yield {
@@ -865,13 +862,16 @@ export class AfmTextAdapter extends BaseTextAdapter<
           }
         }
         notes += delta
-        yield* showNote(literal ? delta : shown.push(delta))
+        yield* showNote(shown.push(delta))
       }
       const endNotes = function* (): Generator<AdapterYieldChunk> {
         if (!notes) return
-        if (!literal) yield* showNote(shown.flush())
+        yield* showNote(shown.flush())
         // Tokens in the notes the conversation doesn't hold: the turn's calls may have copied them.
-        if (!literal && thread.thought && hasControlTokens(notes))
+        if (
+          thread.thought &&
+          [...controlTokensIn(notes)].some((token) => !supplied.has(token))
+        )
           thread.thought.leaked = true
         yield {
           type: EventType.REASONING_MESSAGE_END,
@@ -1384,9 +1384,9 @@ export class AfmTextAdapter extends BaseTextAdapter<
         )
         let notes = ""
         // The notes as the model wrote them (`notes`), and as they're shown and handed on: without control
-        // tokens (control-tokens.ts), unless the conversation holds them itself.
-        const literal = holdsControlTokens(chatOptions.messages)
-        const shown = controlTokenFilter()
+        // tokens (control-tokens.ts), but for those the conversation holds itself.
+        const supplied = suppliedTokens(chatOptions.messages)
+        const shown = controlTokenFilter(supplied)
         const showNote = function* (
           delta: string
         ): Generator<AdapterYieldChunk> {
@@ -1419,11 +1419,11 @@ export class AfmTextAdapter extends BaseTextAdapter<
             }
           }
           notes += delta
-          yield* showNote(literal ? delta : shown.push(delta))
+          yield* showNote(shown.push(delta))
         }
         const endNotes = function* (): Generator<AdapterYieldChunk> {
           if (!notes) return
-          if (!literal) yield* showNote(shown.flush())
+          yield* showNote(shown.flush())
           yield {
             type: EventType.REASONING_MESSAGE_END,
             messageId: reasoningId,
@@ -1473,7 +1473,7 @@ export class AfmTextAdapter extends BaseTextAdapter<
             sessionId: thread.sessionId,
             entries: 2
           })
-        const handed = literal ? notes : withoutControlTokens(notes)
+        const handed = withoutControlTokens(notes, supplied)
         prompt = takes ? thoughtsPrompt(message, handed) : REPLY_PROMPT
         whole = thoughtsPrompt(message, handed)
       }
