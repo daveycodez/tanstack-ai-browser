@@ -1121,7 +1121,11 @@ export class AfmTextAdapter extends BaseTextAdapter<
             const args = argumentsWithoutControlTokens(
               call.arguments,
               held.values,
-              { tokens: held.tokens, notes: thread.thought?.notes ?? "" }
+              {
+                tokens: held.tokens,
+                notes: thread.thought?.notes ?? "",
+                tool: call.name
+              }
             )
             if (args === call.arguments) return call
             thread.repaired.set(call.id, args)

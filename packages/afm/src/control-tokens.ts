@@ -63,8 +63,10 @@ type Keep = {
   values: (text: string) => boolean
   /** Whether a token is one the notes leaked: theirs, not the conversation's. */
   leaked: (token: string) => boolean
-  /** Whether the notes show a value wrapped as a drafted call's delimiters (see `delimited`). */
-  shown: (forms: Array<string>) => boolean
+  /** Whether the notes draft `inner` wrapped in `<ctrl{n}>` as the call's string at `place` (see `drafts`). */
+  shown: (n: string, inner: string, place: Place) => boolean
+  /** The token numbers a value may start or end with (see `argumentsWithoutControlTokens`). */
+  markers: (value: string) => Iterable<string>
   /** Whether there are notes to show it: without them, only a wrapper on both sides comes off. */
   drafted: boolean
 }
@@ -72,37 +74,79 @@ type Keep = {
 /** Where a string value is in a call's arguments: under a key, or an item of an array. */
 type Place = { key?: string; item: boolean }
 
+const escaped = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")
+
 /**
- * How the notes write `inner` wrapped in `<ctrl{n}>` as a drafted call's string, the
- * framework's call format: after its key (`name:<ctrl46>apple<ctrl46>`), or as an
+ * The calls to `tool` the notes draft in the framework's call format, each its
+ * text between its braces (`add_to_cart{…}`): braces count only outside its
+ * strings, which a token opens and the same token closes. With no tool named,
+ * the notes whole.
+ */
+function drafts(notes: string, tool: string | undefined): Array<string> {
+  if (tool === undefined) return [notes]
+  const found: Array<string> = []
+  const start = new RegExp(`(?<![\\w.])${escaped(tool)}\\s*\\{`, "g")
+  for (const match of notes.matchAll(start)) {
+    const from = match.index + match[0].length
+    let depth = 1
+    let at = from
+    let string: string | undefined
+    while (at < notes.length && depth > 0) {
+      const token = /^<ctrl\d+>/.exec(notes.slice(at, at + 12))?.[0]
+      if (token) {
+        string =
+          string === undefined ? token : string === token ? undefined : string
+        at += token.length
+        continue
+      }
+      if (string === undefined) {
+        if (notes[at] === "{") depth += 1
+        else if (notes[at] === "}") depth -= 1
+      }
+      at += 1
+    }
+    found.push(notes.slice(from, depth === 0 ? at - 1 : at))
+  }
+  return found
+}
+
+/**
+ * Whether `draft` holds `wrapped` as a drafted call's string at `place`: after
+ * its whole key and a colon, spaces around it and the key quoted or not
+ * (`name:<ctrl46>apple<ctrl46>`, `"name": <ctrl46>apple<ctrl46>`), or as an
  * array's item (`[<ctrl46>apple<ctrl46>,`).
  */
-function delimited(n: string, inner: string, place: Place): Array<string> {
-  const wrapped = `<ctrl${n}>${inner}<ctrl${n}>`
-  return [
-    ...(place.key === undefined
-      ? []
-      : [`${place.key}:`, `${place.key}: `, `"${place.key}":`].map(
-          (before) => before + wrapped
-        )),
-    ...(place.item ? ["[", ",", ", "].map((before) => before + wrapped) : [])
-  ]
+function holdsAt(draft: string, wrapped: string, place: Place): boolean {
+  const keyed =
+    place.key === undefined
+      ? undefined
+      : new RegExp(`(?:^|[{,\\[\\s])"?${escaped(place.key)}"?\\s*:\\s*$`)
+  for (
+    let at = draft.indexOf(wrapped);
+    at !== -1;
+    at = draft.indexOf(wrapped, at + 1)
+  ) {
+    const before = draft.slice(0, at)
+    if (keyed?.test(before)) return true
+    if (place.item && /[[,]\s*$/.test(before)) return true
+  }
+  return false
 }
 
 /**
  * A string value without the control tokens the notes leaked. A wrapper comes
- * off only where the notes draft the same text with it as a call's delimiters
- * (see `delimited`): a leaked token, on both sides or one (as the iPhone copied
- * "ctrl46alice@example.com" and "ctrl46Meeting moved ctrl46"), or a token of the
- * conversation's own on both sides around text `keep.values` keeps (a path the
- * user asked for, with a token of theirs in it). Text `keep.values` keeps is
- * returned as it is; tokens the conversation supplied stay everywhere else.
+ * off only where the notes draft the same text with it in the same call, at
+ * the same key (see `drafts`, `holdsAt`): a leaked token, on both sides or one
+ * (as the iPhone copied "ctrl46alice@example.com" and "ctrl46Meeting moved
+ * ctrl46"), or a token of the conversation's own on both sides around text
+ * `keep.values` keeps (a path the user asked for, with a token of theirs in
+ * it). Text `keep.values` keeps is returned as it is; tokens the conversation
+ * supplied stay everywhere else.
  */
 function cleaned(value: string, keep: Keep, place: Place): string {
   const withoutLeaked = (text: string) =>
     text.replace(TOKEN, (token) => (keep.leaked(token) ? "" : token))
-  const markers = new Set([...value.matchAll(/ctrl(\d+)/g)].map((m) => m[1]))
-  for (const n of markers) {
+  for (const n of keep.markers(value)) {
     const leaked = keep.leaked(`<ctrl${n}>`)
     const open = new RegExp(`^(?:<ctrl${n}>|ctrl${n})`)
     const close = new RegExp(`(?:<ctrl${n}>|ctrl${n})$`)
@@ -112,7 +156,7 @@ function cleaned(value: string, keep: Keep, place: Place): string {
     if (oneSide ? !opens && !closes : !opens || !closes) continue
     const inner = value.replace(open, "").replace(close, "")
     for (const text of new Set([inner, inner.trim()])) {
-      if (!text || !keep.shown(delimited(n, text, place))) continue
+      if (!text || !keep.shown(n, text, place)) continue
       if (keep.values(text)) return text
       if (leaked) return withoutLeaked(text)
     }
@@ -138,18 +182,19 @@ function walk(value: unknown, keep: Keep, place: Place): unknown {
 /**
  * A call's arguments (JSON) without the control tokens a turn's notes leaked:
  * the tokens in `turn.notes` that `turn.tokens` (the conversation's own) doesn't
- * hold, a wrapper only where the notes draft it around the value (see
- * `cleaned`), and nothing of a value `kept` keeps. Without notes, every token
- * the conversation doesn't hold counts as leaked and every wrapper as drafted.
- * Arguments that have none, or that aren't JSON, are returned as the model
- * wrote them.
+ * hold, a wrapper only where the notes draft it around the value in a call to
+ * `turn.tool` (see `cleaned`), and nothing of a value `kept` keeps. A value's
+ * marker is a token number the notes hold, so "ctrl462026-12-04" is token 46 and
+ * a date. Without notes, every token the conversation doesn't hold counts as
+ * leaked and every wrapper as drafted. Arguments that have none, or that aren't
+ * JSON, are returned as the model wrote them.
  */
 export function argumentsWithoutControlTokens(
   json: string,
   kept: (value: string) => boolean = () => false,
-  turn: { tokens?: ReadonlySet<string>; notes?: string } = {}
+  turn: { tokens?: ReadonlySet<string>; notes?: string; tool?: string } = {}
 ): string {
-  const { tokens = new Set<string>(), notes } = turn
+  const { tokens = new Set<string>(), notes, tool } = turn
   if (!json.includes("ctrl")) return json
   let parsed: unknown
   try {
@@ -158,12 +203,27 @@ export function argumentsWithoutControlTokens(
     return json
   }
   const written = notes === undefined ? undefined : controlTokensIn(notes)
+  const calls = notes === undefined ? [] : drafts(notes, tool)
+  const numbers = (found: Iterable<string>) =>
+    [...found].map((token) => token.slice(5, -1))
   const keep: Keep = {
     values: kept,
     leaked: (token) =>
       !tokens.has(token) && (written === undefined || written.has(token)),
-    shown: (forms) =>
-      notes === undefined || forms.some((form) => notes.includes(form)),
+    shown: (n, inner, place) =>
+      notes === undefined ||
+      calls.some((draft) =>
+        holdsAt(draft, `<ctrl${n}>${inner}<ctrl${n}>`, place)
+      ),
+    markers: (value) =>
+      written === undefined
+        ? // Without notes: each run of digits after "ctrl", read as long or as short as it may be.
+          new Set(
+            [...value.matchAll(/ctrl(\d+)/g)].flatMap((m) =>
+              [...m[1]].map((_, i) => m[1].slice(0, m[1].length - i))
+            )
+          )
+        : new Set([...numbers(written), ...numbers(controlTokensIn(value))]),
     drafted: notes !== undefined
   }
   // Arguments nested deeper than the call stack are passed on as the model wrote them.

@@ -2328,6 +2328,68 @@ test("a wrapper the user asked for stays where the notes repeat the value, or le
   }
 })
 
+test("a wrapper comes off only where the notes draft it in a call to the same tool, at the same whole key", async () => {
+  const lookup = {
+    name: "lookup",
+    description: "Looks a file up",
+    inputSchema: {
+      type: "object",
+      properties: { filename: { type: "string" } }
+    }
+  }
+  const asked = "Save <ctrl46>report<ctrl46>"
+  for (const [label, message, notes, name, expected] of [
+    [
+      "another tool's key that ends in the same name",
+      asked,
+      "lookup{filename:<ctrl46>report<ctrl46>} then save it.",
+      "<ctrl46>report<ctrl46>",
+      "<ctrl46>report<ctrl46>"
+    ],
+    [
+      "the same tool, a key that ends in the same name",
+      asked,
+      "save{filename:<ctrl46>report<ctrl46>}",
+      "<ctrl46>report<ctrl46>",
+      "<ctrl46>report<ctrl46>"
+    ],
+    [
+      "the key quoted, a space after its colon",
+      asked,
+      'save{"name": <ctrl46>report<ctrl46>}',
+      "ctrl46reportctrl46",
+      "report"
+    ],
+    [
+      "a value that starts with digits, its marker on one side",
+      "Save it under today's date",
+      "save{name:<ctrl46>2026-12-04<ctrl46>}",
+      "ctrl462026-12-04",
+      "2026-12-04"
+    ]
+  ] as const) {
+    const editing = new EditingNative()
+    editing.replies = [
+      [{ type: "done", text: notes }],
+      [
+        {
+          type: "toolCalls",
+          calls: [
+            { id: "c1", name: "save", arguments: JSON.stringify({ name }) }
+          ]
+        }
+      ]
+    ]
+    const chunks = await run(afmText({ native: editing }), {
+      ...high,
+      tools: [save, lookup],
+      messages: [user(message)]
+    })
+    const end = chunks.find((c) => c.type === "TOOL_CALL_END")
+    assert.deepEqual(end?.input, { name: expected }, label)
+  }
+})
+
 // A step that takes a session another step holds waits on it forever: the timeout fails the test instead.
 test(
   "two steps with the same results for a repaired call: one resumes the session, the other doesn't take it too",
