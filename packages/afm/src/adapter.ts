@@ -174,9 +174,9 @@ type Thread = {
     message: string | undefined
     /** Whether the turn's notes held control tokens the conversation doesn't (control-tokens.ts). */
     leaked?: boolean
-    /** The arguments of the turn's calls whose control tokens came out, by call id, for the session's conversation. */
-    repaired?: Map<string, string>
   }
+  /** Calls waiting for results whose control tokens came out: their arguments as `chat()` got them, by call id. */
+  repaired: Map<string, string>
 }
 
 const KEPT_SESSIONS = 4
@@ -286,16 +286,20 @@ let ids = 0
 const nextId = (prefix: string) =>
   `${prefix}_${Date.now().toString(36)}_${(ids++).toString(36)}`
 
+/** A conversation's text: its messages', and its tool calls' arguments. */
+const conversationText = (messages: ReadonlyArray<ModelMessage>) =>
+  messages
+    .flatMap((m) => [
+      contentText(m.content),
+      ...(m.role === "assistant"
+        ? (m.toolCalls ?? []).map((call) => call.function.arguments)
+        : [])
+    ])
+    .join("\n")
+
 /** Whether a conversation holds control tokens itself: in its text, or in its tool calls' arguments. */
 const holdsControlTokens = (messages: ReadonlyArray<ModelMessage>) =>
-  messages.some(
-    (m) =>
-      hasControlTokens(contentText(m.content)) ||
-      (m.role === "assistant" &&
-        (m.toolCalls ?? []).some((call) =>
-          hasControlTokens(call.function.arguments)
-        ))
-  )
+  hasControlTokens(conversationText(messages))
 
 /** The model's tool calls, as the events `chat()` runs them from. */
 function* toolCallChunks(
@@ -578,6 +582,7 @@ export class AfmTextAdapter extends BaseTextAdapter<
       queue: undefined,
       written: "",
       waiting: new Set(),
+      repaired: new Map(),
       busy: true
     }
     const instructions = instructionsOf(options)
@@ -643,7 +648,16 @@ export class AfmTextAdapter extends BaseTextAdapter<
             !!m.toolCallId &&
             held.waiting.has(m.toolCallId)
         )
-      if (results.length === held.waiting.size) {
+      // A call whose control tokens came out is put in the session's conversation as the tool got it only
+      // where the response is ended at the calls (a thinking step's, see `stops`). Elsewhere the session
+      // still holds the model's arguments: a new session holds the conversation as chat() has it.
+      const rewrites = [...held.waiting].some((id) => held.repaired.has(id))
+      const stops =
+        rewrites &&
+        !!thinkingOf(options, this.model) &&
+        !!held.thought &&
+        (await this.stopsAtToolCalls())
+      if (results.length === held.waiting.size && (!rewrites || stops)) {
         held.busy = true
         this.paused.delete(key)
         return {
@@ -883,10 +897,10 @@ export class AfmTextAdapter extends BaseTextAdapter<
         if (stops && thread.thought) {
           const ending = thread.queue as EventQueue
           // A call whose control tokens came out is in the session's conversation as the tool got it.
-          const { repaired } = thread.thought
+          const { repaired } = thread
           const results = step.results.map((result) => {
             const callId = result.toolCallId as string
-            const args = repaired?.get(callId)
+            const args = repaired.get(callId)
             return {
               callId,
               output: contentText(result.content),
@@ -906,7 +920,10 @@ export class AfmTextAdapter extends BaseTextAdapter<
             })
           })
           if (tidies) thread.thought.prompts = asked !== undefined ? 1 : 0
-          for (const result of results) thread.waiting.delete(result.callId)
+          for (const result of results) {
+            thread.waiting.delete(result.callId)
+            repaired.delete(result.callId)
+          }
           const ended = await ending.next(signal)
           if (ended.type === "error")
             throw Object.assign(new Error(ended.message), { code: ended.code })
@@ -1034,13 +1051,18 @@ export class AfmTextAdapter extends BaseTextAdapter<
         } else if (event.type === "toolCalls") {
           yield* endText()
           for (const call of event.calls) thread.waiting.add(call.id)
-          // In a turn whose notes leaked control tokens, the calls' arguments without them (control-tokens.ts).
-          const { thought } = thread
+          // In a turn whose notes leaked control tokens, the calls' arguments without them (control-tokens.ts),
+          // but for values the conversation holds as they are: the user's, or a tool's result passed on.
+          const leaked = !!thread.thought?.leaked
+          const said = leaked ? conversationText(options.messages) : ""
           const calls = event.calls.map((call) => {
-            if (!thought?.leaked) return call
-            const args = argumentsWithoutControlTokens(call.arguments)
+            if (!leaked) return call
+            const args = argumentsWithoutControlTokens(
+              call.arguments,
+              (value) => said.includes(value)
+            )
             if (args === call.arguments) return call
-            ;(thought.repaired ??= new Map()).set(call.id, args)
+            thread.repaired.set(call.id, args)
             return { ...call, arguments: args }
           })
           yield* toolCallChunks(calls, messageId, model)

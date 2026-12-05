@@ -1839,6 +1839,142 @@ for (const level of ["minimal", "high"] as const) {
   })
 }
 
+/** A turn whose notes leak a token, then a call that copied it: "ctrl46recordctrl46" for "record". */
+const LEAKY_NOTES: Array<Event> = [
+  { type: "delta", text: "Save it. save{name:<ctrl46>record<ctrl46>}" },
+  { type: "done", text: "Save it. save{name:<ctrl46>record<ctrl46>}" }
+]
+const LEAKED_CALL: Event = {
+  type: "toolCalls",
+  calls: [
+    { id: "c1", name: "save", arguments: '{"name":"ctrl46recordctrl46"}' }
+  ]
+}
+const save = {
+  name: "save",
+  description: "Saves a record",
+  inputSchema: { type: "object", properties: { name: { type: "string" } } }
+}
+const savedThen = (args: string | undefined, result: string) => [
+  user("Save the record"),
+  {
+    role: "assistant",
+    content: "",
+    toolCalls: [
+      {
+        id: "c1",
+        type: "function",
+        function: { name: "save", arguments: args }
+      }
+    ]
+  },
+  { role: "tool", toolCallId: "c1", content: result }
+]
+
+test("in a turn whose notes leaked, a value the conversation holds as it is stays: a tool's result passed on, a name the user typed", async () => {
+  // A tool's result, the text <ctrl46>, passed on to the next call.
+  const editing = new EditingNative()
+  editing.replies = [
+    LEAKY_NOTES,
+    [LEAKED_CALL],
+    [{ type: "done", text: "Copy it." }],
+    [
+      {
+        type: "toolCalls",
+        calls: [{ id: "c2", name: "copy", arguments: '{"value":"<ctrl46>"}' }]
+      }
+    ]
+  ]
+  const copy = {
+    name: "copy",
+    description: "Copies a value",
+    inputSchema: { type: "object", properties: { value: { type: "string" } } }
+  }
+  const adapter = afmText({ native: editing })
+  const first = await run(adapter, {
+    ...high,
+    tools: [save, copy],
+    messages: [user("Save the record")]
+  })
+  const args = first.find((c) => c.type === "TOOL_CALL_ARGS")?.delta
+  assert.equal(args, '{"name":"record"}')
+  const second = await run(adapter, {
+    ...high,
+    tools: [save, copy],
+    messages: savedThen(args, "<ctrl46>")
+  })
+  const end = second.find((c) => c.type === "TOOL_CALL_END")
+  assert.deepEqual(end?.input, { value: "<ctrl46>" })
+
+  // A file name the user asked for, written like a wrapped value.
+  const named = new EditingNative()
+  named.replies = [
+    LEAKY_NOTES,
+    [
+      {
+        type: "toolCalls",
+        calls: [
+          { id: "c1", name: "save", arguments: '{"name":"ctrl46reportctrl46"}' }
+        ]
+      }
+    ]
+  ]
+  const asked = await run(afmText({ native: named }), {
+    ...high,
+    tools: [save],
+    messages: [user("Save it as ctrl46reportctrl46")]
+  })
+  const saved = asked.find((c) => c.type === "TOOL_CALL_END")
+  assert.deepEqual(saved?.input, { name: "ctrl46reportctrl46" })
+})
+
+test("a repaired call's results that can't be written after it in the session (no notes this step, or no ending at calls) go to a new session holding the conversation", async () => {
+  for (const [label, native, second] of [
+    ["reasoning off for the results", new EditingNative(), {}],
+    [
+      "a native side that can't end a response at its calls",
+      Object.assign(new EditingNative(), {
+        answer: { available: true, contextSize: 4096, editsTranscript: true }
+      }),
+      high
+    ]
+  ] as const) {
+    native.replies = [
+      LEAKY_NOTES,
+      [LEAKED_CALL],
+      ...(second === high
+        ? [[{ type: "done", text: "Saved." }] as Array<Event>]
+        : []),
+      [{ type: "done", text: "Saved the record." }]
+    ]
+    const adapter = afmText({ native })
+    const first = await run(adapter, {
+      ...high,
+      tools: [save],
+      messages: [user("Save the record")]
+    })
+    const args = first.find((c) => c.type === "TOOL_CALL_ARGS")?.delta
+    assert.equal(args, '{"name":"record"}', label)
+    const answered = await run(adapter, {
+      ...second,
+      tools: [save],
+      messages: savedThen(args, "ok")
+    })
+    assert.equal(textIn(answered), "Saved the record.", label)
+    assert.equal(native.named("submitToolResult").length, 0, label)
+    assert.equal(native.named("finishToolCalls").length, 0, label)
+    const sessions = native.named("createSession")
+    assert.equal(sessions.length, 2, label)
+    assert.ok(
+      JSON.stringify(sessions[1].messages).includes(
+        '{\\"name\\":\\"record\\"}'
+      ),
+      `${label}: the new session holds the call as the tool got it`
+    )
+    assert.ok(!JSON.stringify(sessions[1].messages).includes("ctrl"), label)
+  }
+})
+
 test("without notes that leaked them, a call's control tokens are the model's to pass on: a search for the text <ctrl46>", async () => {
   native = new FakeNative()
   native.replies = [

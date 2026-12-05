@@ -17,8 +17,9 @@
  * So the tokens come out of the notes before they're shown or handed back,
  * and, in a turn whose notes held them, out of a call's string values before
  * the call is passed on. A conversation that holds the tokens itself (a user
- * asking about the text `<ctrl46>`) keeps them: there they're the user's, not
- * a leak, and the notes and the calls come through as the model wrote them.
+ * asking about the text `<ctrl46>`) keeps them in the notes: there they're the
+ * user's, not a leak. A call's value the conversation holds as it is (a file
+ * name the user typed, a tool's result passed on) is kept too.
  */
 
 /** A control token as the framework writes it into text: `<ctrl46>`. */
@@ -62,22 +63,25 @@ function cleaned(value: string): string {
   return withoutControlTokens(unwrapped)
 }
 
-function walk(value: unknown): unknown {
-  if (typeof value === "string") return cleaned(value)
-  if (Array.isArray(value)) return value.map(walk)
+function walk(value: unknown, kept: (text: string) => boolean): unknown {
+  if (typeof value === "string") return kept(value) ? value : cleaned(value)
+  if (Array.isArray(value)) return value.map((item) => walk(item, kept))
   if (value && typeof value === "object")
     return Object.fromEntries(
-      Object.entries(value).map(([key, item]) => [key, walk(item)])
+      Object.entries(value).map(([key, item]) => [key, walk(item, kept)])
     )
   return value
 }
 
 /**
- * A call's arguments (JSON) without control tokens in their string values.
- * Arguments that have none, or that aren't JSON, are returned as the model
- * wrote them.
+ * A call's arguments (JSON) without control tokens in their string values,
+ * but for the values `kept` keeps. Arguments that have none, or that aren't
+ * JSON, are returned as the model wrote them.
  */
-export function argumentsWithoutControlTokens(json: string): string {
+export function argumentsWithoutControlTokens(
+  json: string,
+  kept: (value: string) => boolean = () => false
+): string {
   if (!json.includes("ctrl")) return json
   let parsed: unknown
   try {
@@ -85,7 +89,7 @@ export function argumentsWithoutControlTokens(json: string): string {
   } catch {
     return json
   }
-  const repaired = walk(parsed)
+  const repaired = walk(parsed, kept)
   return JSON.stringify(repaired) === JSON.stringify(parsed)
     ? json
     : JSON.stringify(repaired)

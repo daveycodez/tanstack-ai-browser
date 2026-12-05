@@ -61,3 +61,13 @@ test("a call's string values lose control tokens copied into them; other argumen
     "{not json ctrl46"
   )
 })
+
+test("values `kept` keeps stay as written; the others lose their tokens", () => {
+  const json =
+    '{"a":"<ctrl46>","b":"ctrl46reportctrl46","c":"ctrl46applectrl46"}'
+  const said = "Copy <ctrl46>, save as ctrl46reportctrl46"
+  assert.equal(
+    argumentsWithoutControlTokens(json, (value) => said.includes(value)),
+    '{"a":"<ctrl46>","b":"ctrl46reportctrl46","c":"apple"}'
+  )
+})
