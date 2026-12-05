@@ -165,12 +165,28 @@ type Kept = {
   notes?: Array<string>
 }
 
+/**
+ * A step under way: `destroy()` aborts its signal (the caller's too, as one)
+ * and ends the sessions it made for itself (clones, or a new session for a
+ * retry), so a step that's stopped writes nothing more and emits no event.
+ */
+type Life = {
+  signal: AbortSignal
+  abort: AbortController
+  sessions: Set<LanguageModelSession>
+}
+
+/** Sessions already destroyed: each ends once, whichever of a step and `destroy()` gets to it first. */
+const destroyed = new WeakSet<LanguageModelSession>()
+const destroySession = (session: LanguageModelSession) => {
+  if (destroyed.has(session)) return
+  destroyed.add(session)
+  session.destroy()
+}
+
 /** Closes a session once it's made; one that failed to start has nothing to close. */
 const close = (session: Promise<LanguageModelSession>) =>
-  void session.then(
-    (s) => s.destroy(),
-    () => undefined
-  )
+  void session.then(destroySession, () => undefined)
 
 /** A call's arguments as compared: their JSON as parsed, else the text. */
 const argumentsKey = (text: string) => {
@@ -325,6 +341,8 @@ export class PromptApiTextAdapter extends BaseTextAdapter<
   private readonly onContextOverflow: ((event: Event) => void) | undefined
   /** Each thread's session, least recently used first. */
   private readonly kept = new Map<string, Kept>()
+  /** The steps under way, for `destroy()` to stop. */
+  private readonly live = new Set<Life>()
 
   constructor(config: PromptApiConfig, model: PromptApiChatModel) {
     super({}, model)
@@ -452,10 +470,33 @@ export class PromptApiTextAdapter extends BaseTextAdapter<
       : Promise.resolve(undefined)
   }
 
-  /** Closes every thread's session. The browser keeps the model. */
+  /**
+   * Closes every thread's session, and stops the steps under way: their
+   * generation is aborted, the clones they hold end, and they emit no more
+   * than a run error. The browser keeps the model.
+   */
   async destroy(): Promise<void> {
+    for (const life of this.live) {
+      life.abort.abort(
+        new DOMException("The adapter was destroyed.", "AbortError")
+      )
+      for (const session of life.sessions) destroySession(session)
+    }
+    this.live.clear()
     for (const kept of this.kept.values()) close(kept.session)
     this.kept.clear()
+  }
+
+  /** A step's life, under way until `this.live.delete(life)`: its signal is the caller's and `destroy()`'s. */
+  private life(caller: AbortSignal | undefined): Life {
+    const abort = new AbortController()
+    const life: Life = {
+      signal: caller ? AbortSignal.any([caller, abort.signal]) : abort.signal,
+      abort,
+      sessions: new Set()
+    }
+    this.live.add(life)
+    return life
   }
 
   /** Keeps a thread's session, closing the least recently used past the limit. */
@@ -514,12 +555,10 @@ export class PromptApiTextAdapter extends BaseTextAdapter<
     return session
   }
 
-  /** A clone of a session, which reports its own overflow to `onContextOverflow` as the session does. */
-  private async clone(
-    session: LanguageModelSession,
-    signal: AbortSignal | undefined
-  ) {
-    const clone = await session.clone(signal ? { signal } : undefined)
+  /** A clone of a session for a step, which reports its own overflow to `onContextOverflow` as the session does. */
+  private async clone(session: LanguageModelSession, life: Life) {
+    const clone = await session.clone({ signal: life.signal })
+    life.sessions.add(clone)
     if (this.onContextOverflow)
       clone.addEventListener("contextoverflow", this.onContextOverflow)
     return clone
@@ -580,7 +619,9 @@ export class PromptApiTextAdapter extends BaseTextAdapter<
         tools,
         native: !!native,
         goesOn,
-        thinking
+        thinking,
+        /** A new session as the step's was made, holding the system prompt only. */
+        fresh: () => this.session(options, system, signal, native && tools)
       }
     } catch (error) {
       // A session that goes on still holds the thread; a new one is dropped.
@@ -719,16 +760,15 @@ export class PromptApiTextAdapter extends BaseTextAdapter<
   private async *draft(
     session: LanguageModelSession,
     input: LanguageModelInput,
-    signal: AbortSignal | undefined,
+    life: Life,
     budget: number | undefined,
     max: number | undefined,
     reader: ReturnType<typeof toolCallReader> | undefined
   ): AsyncGenerator<string, Drafted> {
+    const { signal } = life
     const stop = new AbortController()
-    const generation = signal
-      ? AbortSignal.any([signal, stop.signal])
-      : stop.signal
-    const clone = await this.clone(session, signal)
+    const generation = AbortSignal.any([signal, stop.signal])
+    const clone = await this.clone(session, life)
     const cap = tokenCap(max)
     const budgeted = tokenCap(budget)
     const calls: Array<StepCall> = []
@@ -758,12 +798,14 @@ export class PromptApiTextAdapter extends BaseTextAdapter<
         }
       }
     } catch (error) {
-      if (!stop.signal.aborted || signal?.aborted) throw error
+      if (!stop.signal.aborted || signal.aborted) throw error
     } finally {
       // Also when the stream is left unread: the clone stops writing.
       stop.abort()
-      clone.destroy()
+      destroySession(clone)
     }
+    // Stopped by `destroy()` while the stream was left unread: no notes, and no call.
+    signal.throwIfAborted()
     if (reader) {
       // What the reader held back: text, unless it's a call in a fence the draft left open.
       // Not repaired where the cap or the budget stopped it.
@@ -848,7 +890,8 @@ export class PromptApiTextAdapter extends BaseTextAdapter<
     const { threadId } = options
     const messageId = nextId("msg")
     const model = this.model
-    const signal = signalOf(options)
+    const life = this.life(signalOf(options))
+    const { signal } = life
     const timestamp = () => Date.now()
     yield {
       type: EventType.RUN_STARTED,
@@ -909,7 +952,7 @@ export class PromptApiTextAdapter extends BaseTextAdapter<
           this.draft(
             session,
             draftInput,
-            signal,
+            life,
             step.thinking.budget,
             max,
             draftReader
@@ -925,7 +968,7 @@ export class PromptApiTextAdapter extends BaseTextAdapter<
           : replied
             ? input
             : undefined
-        if (replied) replier = await this.clone(session, signal)
+        if (replied) replier = await this.clone(session, life)
       } else if (!native && options.messages.at(-1)?.role === "tool") {
         // Tools by prompt, a step that brings a tool's results: the reply is
         // asked for, as a thinking step's is (`withWorkingNotes`, without
@@ -943,7 +986,7 @@ export class PromptApiTextAdapter extends BaseTextAdapter<
         }
         input = withWorkingNotes(appends ? [] : step.input, "")
         read = appends ? [...step.input, ...input] : input
-        if (kept) replier = await this.clone(session, signal)
+        if (kept) replier = await this.clone(session, life)
       } else if (kept) {
         // A thread's session is never asked itself. Chrome keeps the prompt of
         // a turn that's stopped (at a tool call by prompt, at the token cap,
@@ -951,7 +994,7 @@ export class PromptApiTextAdapter extends BaseTextAdapter<
         // step sends those messages again: the model then read them twice.
         // So a clone is asked: one stopped ends there, and one whose reply
         // finishes goes on as the thread's session (below).
-        replier = await this.clone(session, signal)
+        replier = await this.clone(session, life)
         successor = true
       }
       // Tools by prompt: calls are read out of the text. Without tools, or with
@@ -983,9 +1026,7 @@ export class PromptApiTextAdapter extends BaseTextAdapter<
           timestamp: timestamp()
         }
       }
-      const generation = signal
-        ? AbortSignal.any([signal, stop.signal])
-        : stop.signal
+      const generation = AbortSignal.any([signal, stop.signal])
       // All the model writes in its reply (a tool call's text too).
       let written = ""
       // The cap covers the notes and the reply together: notes that reached it leave no reply.
@@ -1032,13 +1073,16 @@ export class PromptApiTextAdapter extends BaseTextAdapter<
             break
           }
         }
-        finished = !stop.signal.aborted
+        finished = !stop.signal.aborted && !signal.aborted
       } catch (error) {
-        if (!stop.signal.aborted || signal?.aborted) throw error
+        if (!stop.signal.aborted || signal.aborted) throw error
       } finally {
         // The reply's clone ends with the reply, unless it may go on as the thread's session (below).
-        if (replier !== session && !(successor && finished)) replier.destroy()
+        if (replier !== session && !(successor && finished))
+          destroySession(replier)
       }
+      // Stopped (by the caller, or `destroy()`) while the stream was left unread: no call.
+      signal.throwIfAborted()
       // The reply's last text: what the reader held back, and text after a call in the piece that closed it.
       // A reply the cap stopped isn't the model's end: its open fence isn't repaired.
       const ending = reader ? [reader.end(capped), reader.trailing] : []
@@ -1079,9 +1123,9 @@ export class PromptApiTextAdapter extends BaseTextAdapter<
               ...(toolCalls.length && { toolCalls })
             })
           ]
-          session.destroy()
+          destroySession(session)
           thread = replier
-        } else replier.destroy()
+        } else destroySession(replier)
       }
       for (const delta of ending) yield* textEvents(delta)
       if (text)
@@ -1094,6 +1138,8 @@ export class PromptApiTextAdapter extends BaseTextAdapter<
       // A reply without a call ends the turn: its notes are no later turn's.
       if (kept && calls.length === 0) kept.notes = undefined
       for (const [index, call] of calls.entries()) {
+        // Nor one `destroy()` stopped while these events were left unread.
+        signal.throwIfAborted()
         const toolCallId = call.id
         const args = JSON.stringify(call.arguments)
         yield {
@@ -1144,7 +1190,7 @@ export class PromptApiTextAdapter extends BaseTextAdapter<
       }
     } catch (error) {
       // An abort keeps the thread's session: the stopped reply was a clone's.
-      const aborted = !!signal?.aborted
+      const aborted = signal.aborted
       failed = !aborted
       options.logger.errors("prompt-api chatStream failed", {
         error,
@@ -1160,6 +1206,7 @@ export class PromptApiTextAdapter extends BaseTextAdapter<
         error: { message, ...(aborted && { code: "aborted" }) }
       }
     } finally {
+      this.live.delete(life)
       if (step)
         this.end(step.key, Promise.resolve(step.session), step.kept, failed)
     }
@@ -1273,17 +1320,19 @@ export class PromptApiTextAdapter extends BaseTextAdapter<
   }
 
   /**
-   * A structured answer's steps. Without reasoning, one prompt of the thread's
-   * session under the schema. With `reasoning: "high"`, working notes first,
-   * which come as reasoning events (see reasoning.ts): the thread's session
-   * reads the step's messages, a clone of it drafts the notes, and another
-   * clone answers under the schema with the notes in hand, as a reply's does.
+   * A structured answer's steps. Without reasoning, one prompt under the
+   * schema, of a clone of the thread's session (or of the step's own session
+   * where no thread keeps one). With `reasoning: "high"`, working notes
+   * first, which come as reasoning events (see reasoning.ts): the step's
+   * session reads the step's messages, a clone of it drafts the notes, and
+   * the answer comes under the schema with the notes in hand, as a reply's does.
    */
   private async *answerStructured(
     options: StructuredOutputOptions<PromptApiTextModelOptions>
   ): AsyncGenerator<AdapterYieldChunk, StructuredOutputResult<unknown>> {
     const { chatOptions, outputSchema } = options
-    const signal = signalOf(chatOptions)
+    const life = this.life(signalOf(chatOptions))
+    const { signal } = life
     let step: Awaited<ReturnType<typeof this.begin>> | undefined
     let failed = false
     try {
@@ -1304,7 +1353,7 @@ export class PromptApiTextAdapter extends BaseTextAdapter<
       let input: Array<LanguageModelMessage> = step.input
       // What the session itself reads in this step, for its token counts.
       let read: Array<LanguageModelMessage> = step.input
-      // The session the answer is asked of: always a clone of the step's.
+      // The session the answer is asked of: a clone of the thread's, or the step's own.
       let answerer: LanguageModelSession | undefined
       // The instruction is about the user's message above it: an answer that follows anything else (a tool's
       // results, after chat()'s agent loop) is asked for without notes.
@@ -1328,7 +1377,7 @@ export class PromptApiTextAdapter extends BaseTextAdapter<
           this.draft(
             session,
             draftInput,
-            signal,
+            life,
             thinking.budget,
             max,
             undefined
@@ -1352,10 +1401,10 @@ export class PromptApiTextAdapter extends BaseTextAdapter<
       // The answer's clone holds the step's messages and the answer, nothing else: it goes on as the thread's session.
       let adopted = false
       try {
-        // A clone answers, as a reply's does (see chatStream): Chrome keeps
-        // the prompt of a turn that's stopped, so a runaway (see runaway.ts),
-        // asked again once, is asked of another clone.
-        answerer = await this.clone(session, signal)
+        // A thread's session is never asked itself: a clone answers, as a
+        // reply's does (see chatStream). A session no thread keeps is the
+        // step's alone: asked itself, no clone.
+        answerer = kept ? await this.clone(session, life) : session
         answer = await this.constrained(
           answerer,
           input,
@@ -1364,17 +1413,28 @@ export class PromptApiTextAdapter extends BaseTextAdapter<
           left
         )
         if (answer.stopped === "runaway") {
-          answerer.destroy()
+          // Asked again once. Chrome keeps the prompt of a turn that's
+          // stopped, so not of the session that ran away: of another clone,
+          // or of a new session that reads all the answer's session had read.
+          if (answerer !== session) destroySession(answerer)
           answerer = undefined
-          answerer = await this.clone(session, signal)
+          let again: LanguageModelInput = input
+          if (kept) answerer = await this.clone(session, life)
+          else {
+            answerer = await step.fresh()
+            life.sessions.add(answerer)
+            again = read
+          }
           answer = await this.constrained(
             answerer,
-            input,
+            again,
             constraint,
             signal,
             left
           )
         }
+        // Stopped by `destroy()`: no answer.
+        signal.throwIfAborted()
         // Not an answer after notes: its clone read them, and the next step sends the answer.
         // Nor once the thread's session is gone (`destroy()` during the answer).
         if (
@@ -1392,8 +1452,8 @@ export class PromptApiTextAdapter extends BaseTextAdapter<
         }
       } finally {
         // The answer's clone ends with the answer, unless it's the thread's session now: then the one it was cloned from ends.
-        if (adopted) session.destroy()
-        else answerer?.destroy()
+        if (adopted) destroySession(session)
+        else if (answerer && answerer !== session) destroySession(answerer)
       }
       if (answer.stopped === "runaway") {
         throw Object.assign(
@@ -1427,6 +1487,7 @@ export class PromptApiTextAdapter extends BaseTextAdapter<
       failed = true
       throw error
     } finally {
+      this.live.delete(life)
       if (step)
         this.end(step.key, Promise.resolve(step.session), step.kept, failed)
     }

@@ -1277,7 +1277,7 @@ test("contextUsage and contextWindow are the thread's session's own; undefined w
   assert.equal(await adapter.contextUsage("a"), undefined)
 })
 
-test("destroy() during a reply or a structured answer: its clone isn't kept, and every session ends once", async () => {
+test("destroy() during a reply or a structured answer stops it: a run error, its clone ends, and every session ends once", async () => {
   const adapter = promptApiText("text")
   control.beforePiece = (index) => {
     if (index === 1) void adapter.destroy()
@@ -1285,10 +1285,12 @@ test("destroy() during a reply or a structured answer: its clone isn't kept, and
   const chunks: Array<Chunk> = []
   for await (const chunk of adapter.chatStream(chatOptions()))
     chunks.push(chunk as Chunk)
-  assert.equal(textIn(chunks), "Hello there")
-  // The reply ran to its end on its clone, after the thread's session was closed: the clone isn't adopted.
+  assert.equal(textIn(chunks), "Hello ", "nothing written after destroy()")
+  assert.equal(control.written, 1)
+  assert.equal(chunks.at(-1)?.type, "RUN_ERROR")
   assert.equal(await adapter.contextUsage("thread"), undefined)
-  assert.deepEqual(control.ended, [control.sessions[0], control.clones[0]])
+  await Promise.resolve()
+  assert.deepEqual(control.ended, [control.clones[0], control.sessions[0]])
 
   Object.assign(control, {
     sessions: [],
@@ -1296,16 +1298,51 @@ test("destroy() during a reply or a structured answer: its clone isn't kept, and
     ended: [],
     answers: [['{"city":', '"Tokyo"}']]
   })
-  const result = await adapter.structuredOutput(structured())
-  assert.deepEqual(result.data, { city: "Tokyo" })
+  await assert.rejects(
+    adapter.structuredOutput(structured()),
+    (e: Error) => e.name === "AbortError"
+  )
   assert.equal(await adapter.contextUsage("thread"), undefined)
-  assert.deepEqual(control.ended, [control.sessions[0], control.clones[0]])
+  await Promise.resolve()
+  assert.deepEqual(control.ended, [control.clones[0], control.sessions[0]])
   await adapter.destroy()
   assert.equal(
     control.ended.length,
     2,
     "nothing is left for destroy() to close"
   )
+})
+
+test("destroy() while a reply's events are left unread: no tool call follows, only a run error", async () => {
+  const fence =
+    '```tool_call\n{"name": "get_weather", "arguments": {"city": "Paris"}}\n```'
+  // The call's text in the reply's first piece, or in its second.
+  for (const pieces of [
+    ["Checking. ", fence],
+    [`Checking. ${fence}`]
+  ]) {
+    control.pieces = pieces
+    const adapter = promptApiText("text")
+    const chunks: Array<Chunk> = []
+    for await (const chunk of adapter.chatStream(
+      chatOptions({ tools: [weather] })
+    )) {
+      chunks.push(chunk as Chunk)
+      if (chunk.type === "TEXT_MESSAGE_CONTENT" && chunks.length < 4)
+        await adapter.destroy()
+    }
+    assert.equal(
+      chunks.some((c) => c.type.startsWith("TOOL_CALL")),
+      false,
+      JSON.stringify(pieces)
+    )
+    assert.equal(chunks.at(-1)?.type, "RUN_ERROR")
+    assert.equal(
+      new Set(control.ended).size,
+      control.ended.length,
+      "every session ends once"
+    )
+  }
 })
 
 test("past four threads the least recently used session closes, and destroy() closes the rest", async () => {
@@ -1772,6 +1809,45 @@ test("a runaway structured answer is asked again of another clone: the runaway's
   )
   assert.equal(control.clones.length, 2)
   assert.deepEqual(control.ended, [...control.clones, control.sessions[0]])
+})
+
+test("promptCache retention none: the step's own session answers under the schema, with no clone; a runaway is asked again of a new session", async () => {
+  const promptCache = { retention: "none" }
+  const result = await promptApiText("text").structuredOutput(
+    structured({ promptCache })
+  )
+  assert.deepEqual(result.data, { city: "Tokyo" })
+  assert.equal(control.clones.length, 0)
+  assert.equal(control.prompts[0].session, control.sessions[0])
+  assert.deepEqual(control.ended, [control.sessions[0]], "closed after the step")
+
+  const runaway = [
+    '{"cards":[{"name":"a"}',
+    ...Array.from({ length: 20 }, () => "    \n"),
+    "never read"
+  ]
+  Object.assign(control, {
+    creates: [],
+    prompts: [],
+    sessions: [],
+    ended: [],
+    answers: [runaway, ['{"city":', ' "Tokyo"}']]
+  })
+  const again = await promptApiText("text").structuredOutput(
+    structured({ promptCache })
+  )
+  assert.deepEqual(again.data, { city: "Tokyo" })
+  const [made, fresh] = control.sessions
+  assert.equal(control.clones.length, 0)
+  assert.equal(control.creates.length, 2, "a new session for the second ask")
+  assert.equal(control.prompts[0].session, made)
+  assert.equal(
+    control.prompts[1].session,
+    fresh,
+    "not the session holding the runaway's stopped turn"
+  )
+  assert.deepEqual(control.prompts[1].input, control.prompts[0].input)
+  assert.deepEqual(control.ended, [fresh, made], "each ends once")
 })
 
 test("whitespace inside a string, and JSON's ordinary spacing, aren't a runaway", async () => {
