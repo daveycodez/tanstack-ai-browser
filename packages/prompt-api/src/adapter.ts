@@ -891,23 +891,24 @@ export class PromptApiTextAdapter extends BaseTextAdapter<
     const messageId = nextId("msg")
     const model = this.model
     const timestamp = () => Date.now()
-    yield {
-      type: EventType.RUN_STARTED,
-      runId,
-      threadId,
-      model,
-      timestamp: timestamp(),
-      ...(options.parentRunId && { parentRunId: options.parentRunId })
-    }
-
     let step: Awaited<ReturnType<typeof this.begin>> | undefined
     let failed = false
     // Stops the generation once a tool call is read.
     const stop = new AbortController()
-    // Under way from here, not before RUN_STARTED: a stream closed at that event leaves nothing for destroy() to stop.
+    // Under way from here: destroy() stops a stream paused at RUN_STARTED too, and closing it there unregisters it (finally).
     const life = this.life(signalOf(options))
     const { signal } = life
     try {
+      yield {
+        type: EventType.RUN_STARTED,
+        runId,
+        threadId,
+        model,
+        timestamp: timestamp(),
+        ...(options.parentRunId && { parentRunId: options.parentRunId })
+      }
+      // Resumed after destroy() (or the caller's abort): no session is made.
+      signal.throwIfAborted()
       step = await this.begin(options, signal)
       const { session, kept, keys, tools, native, goesOn } = step
       // What the session holds before this step's prompts.

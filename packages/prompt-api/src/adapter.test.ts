@@ -1313,6 +1313,23 @@ test("destroy() during a reply or a structured answer stops it: a run error, its
   )
 })
 
+test("destroy() while a stream is paused at RUN_STARTED: resumed, it makes no session and ends in a run error", async () => {
+  const adapter = promptApiText("text")
+  const stream = adapter.chatStream(chatOptions())[Symbol.asyncIterator]()
+  const first = await stream.next()
+  assert.equal((first.value as Chunk).type, "RUN_STARTED")
+  await adapter.destroy()
+  const rest: Array<Chunk> = []
+  for (let next = await stream.next(); !next.done; next = await stream.next())
+    rest.push(next.value as Chunk)
+  assert.deepEqual(typesOf(rest), ["RUN_ERROR"])
+  assert.equal((rest[0].error as { code?: string }).code, "aborted")
+  assert.equal(control.creates.length, 0)
+  assert.equal(control.clones.length, 0)
+  assert.equal(await adapter.contextUsage("thread"), undefined)
+  assert.equal((adapter as unknown as { live: Set<unknown> }).live.size, 0)
+})
+
 test("a stream closed at its first event, or mid-reply, leaves no step under way", async () => {
   const adapter = promptApiText("text")
   const live = () => (adapter as unknown as { live: Set<unknown> }).live.size
