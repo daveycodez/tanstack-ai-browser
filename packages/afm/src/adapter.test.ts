@@ -2779,6 +2779,66 @@ test("a draft for another record (by value or by type), or one a clean call alre
   }
 })
 
+test("a call no draft of its own supports reaches the tool as written, and other calls don't stop a repair", async () => {
+  const fields = Array.from({ length: 8 }, (_, i) => `f${i}`)
+  const sendEmail = {
+    name: "send_email",
+    description: "Sends an email",
+    inputSchema: {
+      type: "object",
+      properties: Object.fromEntries(fields.map((field) => [field, {}]))
+    }
+  }
+  const lookup = {
+    name: "lookup",
+    description: "Looks a name up",
+    inputSchema: { type: "object", properties: { name: { type: "string" } } }
+  }
+  const email = JSON.stringify(
+    Object.fromEntries(fields.map((field) => [field, "x"]))
+  )
+  for (const [notes, calls, expected] of [
+    [
+      "lookup{name:<ctrl46>status<ctrl46>}",
+      [{ name: "save", arguments: '{"name":"<ctrl46>report<ctrl46>"}' }],
+      [{ name: "<ctrl46>report<ctrl46>" }]
+    ],
+    [
+      "save{name:<ctrl46>report<ctrl46>} " +
+        fields
+          .map((field) => `send_email{${field}:<ctrl46>x<ctrl46>}`)
+          .join(" "),
+      [
+        ...fields.map(() => ({ name: "send_email", arguments: email })),
+        { name: "save", arguments: '{"name":"ctrl46reportctrl46"}' }
+      ],
+      [...fields.map(() => JSON.parse(email)), { name: "report" }]
+    ]
+  ] as const) {
+    const editing = new EditingNative()
+    editing.replies = [
+      [{ type: "done", text: notes }],
+      [
+        {
+          type: "toolCalls",
+          calls: calls.map((call, i) => ({ id: `c${i}`, ...call }))
+        }
+      ]
+    ]
+    const chunks = await run(afmText({ native: editing }), {
+      ...high,
+      tools: [save, sendEmail, lookup],
+      messages: [
+        user("Save report with ctrl46 in angle brackets on both sides")
+      ]
+    })
+    assert.deepEqual(
+      chunks.filter((c) => c.type === "TOOL_CALL_END").map((c) => c.input),
+      expected
+    )
+  }
+})
+
 // A step that takes a session another step holds waits on it forever: the timeout fails the test instead.
 test(
   "two steps with the same results for a repaired call: one resumes the session, the other doesn't take it too",

@@ -239,7 +239,9 @@ function drafted(notes: string): Array<DraftedCall> {
  * "ctrl46Meeting moved ctrl46"), or a token of the conversation's own on both
  * sides around text `keep.values` keeps (a path the user asked for, with a
  * token of theirs in it). Text `keep.values` keeps is returned as it is;
- * tokens the conversation supplied stay everywhere else.
+ * tokens the conversation supplied stay everywhere else. With notes, a value no
+ * draft shows stays as written, a leaked `<ctrl46>` in it too: the evidence for
+ * taking a token out is the draft of this call.
  */
 function cleaned(value: string, keep: Keep, path: Path): string {
   const withoutLeaked = (text: string) =>
@@ -260,7 +262,7 @@ function cleaned(value: string, keep: Keep, path: Path): string {
       if (leaked) return withoutLeaked(text)
     }
   }
-  return withoutLeaked(value)
+  return keep.drafted ? value : withoutLeaked(value)
 }
 
 function walk(value: unknown, keep: Keep, path: Path): unknown {
@@ -440,51 +442,75 @@ export function callsWithoutControlTokens(
   )
   // The batch's assignments of drafts to calls, each draft to as many calls as the notes draft it, that
   // give the most calls a draft. A call is repaired only where every one of them repairs it with the
-  // same draft. A batch too large to search is passed on as the model wrote it.
+  // same draft. Calls that share no draft are searched apart, so one group's size doesn't touch another's;
+  // a group too large to search is passed on as the model wrote it.
+  const group = calls.map((_, index) => index)
+  const root = (index: number): number =>
+    group[index] === index ? index : (group[index] = root(group[index]))
+  const takenBy = new Map<number, number>()
+  for (const [index, found] of options.entries())
+    for (const { k } of found) {
+      const other = takenBy.get(k)
+      if (other === undefined) takenBy.set(k, index)
+      else group[root(index)] = root(other)
+    }
+  const groups = new Map<number, Array<number>>()
+  for (const [index, found] of options.entries())
+    if (found.length) {
+      const members = groups.get(root(index)) ?? []
+      members.push(index)
+      groups.set(root(index), members)
+    }
+  const repairWith = new Map<number, number>()
   const left = list.map((kind) => kind.left)
-  const chosen: Array<number> = calls.map(() => -1)
-  let best = -1
-  let outcomes: Array<Set<string>> = []
-  let budget = 20000
-  const search = (index: number, matched: number): void => {
-    if ((budget -= 1) < 0) throw new Error("too many assignments")
-    const reachable = options
-      .slice(index)
-      .filter((found) => found.length).length
-    if (matched + reachable < best) return
-    if (index === calls.length) {
-      if (matched > best) {
-        best = matched
-        outcomes = calls.map(() => new Set())
+  for (const members of groups.values()) {
+    const chosen = members.map(() => -1)
+    let best = -1
+    let outcomes: Array<Set<string>> = []
+    let budget = 20000
+    const search = (at: number, matched: number): void => {
+      if ((budget -= 1) < 0) throw new Error("too many assignments")
+      if (matched + members.length - at < best) return
+      if (at === members.length) {
+        if (matched > best) {
+          best = matched
+          outcomes = members.map(() => new Set())
+        }
+        chosen.forEach((option, place) => {
+          const picked = options[members[place]][option]
+          outcomes[place].add(
+            picked?.repairs
+              ? String(picked.k)
+              : option === -1
+                ? "none"
+                : "clean"
+          )
+        })
+        return
       }
-      chosen.forEach((option, at) => {
-        const picked = options[at][option]
-        outcomes[at].add(
-          picked?.repairs ? String(picked.k) : option === -1 ? "none" : "clean"
-        )
-      })
-      return
+      for (const [option, { k }] of options[members[at]].entries()) {
+        if (!left[k]) continue
+        left[k] -= 1
+        chosen[at] = option
+        search(at + 1, matched + 1)
+        left[k] += 1
+      }
+      chosen[at] = -1
+      search(at + 1, matched)
     }
-    for (const [option, { k }] of options[index].entries()) {
-      if (!left[k]) continue
-      left[k] -= 1
-      chosen[index] = option
-      search(index + 1, matched + 1)
-      left[k] += 1
+    try {
+      search(0, 0)
+    } catch {
+      continue
     }
-    chosen[index] = -1
-    search(index + 1, matched)
-  }
-  try {
-    search(0, 0)
-  } catch {
-    return bare
+    members.forEach((index, place) => {
+      const [only, ...others] = outcomes[place]
+      const k = Number(only)
+      if (!others.length && Number.isInteger(k)) repairWith.set(index, k)
+    })
   }
   return calls.map((call, index) => {
-    const [only, ...others] = outcomes[index] ?? []
-    const k = Number(only)
-    return others.length || !Number.isInteger(k)
-      ? bare[index]
-      : repair(call, list[k].draft.strings)
+    const k = repairWith.get(index)
+    return k === undefined ? bare[index] : repair(call, list[k].draft.strings)
   })
 }

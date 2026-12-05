@@ -374,3 +374,38 @@ test("drafted values keep their types, and drafts are given out across the whole
     "in either order"
   )
 })
+
+test("with notes, a call no draft supports stays as written, and a large group of other calls doesn't stop a repair", () => {
+  const none = () => false
+  assert.deepEqual(
+    callsWithoutControlTokens(
+      [{ name: "save", arguments: '{"name":"<ctrl46>report<ctrl46>"}' }],
+      none,
+      { notes: ["lookup{name:<ctrl46>status<ctrl46>}"] }
+    ),
+    ['{"name":"<ctrl46>report<ctrl46>"}'],
+    "another tool's draft"
+  )
+  const fields = Array.from({ length: 8 }, (_, i) => `f${i}`)
+  const email = {
+    name: "send_email",
+    arguments: JSON.stringify(
+      Object.fromEntries(fields.map((field) => [field, "x"]))
+    )
+  }
+  const notes = [
+    "save{name:<ctrl46>report<ctrl46>} " +
+      fields.map((field) => `send_email{${field}:<ctrl46>x<ctrl46>}`).join(" ")
+  ]
+  assert.deepEqual(
+    callsWithoutControlTokens(
+      [
+        ...fields.map(() => email),
+        { name: "save", arguments: '{"name":"ctrl46reportctrl46"}' }
+      ],
+      none,
+      { notes }
+    ),
+    [...fields.map(() => email.arguments), '{"name":"report"}']
+  )
+})
