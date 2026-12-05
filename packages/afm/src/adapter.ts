@@ -36,7 +36,7 @@ import type {
 } from "@tanstack/ai/adapters"
 
 import {
-  argumentsWithoutControlTokens,
+  callsWithoutControlTokens,
   controlTokenFilter,
   controlTokensIn,
   withoutControlTokens
@@ -1112,17 +1112,15 @@ export class AfmTextAdapter extends BaseTextAdapter<
             notes && event.calls.some((call) => call.arguments.includes("ctrl"))
               ? heldBy(options)
               : undefined
-          const calls = event.calls.map((call) => {
-            if (!held) return call
-            const args = argumentsWithoutControlTokens(
-              call.arguments,
-              held.values,
-              {
-                tokens: held.tokens,
-                notes,
-                tool: call.name
-              }
-            )
+          // Each drafted call is the evidence for at most one call of the batch.
+          const repairs =
+            held &&
+            callsWithoutControlTokens(event.calls, held.values, {
+              tokens: held.tokens,
+              notes: [notes]
+            })
+          const calls = event.calls.map((call, index) => {
+            const args = repairs?.[index] ?? call.arguments
             if (args === call.arguments) return call
             thread.repaired.set(call.id, args)
             return { ...call, arguments: args }

@@ -74,19 +74,25 @@ type Keep = {
 /** Where a value is in a call's arguments: its keys and array positions, from the top. */
 type Path = ReadonlyArray<string>
 
+const samePath = (a: Path, b: Path) =>
+  a.length === b.length && a.every((part, index) => part === b[index])
+
 /** A string a drafted call holds: where, in which token, and its text. */
 type Drafted = { path: Path; n: string; inner: string }
 
+/** A call the notes draft: its tool and the strings it holds. */
+type DraftedCall = { tool: string; strings: Array<Drafted> }
+
 /**
- * The strings of the calls to `tool` (any tool, with none named) the notes draft
- * in the framework's call format, `add_to_cart{items:[{name:<ctrl46>apple<ctrl46>}]}`:
- * keys quoted or not, a string between a token and the same token, objects,
- * arrays and other values. A call is read as far as it can be.
+ * The calls the notes draft in the framework's call format,
+ * `add_to_cart{items:[{name:<ctrl46>apple<ctrl46>}]}`: keys quoted or not, a
+ * string between a token and the same token, objects, arrays and other values.
+ * A call is read as far as it can be.
  */
-function drafted(notes: string, tool: string | undefined): Array<Drafted> {
-  const found: Array<Drafted> = []
+function drafted(notes: string): Array<DraftedCall> {
+  const found: Array<DraftedCall> = []
   // Every drafted call, of any tool, read in turn: a call's start inside one read already (an example in
-  // its string) isn't another call. Only `tool`'s strings are kept.
+  // its string) isn't another call.
   const start = /(?<![\w.-])([\w.-]+)\s*\{/g
   for (let match = start.exec(notes); match; match = start.exec(notes)) {
     const strings: Array<Drafted> = []
@@ -190,7 +196,7 @@ function drafted(notes: string, tool: string | undefined): Array<Drafted> {
     } catch {
       // What was read before stays.
     }
-    if (tool === undefined || match[1] === tool) found.push(...strings)
+    found.push({ tool: match[1], strings })
     start.lastIndex = Math.max(start.lastIndex, at)
   }
   return found
@@ -263,6 +269,8 @@ export function argumentsWithoutControlTokens(
     tokens?: ReadonlySet<string>
     notes?: string | ReadonlyArray<string>
     tool?: string
+    /** The drafted strings to check wrappers against, in place of every draft of `tool` in the notes. */
+    drafts?: ReadonlyArray<Drafted>
   } = {}
 ): string {
   const { tokens = new Set<string>(), tool } = turn
@@ -282,7 +290,13 @@ export function argumentsWithoutControlTokens(
   const written =
     notes === undefined ? undefined : controlTokensIn(notes.join("\n"))
   const strings =
-    notes === undefined ? [] : notes.flatMap((step) => drafted(step, tool))
+    turn.drafts ??
+    (notes === undefined
+      ? []
+      : notes
+          .flatMap(drafted)
+          .filter((call) => tool === undefined || call.tool === tool)
+          .flatMap((call) => call.strings))
   const numbers = (found: Iterable<string>) =>
     [...found].map((token) => token.slice(5, -1))
   const keep: Keep = {
@@ -293,10 +307,7 @@ export function argumentsWithoutControlTokens(
       notes === undefined ||
       strings.some(
         (draft) =>
-          draft.n === n &&
-          draft.inner === inner &&
-          draft.path.length === path.length &&
-          draft.path.every((part, index) => part === path[index])
+          draft.n === n && draft.inner === inner && samePath(draft.path, path)
       ),
     markers: (value) =>
       written === undefined
@@ -319,4 +330,70 @@ export function argumentsWithoutControlTokens(
   return JSON.stringify(repaired) === JSON.stringify(parsed)
     ? json
     : JSON.stringify(repaired)
+}
+
+/**
+ * A batch of calls' arguments without the control tokens the step's notes
+ * leaked (see `argumentsWithoutControlTokens`), each drafted call the evidence
+ * for at most one call. A call that already holds a draft's strings as drafted
+ * takes that draft first; a draft another call could be repaired to as well
+ * repairs neither, and a call that two different drafts would repair stays as
+ * the model wrote it. So `save{name:<ctrl46>report<ctrl46>}` drafted once, with
+ * the calls `report` and `ctrl46reportctrl46`, leaves the second as written.
+ */
+export function callsWithoutControlTokens(
+  calls: ReadonlyArray<{ name: string; arguments: string }>,
+  kept: (value: string) => boolean,
+  turn: { tokens?: ReadonlySet<string>; notes: ReadonlyArray<string> }
+): Array<string> {
+  const repair = (call: { arguments: string }, drafts: Array<Drafted>) =>
+    argumentsWithoutControlTokens(call.arguments, kept, { ...turn, drafts })
+  const bare = calls.map((call) => repair(call, []))
+  // Drafts with the same tool and strings are one kind, of as many calls as the notes draft it.
+  const kinds = new Map<string, { draft: DraftedCall; left: number }>()
+  for (const draft of turn.notes.flatMap(drafted)) {
+    if (!draft.strings.length) continue
+    const key = JSON.stringify(draft)
+    const kind = kinds.get(key)
+    if (kind) kind.left += 1
+    else kinds.set(key, { draft, left: 1 })
+  }
+  const parsed = calls.map((call) => {
+    try {
+      return JSON.parse(call.arguments) as unknown
+    } catch {
+      return undefined
+    }
+  })
+  const at = (value: unknown, path: Path) =>
+    path.reduce<unknown>(
+      (inside, part) =>
+        inside && typeof inside === "object"
+          ? (inside as Record<string, unknown>)[part]
+          : undefined,
+      value
+    )
+  const kindsOf = calls.map(
+    () => [] as Array<{ draft: DraftedCall; left: number }>
+  )
+  for (const [index, call] of calls.entries()) {
+    for (const kind of kinds.values()) {
+      if (kind.draft.tool !== call.name) continue
+      // Written as drafted: this call followed the draft, which no other call takes.
+      if (
+        kind.draft.strings.every(
+          (draft) => at(parsed[index], draft.path) === draft.inner
+        )
+      )
+        kind.left -= 1
+      else if (repair(call, kind.draft.strings) !== bare[index])
+        kindsOf[index].push(kind)
+    }
+  }
+  return calls.map((call, index) => {
+    const [kind, ...others] = kindsOf[index]
+    if (!kind || others.length) return bare[index]
+    const takers = kindsOf.filter((found) => found.includes(kind)).length
+    return takers <= kind.left ? repair(call, kind.draft.strings) : bare[index]
+  })
 }

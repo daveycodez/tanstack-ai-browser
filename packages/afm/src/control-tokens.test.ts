@@ -3,6 +3,7 @@ import { test } from "node:test"
 
 import {
   argumentsWithoutControlTokens,
+  callsWithoutControlTokens,
   controlTokenFilter,
   withoutControlTokens
 } from "./control-tokens.js"
@@ -153,5 +154,64 @@ test("drafted arrays match by position", () => {
     ),
     '{"items":["x","ctrl46actrl46"]}',
     "drafted first, written second: not the same place"
+  )
+})
+
+test("each drafted call repairs at most one call of a batch", () => {
+  const save = (name: string) => ({
+    name: "save",
+    arguments: JSON.stringify({ name })
+  })
+  const once = ["save{name:<ctrl46>report<ctrl46>}"]
+  const twice = [
+    "save{name:<ctrl46>report<ctrl46>} save{name:<ctrl46>report<ctrl46>}"
+  ]
+  const none = () => false
+  assert.deepEqual(
+    callsWithoutControlTokens([save("ctrl46reportctrl46")], none, {
+      notes: once
+    }),
+    ['{"name":"report"}'],
+    "one draft, one call: repaired"
+  )
+  assert.deepEqual(
+    callsWithoutControlTokens(
+      [save("report"), save("ctrl46reportctrl46")],
+      none,
+      { notes: once }
+    ),
+    ['{"name":"report"}', '{"name":"ctrl46reportctrl46"}'],
+    "the call written as drafted takes the draft"
+  )
+  assert.deepEqual(
+    callsWithoutControlTokens(
+      [save("ctrl46reportctrl46"), save("ctrl46report")],
+      none,
+      { notes: once }
+    ),
+    ['{"name":"ctrl46reportctrl46"}', '{"name":"ctrl46report"}'],
+    "one draft, two calls it could repair: ambiguous, both as written"
+  )
+  assert.deepEqual(
+    callsWithoutControlTokens(
+      [save("ctrl46reportctrl46"), save("ctrl46reportctrl46")],
+      none,
+      { notes: twice }
+    ),
+    ['{"name":"report"}', '{"name":"report"}'],
+    "drafted twice, two calls: both repaired"
+  )
+  assert.deepEqual(
+    callsWithoutControlTokens(
+      [save("ctrl46reportctrl46"), save("ctrl46reportctrl46")],
+      none,
+      {
+        notes: [
+          "save{name:<ctrl46>report<ctrl46>} save{name:<ctrl46>reportctrl46<ctrl46>}"
+        ]
+      }
+    ),
+    ['{"name":"ctrl46reportctrl46"}', '{"name":"ctrl46reportctrl46"}'],
+    "two different drafts each call could follow: as written"
   )
 })

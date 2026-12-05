@@ -2615,6 +2615,31 @@ test("an earlier step's draft doesn't repair a later step's call", async () => {
   assert.deepEqual(end?.input, { name: "ctrl46reportctrl46" })
 })
 
+test("one drafted save repairs at most one save of a batch: the one written clean takes it", async () => {
+  const editing = new EditingNative()
+  editing.replies = [
+    [{ type: "done", text: "save{name:<ctrl46>report<ctrl46>}" }],
+    [
+      {
+        type: "toolCalls",
+        calls: [
+          { id: "c1", name: "save", arguments: '{"name":"report"}' },
+          { id: "c2", name: "save", arguments: '{"name":"ctrl46reportctrl46"}' }
+        ]
+      }
+    ]
+  ]
+  const chunks = await run(afmText({ native: editing }), {
+    ...high,
+    tools: [save],
+    messages: [user("Save report, and the same name with ctrl46 on both sides")]
+  })
+  assert.deepEqual(
+    chunks.filter((c) => c.type === "TOOL_CALL_END").map((c) => c.input),
+    [{ name: "report" }, { name: "ctrl46reportctrl46" }]
+  )
+})
+
 // A step that takes a session another step holds waits on it forever: the timeout fails the test instead.
 test(
   "two steps with the same results for a repaired call: one resumes the session, the other doesn't take it too",
