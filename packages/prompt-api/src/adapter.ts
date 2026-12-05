@@ -890,8 +890,6 @@ export class PromptApiTextAdapter extends BaseTextAdapter<
     const { threadId } = options
     const messageId = nextId("msg")
     const model = this.model
-    const life = this.life(signalOf(options))
-    const { signal } = life
     const timestamp = () => Date.now()
     yield {
       type: EventType.RUN_STARTED,
@@ -906,6 +904,9 @@ export class PromptApiTextAdapter extends BaseTextAdapter<
     let failed = false
     // Stops the generation once a tool call is read.
     const stop = new AbortController()
+    // Under way from here, not before RUN_STARTED: a stream closed at that event leaves nothing for destroy() to stop.
+    const life = this.life(signalOf(options))
+    const { signal } = life
     try {
       step = await this.begin(options, signal)
       const { session, kept, keys, tools, native, goesOn } = step

@@ -1313,6 +1313,27 @@ test("destroy() during a reply or a structured answer stops it: a run error, its
   )
 })
 
+test("a stream closed at its first event, or mid-reply, leaves no step under way", async () => {
+  const adapter = promptApiText("text")
+  const live = () => (adapter as unknown as { live: Set<unknown> }).live.size
+  for (const after of ["RUN_STARTED", "TEXT_MESSAGE_CONTENT"]) {
+    for (let i = 0; i < 8; i++) {
+      const stream = adapter.chatStream(chatOptions())[Symbol.asyncIterator]()
+      for (;;) {
+        const next = await stream.next()
+        if (next.done || (next.value as Chunk).type === after) break
+      }
+      await stream.return?.()
+    }
+    assert.equal(live(), 0, after)
+  }
+  // Once the stream is closed, its clone ends too.
+  assert.equal(
+    control.clones.every((clone) => control.ended.includes(clone)),
+    true
+  )
+})
+
 test("destroy() while a reply's events are left unread: no tool call follows, only a run error", async () => {
   const fence =
     '```tool_call\n{"name": "get_weather", "arguments": {"city": "Paris"}}\n```'
