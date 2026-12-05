@@ -32,6 +32,8 @@ export type NativeAvailability = {
   editsTranscript?: boolean
   /** Whether a response can be ended at its tool calls (`finishToolCalls`). */
   stopsAtToolCalls?: boolean
+  /** Whether `finishToolCalls` puts a result's `arguments` in its call's place in the conversation. */
+  rewritesToolCalls?: boolean
 }
 
 /**

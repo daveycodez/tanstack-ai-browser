@@ -297,6 +297,37 @@ const conversationText = (messages: ReadonlyArray<ModelMessage>) =>
     ])
     .join("\n")
 
+/** The strings in a text that's JSON (a tool's result, a call's arguments), decoded; none for other text. */
+function decodedStrings(text: string): Array<string> {
+  let parsed: unknown
+  try {
+    parsed = JSON.parse(text)
+  } catch {
+    return []
+  }
+  const found: Array<string> = []
+  const walk = (value: unknown) => {
+    if (typeof value === "string") found.push(value)
+    else if (Array.isArray(value)) value.forEach(walk)
+    else if (value && typeof value === "object")
+      Object.values(value).forEach(walk)
+  }
+  walk(parsed)
+  return found
+}
+
+/** Whether `value` is in a conversation as it is: in its text, or among the strings of its JSON, decoded. */
+function holdsValue(messages: ReadonlyArray<ModelMessage>) {
+  const texts = messages.flatMap((m) => [
+    contentText(m.content),
+    ...(m.role === "assistant"
+      ? (m.toolCalls ?? []).map((call) => call.function.arguments)
+      : [])
+  ])
+  const all = [...texts, ...texts.flatMap(decodedStrings)]
+  return (value: string) => all.some((text) => text.includes(value))
+}
+
 /** Whether a conversation holds control tokens itself: in its text, or in its tool calls' arguments. */
 const holdsControlTokens = (messages: ReadonlyArray<ModelMessage>) =>
   hasControlTokens(conversationText(messages))
@@ -406,7 +437,8 @@ export class AfmTextAdapter extends BaseTextAdapter<
   }
 
   private readonly sampling: AfmSampling | undefined
-  private abilities: Promise<{ edits: boolean; stops: boolean }> | undefined
+  private abilities:
+    Promise<{ edits: boolean; stops: boolean; rewrites: boolean }> | undefined
 
   /** What the native side can do to a session's conversation, asked once. */
   private able() {
@@ -421,11 +453,20 @@ export class AfmTextAdapter extends BaseTextAdapter<
             .then(
               (answer) => ({
                 edits: trims && answer.editsTranscript === true,
-                stops: finishes && answer.stopsAtToolCalls === true
+                stops: finishes && answer.stopsAtToolCalls === true,
+                rewrites:
+                  finishes &&
+                  answer.stopsAtToolCalls === true &&
+                  answer.rewritesToolCalls === true
               }),
-              () => ({ edits: false, stops: false })
+              () => ({ edits: false, stops: false, rewrites: false })
             )
-        : Promise.resolve({ edits: false, stops: false }))
+        : Promise.resolve({ edits: false, stops: false, rewrites: false }))
+  }
+
+  /** Whether the native side, ending a response at its tool calls, puts other arguments in a call's place. */
+  private async rewritesToolCalls() {
+    return (await this.able()).rewrites
   }
 
   /** Whether the native side takes entries back out of a session's own conversation (iOS/macOS 27). */
@@ -649,16 +690,18 @@ export class AfmTextAdapter extends BaseTextAdapter<
             held.waiting.has(m.toolCallId)
         )
       // A call whose control tokens came out is put in the session's conversation as the tool got it only
-      // where the response is ended at the calls (a thinking step's, see `stops`). Elsewhere the session
-      // still holds the model's arguments: a new session holds the conversation as chat() has it.
+      // where the response is ended at the calls (a thinking step's, see `stops`) by a native side that
+      // writes other arguments in. Elsewhere the session still holds the model's arguments: a new session
+      // holds the conversation as chat() has it.
       const rewrites = [...held.waiting].some((id) => held.repaired.has(id))
-      const stops =
+      // Held while the native side is asked, so that no other step takes the session meanwhile.
+      held.busy = true
+      const rewritten =
         rewrites &&
         !!thinkingOf(options, this.model) &&
         !!held.thought &&
-        (await this.stopsAtToolCalls())
-      if (results.length === held.waiting.size && (!rewrites || stops)) {
-        held.busy = true
+        (await this.rewritesToolCalls())
+      if (results.length === held.waiting.size && (!rewrites || rewritten)) {
         this.paused.delete(key)
         return {
           key,
@@ -668,6 +711,8 @@ export class AfmTextAdapter extends BaseTextAdapter<
           results
         }
       }
+      // Not resumed: the session is let go, and ended below.
+      held.busy = false
     }
     // A new message to the session's finished response.
     const last = options.messages.at(-1)
@@ -1054,12 +1099,12 @@ export class AfmTextAdapter extends BaseTextAdapter<
           // In a turn whose notes leaked control tokens, the calls' arguments without them (control-tokens.ts),
           // but for values the conversation holds as they are: the user's, or a tool's result passed on.
           const leaked = !!thread.thought?.leaked
-          const said = leaked ? conversationText(options.messages) : ""
+          const said = leaked ? holdsValue(options.messages) : undefined
           const calls = event.calls.map((call) => {
             if (!leaked) return call
             const args = argumentsWithoutControlTokens(
               call.arguments,
-              (value) => said.includes(value)
+              (value) => !!said?.(value)
             )
             if (args === call.arguments) return call
             thread.repaired.set(call.id, args)

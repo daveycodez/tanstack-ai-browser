@@ -80,6 +80,8 @@ public final class AfmBridge: @unchecked Sendable {
         if #available(iOS 27.0, macOS 27.0, *) { result["editsTranscript"] = true }
         // A response can be ended at its tool calls (see `finishToolCalls`).
         result["stopsAtToolCalls"] = true
+        // `finishToolCalls` puts a result's `arguments` in its call's place in the transcript.
+        result["rewritesToolCalls"] = true
         if result["available"] as? Bool == true { result.merge(variant()) { _, new in new } }
         return result
     }

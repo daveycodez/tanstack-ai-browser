@@ -1540,7 +1540,8 @@ class EditingNative extends FakeNative {
     available: true,
     contextSize: 4096,
     editsTranscript: true,
-    stopsAtToolCalls: true
+    stopsAtToolCalls: true,
+    rewritesToolCalls: true
   }
   async trimTranscript(options: Record<string, unknown>) {
     this.calls.push(["trimTranscript", options])
@@ -1560,7 +1561,8 @@ class RebuildingNative extends EditingNative {
   override answer: NativeAvailability = {
     available: true,
     contextSize: 4096,
-    stopsAtToolCalls: true
+    stopsAtToolCalls: true,
+    rewritesToolCalls: true
   }
 }
 const WEATHER_CALL = {
@@ -1855,7 +1857,7 @@ const save = {
   description: "Saves a record",
   inputSchema: { type: "object", properties: { name: { type: "string" } } }
 }
-const savedThen = (args: string | undefined, result: string) => [
+const savedThen = (args: unknown, result: string) => [
   user("Save the record"),
   {
     role: "assistant",
@@ -1864,7 +1866,7 @@ const savedThen = (args: string | undefined, result: string) => [
       {
         id: "c1",
         type: "function",
-        function: { name: "save", arguments: args }
+        function: { name: "save", arguments: args as string }
       }
     ]
   },
@@ -1928,6 +1930,75 @@ test("in a turn whose notes leaked, a value the conversation holds as it is stay
   assert.deepEqual(saved?.input, { name: "ctrl46reportctrl46" })
 })
 
+test("a path a tool returned in JSON, its backslashes escaped there, stays as the model passed it on", async () => {
+  const editing = new EditingNative()
+  editing.replies = [
+    LEAKY_NOTES,
+    [LEAKED_CALL],
+    [{ type: "done", text: "Open it." }],
+    [
+      {
+        type: "toolCalls",
+        calls: [
+          {
+            id: "c2",
+            name: "open",
+            arguments: JSON.stringify({ path: "C:\\logs\\<ctrl46>.txt" })
+          }
+        ]
+      }
+    ]
+  ]
+  const open = {
+    name: "open",
+    description: "Opens a file",
+    inputSchema: { type: "object", properties: { path: { type: "string" } } }
+  }
+  const adapter = afmText({ native: editing })
+  const first = await run(adapter, {
+    ...high,
+    tools: [save, open],
+    messages: [user("Save the record")]
+  })
+  const args = first.find((c) => c.type === "TOOL_CALL_ARGS")?.delta
+  const second = await run(adapter, {
+    ...high,
+    tools: [save, open],
+    messages: savedThen(args, JSON.stringify({ log: "C:\\logs\\<ctrl46>.txt" }))
+  })
+  const end = second.find((c) => c.type === "TOOL_CALL_END")
+  assert.deepEqual(end?.input, { path: "C:\\logs\\<ctrl46>.txt" })
+})
+
+// A step that takes a session another step holds waits on it forever: the timeout fails the test instead.
+test(
+  "two steps with the same results for a repaired call: one resumes the session, the other doesn't take it too",
+  { timeout: 5000 },
+  async () => {
+    const editing = new EditingNative()
+    editing.replies = [
+      LEAKY_NOTES,
+      [LEAKED_CALL],
+      [{ type: "done", text: "Saved." }],
+      [{ type: "done", text: "Saved." }],
+      [{ type: "done", text: "Saved the record." }],
+      [{ type: "done", text: "Saved the record." }]
+    ]
+    const adapter = afmText({ native: editing })
+    const first = await run(adapter, {
+      ...high,
+      tools: [save],
+      messages: [user("Save the record")]
+    })
+    const args = first.find((c) => c.type === "TOOL_CALL_ARGS")?.delta
+    const step = { ...high, tools: [save], messages: savedThen(args, "ok") }
+    const both = await Promise.all([run(adapter, step), run(adapter, step)])
+    assert.equal(editing.named("finishToolCalls").length, 1)
+    for (const chunks of both)
+      assert.ok(!chunks.some((c) => c.type === "RUN_ERROR"))
+  }
+)
+
 test("a repaired call's results that can't be written after it in the session (no notes this step, or no ending at calls) go to a new session holding the conversation", async () => {
   for (const [label, native, second] of [
     ["reasoning off for the results", new EditingNative(), {}],
@@ -1935,6 +2006,18 @@ test("a repaired call's results that can't be written after it in the session (n
       "a native side that can't end a response at its calls",
       Object.assign(new EditingNative(), {
         answer: { available: true, contextSize: 4096, editsTranscript: true }
+      }),
+      high
+    ],
+    [
+      "a native side that ends it there but can't put other arguments in",
+      Object.assign(new EditingNative(), {
+        answer: {
+          available: true,
+          contextSize: 4096,
+          editsTranscript: true,
+          stopsAtToolCalls: true
+        }
       }),
       high
     ]
