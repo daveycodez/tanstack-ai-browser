@@ -1,3 +1,17 @@
+## 0.3.8 (2026-12-05)
+
+### 🩹 Fixes
+
+- **mlkit:** a failed response keeps the thinking and answer it held back ([aaff05c](https://github.com/daveycodez/tanstack-ai-browser/commit/aaff05c))
+- **mlkit:** the answer waits while thinking is held back ([7c8eebe](https://github.com/daveycodez/tanstack-ai-browser/commit/7c8eebe))
+- **mlkit:** with thinking on, the answer's first piece waits even before any thought ([da05f31](https://github.com/daveycodez/tanstack-ai-browser/commit/da05f31))
+- **mlkit:** a label-only thought holds the answer too, and a failed response keeps its answer ([9467a32](https://github.com/daveycodez/tanstack-ai-browser/commit/9467a32))
+- **mlkit:** thinking ends before the answer starts ([c937b00](https://github.com/daveycodez/tanstack-ai-browser/commit/c937b00))
+
+### ❤️ Thank You
+
+- daveycodez
+
 ## 0.3.7 (2026-12-05)
 
 This was a version bump only for mlkit to align it with other projects, there were no code changes.
