@@ -374,6 +374,40 @@ test("thinking comes as reasoning events before the text, when reasoning is aske
   assert.deepEqual(native.named("generate")[0].options, { enableThinking: true })
 })
 
+test("the last of the thinking, which ML Kit sends after the answer's first piece, comes before the answer", async () => {
+  native.replies = [
+    [
+      { type: "thought", text: "The user greets" },
+      { type: "delta", text: "Hi" },
+      { type: "thought", text: " me." },
+      { type: "delta", text: " there!" },
+      { type: "done", text: "Hi there!", finishReason: "stop" }
+    ],
+    // An answer of one piece, and thinking that ends before it.
+    [{ type: "thought", text: "A greeting." }, { type: "delta", text: "Hi!" }, { type: "done", text: "Hi!", finishReason: "stop" }]
+  ]
+  const adapter = mlkitText({ native })
+  const chunks = await run(adapter, { reasoning: { level: "high" } })
+  assert.deepEqual(typesOf(chunks), [
+    "RUN_STARTED",
+    "REASONING_START",
+    "REASONING_MESSAGE_START",
+    "REASONING_MESSAGE_CONTENT",
+    "REASONING_MESSAGE_CONTENT",
+    "REASONING_MESSAGE_END",
+    "REASONING_END",
+    "TEXT_MESSAGE_START",
+    "TEXT_MESSAGE_CONTENT",
+    "TEXT_MESSAGE_END",
+    "RUN_FINISHED"
+  ])
+  assert.equal(reasoningIn(chunks), "The user greets me.")
+  assert.equal(textIn(chunks), "Hi there!")
+  const one = await run(adapter, { reasoning: { level: "high" } })
+  assert.equal(reasoningIn(one), "A greeting.")
+  assert.equal(textIn(one), "Hi!")
+})
+
 test("thinking is off unless asked for: reasoning off, or none", async () => {
   const adapter = mlkitText({ native })
   await run(adapter)

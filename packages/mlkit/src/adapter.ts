@@ -471,19 +471,28 @@ export class MlKitTextAdapter extends BaseTextAdapter<
         opening = undefined
         return rest
       }
+      // ML Kit sends the last of the thinking after the answer's first piece. That piece waits
+      // for the event after it, so the thinking is whole before the answer starts.
+      let first = ""
       for (;;) {
         const event = await queue.next(signal)
         if (event.type === "thought") {
           yield* reasoningEvents(thought(thinking.push(event.text)))
         } else if (event.type === "delta") {
-          yield* textEvents(answer.push(event.text))
+          const piece = answer.push(event.text)
+          if (reasoningOpen && !first) {
+            first = piece
+          } else {
+            yield* textEvents(first + piece)
+            first = ""
+          }
         } else if (event.type === "done") {
           ended = true
           const calls = event.toolCalls ?? []
           yield* reasoningEvents(thought(thinking.end(calls.length > 0)))
           // Thinking that was only the start of its label, after all.
           if (opening && opening !== THOUGHT_LABEL) yield* reasoningEvents(opening)
-          yield* textEvents(answer.end(calls.length > 0))
+          yield* textEvents(first + answer.end(calls.length > 0))
           yield* closeReasoning()
           if (text) yield { type: EventType.TEXT_MESSAGE_END, messageId, model, timestamp: timestamp() }
           yield* callEvents(calls)
