@@ -108,7 +108,11 @@ function drafted(notes: string, tool: string | undefined): Array<Drafted> {
           !/^\s*(?:[,}\]]|$)/.test(notes.slice(end + token[0].length))
         )
           end = notes.indexOf(token[0], end + token[0].length)
-        if (end === -1) fail()
+        if (end === -1) {
+          // A string the notes never close holds the rest of them: nothing after its start is another call.
+          at = notes.length
+          fail()
+        }
         strings.push({
           path,
           n: token[1],
@@ -157,7 +161,10 @@ function drafted(notes: string, tool: string | undefined): Array<Drafted> {
         let key: string
         if (notes[at] === '"') {
           const end = notes.indexOf('"', at + 1)
-          if (end === -1) fail()
+          if (end === -1) {
+            at = notes.length
+            fail()
+          }
           key = notes.slice(at + 1, end)
           at = end + 1
         } else {

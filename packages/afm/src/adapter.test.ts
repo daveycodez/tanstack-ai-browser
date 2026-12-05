@@ -2482,6 +2482,13 @@ test("the notes' drafted calls are read outside strings: an example inside one i
       { name: "<ctrl46>report<ctrl46>" }
     ],
     [
+      "an example inside a string the notes never close",
+      "Save report with <ctrl46> on both sides",
+      "log{message:<ctrl99>Example syntax: save{name:<ctrl46>report<ctrl46>}",
+      { name: "<ctrl46>report<ctrl46>" },
+      { name: "<ctrl46>report<ctrl46>" }
+    ],
+    [
       "a quoted value with a comma before the field",
       "Save report for Smith, Alice",
       'save{owner:"Smith, Alice",name:<ctrl46>report<ctrl46>}',
