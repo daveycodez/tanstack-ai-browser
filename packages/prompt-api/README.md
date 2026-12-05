@@ -84,20 +84,23 @@ chat({
 })
 ```
 
-A step with thinking is two prompts, each to a clone of the thread's session, with the afm and apfel adapters' labels, and their words with two asks added (below):
+A step with thinking is two prompts, each to a clone of the thread's session, laid out as the afm adapter's are, with its labels:
 
-1. The draft. After the step's messages, a user message asks for the notes:
+1. The draft. At the user's message, one user message holds the instruction and, under it, the message:
 
    ```
    Instructions:
-   The message above is from the user. Write notes for yourself, not to the user, before replying to it: what they're asking, naming from the conversation anything it refers to without naming, what your instructions say to do about it, and whether you can answer directly or need a tool. Don't call tools or write the reply yet.
+   Write notes for yourself, not to the user, before replying to the user's message below: what they're asking, naming from the conversation anything it refers to without naming, what your instructions say to do about it, and what you will do: does that take a tool or just a reply? Don't call tools or write the reply yet.
+
+   Message:
+   <the user's message>
    ```
 
-   After a tool's result the instruction is "Now write notes for yourself, not to the user, before replying to the user's latest message: what the tool results above tell you, and whether the message asks for anything not yet done. Don't call tools or write the reply yet."
+   After a tool's result the instruction comes after the results, alone: "Now write notes for yourself, not to the user, before replying to the user's latest message: what the tool results above tell you, and whether the message asks for anything not yet done. Don't call tools or write the reply yet."
 
    The notes name what the message leaves to the conversation, and what your instructions say about it: asked only what the user is asking, Gemini Nano noted a follow-up ("can you add one?") on its own and planned to ask what was meant, against a system prompt that said not to. After a result, asked "what to do next", it went on to more calls after a result that had answered the question.
 
-2. The reply. A user message hands the notes back and asks for it:
+2. The reply. At the user's message, the draft's prompt, the notes as the model's own turn, and the user's message again, as a step without notes is prompted. After a tool's result, a user message hands the notes back and asks for it:
 
    ```
    Notes:
@@ -105,9 +108,9 @@ A step with thinking is two prompts, each to a clone of the thread's session, wi
    Now reply.
    ```
 
-The instruction comes after the user's message here, and above it in those adapters: the thread's session holds the message as a turn of its own, and Aion (Edge 159) answered worse with it only inside the two prompts ("Hi" got "Could you please ask your question", and a request for a web search got no search).
+Gemini Nano (Chrome 158), in a deck builder's three-turn chat ("Hi", "what does thoughtseize do?", "can you add one?") with thinking on, went right all through in 8 of 20 chats laid out this way, against 3 of 20 with the message its own turn, the instruction after it and the notes handed back. Its "Hi" called no tool in 20 of 20. With thinking off it went right in 12 of 20, so for that chat thinking still costs.
 
-The thread's session reads the step's messages once (`append()`), and holds neither the instruction nor the notes: what it has read stays cached from turn to turn, and a later turn doesn't read earlier notes. Where the browser has no `append()`, each clone reads the step's messages itself.
+The thread's session reads the step's messages once (`append()`), up to the user's message, which goes in the two prompts. It holds neither the instruction nor the notes: what it has read stays cached from turn to turn, and a later turn doesn't read earlier notes. Where the browser has no `append()`, each clone reads the step's messages itself.
 
 A turn's notes stay for the turn. A step that brings a tool's results reads the notes of the turn's earlier steps, in a `Notes:` message after its own messages: its draft before the instruction, and its reply together with its own notes. No step reads an earlier step's instruction, which only ever went to a clone.
 
@@ -115,7 +118,7 @@ A turn's notes stay for the turn. A step that brings a tool's results reads the 
 - `budgetTokens` stops the notes after that many streamed pieces (a token each in Chrome 157), and the reply follows. A budget of 0 is no thinking. `maxOutputTokens` covers the notes and the reply together.
 - The notes' tokens are in the step's usage, as `completionTokensDetails.reasoningTokens`.
 
-A structured answer (`chat({ outputSchema, reasoning: "high" })`) thinks first too: a clone drafts the notes, streamed as reasoning, and another answers under the schema with the notes in hand, asked for as a reply is. Its instruction asks about the answer and says nothing of tools: "The message above is from the user. Write notes for yourself, not to the user, before replying to it: what they're asking, and how you'll work out the answer. Don't write the reply yet." `maxOutputTokens` covers the notes and the answer together, and notes that reach it fail with the code `length`.
+A structured answer (`chat({ outputSchema, reasoning: "high" })`) thinks first too: a clone drafts the notes, streamed as reasoning, and another answers under the schema with the notes in hand, asked for as a reply is. Its instruction, after the step's messages, asks for the reasoning itself and says nothing of tools: "The message above is from the user. Before replying to it, reason through the answer itself, step by step, in a few sentences, and end with the answer you'll give and why. Write only that. Don't write the reply yet." On eight questions with one right answer each, five times each, Gemini Nano answered 34 of 40 right this way, against 27 asked how it would work the answer out and 25 without thinking. `maxOutputTokens` covers the notes and the answer together, and notes that reach it fail with the code `length`.
 
 ## Structured output
 

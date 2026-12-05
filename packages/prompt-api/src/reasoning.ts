@@ -2,9 +2,26 @@
  * Thinking for the browser's model, which has no reasoning of its own: with
  * `chat({ reasoning: "high" })`, each step first drafts working notes and then
  * replies with them in hand. Two passes of the adapter's, not reasoning of the
- * model's: the draft is asked for by `draftInstruction` and the reply's prompt
- * ends with the notes (`withWorkingNotes`), each on a clone of the thread's
- * session, which holds neither and stays the thread's from turn to turn.
+ * model's, each on a clone of the thread's session, which holds neither and
+ * stays the thread's from turn to turn:
+ *
+ * - At the user's message, the draft's prompt is the message with the
+ *   instruction above it (`draftPrompt`), and the reply's is that prompt, the
+ *   notes as the model's own turn, and the message again (`keptNotesReply`).
+ *   The thread's session holds the conversation before the message.
+ * - After a tool's results, the draft is asked for after them
+ *   (`draftInstruction`), and the reply's prompt ends with the notes
+ *   (`withWorkingNotes`).
+ *
+ * The first is the afm adapter's layout (packages/afm, its reasoning.ts).
+ * Gemini Nano (Chrome 158) in a deck builder's three-turn chat ("Hi", "what
+ * does thoughtseize do?", "can you add one?"), 20 chats each, thinking on:
+ * right all through in 8, against 3 with the message its own turn, the
+ * instruction after it, and the notes handed back as "Notes: … Now reply.".
+ * Each change alone did less: the notes kept as the model's turn, 4; the
+ * notes' ask below (`MESSAGE_INSTRUCTION`), 1; both, 5; the instruction above
+ * the message with the notes handed back, 0 (at "can you add one?" it mostly
+ * replied in words).
  *
  * A turn's notes stay for the turn: a step that brings a tool's results reads
  * the notes of the turn's earlier steps (`earlierNotes`), in its draft and in
@@ -15,37 +32,30 @@
  * are asked for by `answerInstruction`, and the answer, held to the schema, is
  * asked for with them in hand as a reply is.
  *
- * The labels ("Instructions:", "Notes:") and most of the instruction's words
- * are the afm and apfel adapters' (see `draftInstruction` for what's added). The order isn't: there the instruction is above the
- * user's message, in one prompt with it, and here it comes after the message,
- * which the thread's session holds as a turn of its own. Sent the afm
- * adapter's way (the message only in the notes' prompt and the reply's, under
- * the instruction), Aion (Edge 159, each prompt three times) answered "Hi"
- * with "Could you please ask your question", and a request for a web search
- * with "I don't have access to real-time news" and no search. With the message
- * its own turn, it greeted and searched.
+ * The labels ("Instructions:", "Message:", "Notes:") are the afm and apfel
+ * adapters'. Edge's Aion, not yet public, wasn't run with this layout: with
+ * the message only inside the notes' prompt and the reply's, Aion (Edge 159)
+ * once answered "Hi" with "Could you please ask your question".
  */
 import type { ModelMessage } from "@tanstack/ai"
 
 import type { LanguageModelMessage } from "./types.js"
 
 /**
- * The draft's instruction, after the step's messages: a user message under
- * "Instructions:". After a tool's result, the notes are about it: asked about
- * the message again, Gemini Nano planned the search it had just run.
+ * The draft's instruction after a tool's results, a user message under
+ * "Instructions:" after them; at a user message, `draftPrompt` puts the
+ * instruction above the message instead (this is its instruction alone, for a
+ * step without a message to put under it). After a tool's result, the notes
+ * are about it: asked about the message again, Gemini Nano planned the search
+ * it had just run.
  *
- * At a message it says whose the message is, and asks what the user is asking
- * and whether a tool is needed, not for an inventory:
- *
- * - Asked "what's needed, what you already have, and what to do next" without
- *   that, Aion (Edge 159, five tools, each prompt three times) answered "Hi"
- *   with "Please provide the latest message", a request for a haiku with
- *   `get_current_time` seven times over and no haiku, and a request for a web
- *   search with "I don't have any message from the user yet". As it is, it
- *   greeted, wrote the haiku and searched.
- * - Without "The message above is from the user", it answered "Hi" with
- *   "Could you please share the message you'd like me to respond to?", and
- *   wrote a time and the news without calling a tool for either.
+ * At a message the instruction asks what the user is asking, not for an
+ * inventory, and what the model will do about it: does that take a tool or
+ * just a reply? (The afm adapter's ask, from AFM 3 Core: asked "will you
+ * answer directly or call a tool?", it took "can you add one?" for a question
+ * to answer.) Gemini Nano, asked "whether you can answer directly or need a
+ * tool" in that chat, called a tool for "Hi" in 4 of 20 chats; asked this, in
+ * 1 of 40 (alone, and with the notes kept as its turn).
  *
  * The notes also name what the message leaves to the conversation, and what
  * the caller's instructions say to do about it. Asked only what the user is
@@ -71,23 +81,62 @@ export function draftInstruction(
 }
 
 const MESSAGE_INSTRUCTION =
-  "The message above is from the user. Write notes for yourself, not to the user, before replying to it: what they're asking, naming from the conversation anything it refers to without naming, what your instructions say to do about it, and whether you can answer directly or need a tool. Don't call tools or write the reply yet."
+  "Write notes for yourself, not to the user, before replying to the user's message below: what they're asking, naming from the conversation anything it refers to without naming, what your instructions say to do about it, and what you will do: does that take a tool or just a reply? Don't call tools or write the reply yet."
 const AFTER_TOOL_INSTRUCTION =
   "Now write notes for yourself, not to the user, before replying to the user's latest message: what the tool results above tell you, and whether the message asks for anything not yet done. Don't call tools or write the reply yet."
 
 /**
+ * The draft's prompt at a user message: the message itself, with the
+ * instruction above it under "Instructions:" and the message under
+ * "Message:", in one user message (the afm adapter's `draftPrompt`). A
+ * message with images or audio keeps them, after the labels.
+ */
+export function draftPrompt(
+  message: LanguageModelMessage
+): LanguageModelMessage {
+  const above = `Instructions:\n${MESSAGE_INSTRUCTION}\n\nMessage:\n`
+  return {
+    role: "user",
+    content:
+      typeof message.content === "string"
+        ? above + message.content
+        : [{ type: "text", value: above }, ...message.content]
+  }
+}
+
+/**
+ * The reply's prompt after notes at a user message: the notes' prompt, the
+ * notes as the model's own turn, and the message again, as a step without
+ * notes is prompted (the afm adapter's `keptReply`). With the notes handed
+ * back instead under "Notes:" and "Now reply.", Gemini Nano (Chrome 158),
+ * replayed at "can you add one?" after a card's lookup, added the card in 6 of
+ * 20 replies, and in 18 of 20 without notes.
+ */
+export function keptNotesReply(
+  prompt: LanguageModelMessage,
+  notes: string,
+  message: LanguageModelMessage
+): Array<LanguageModelMessage> {
+  return [prompt, { role: "assistant", content: notes }, message]
+}
+
+/**
  * The draft's instruction before a structured answer (`chat({ outputSchema })`),
  * after the step's messages as `draftInstruction`'s is. A structured answer
- * has no tools, so it asks how the answer is worked out and says nothing of
- * tools: the afm adapter's ask for the same case, opened as this adapter's
- * instructions are.
+ * has no tools, so it says nothing of tools, and asks for the reasoning
+ * itself, ending with the answer: the afm adapter's ask for AFM 2 Core, opened
+ * as this adapter's instruction after a message is. Gemini Nano (Chrome 158),
+ * eight questions with one right answer each (arithmetic, ordering, dates,
+ * counting letters), five times each: 34 of 40 right, against 27 asked "what
+ * they're asking, and how you'll work out the answer" (its notes said how to
+ * work an answer out, and didn't) and 25 without thinking.
  */
 export function answerInstruction(): LanguageModelMessage {
   return { role: "user", content: `Instructions:\n${ANSWER_INSTRUCTION}` }
 }
 
 const ANSWER_INSTRUCTION =
-  "The message above is from the user. Write notes for yourself, not to the user, before replying to it: what they're asking, and how you'll work out the answer. Don't write the reply yet."
+  "The message above is from the user. Before replying to it, reason through the answer itself, step by step, in a few sentences, and end with the answer you'll give and why. Write only that. Don't write the reply yet."
 
 /**
  * A turn's earlier notes, for a later step of it (one that brings a tool's
@@ -105,8 +154,9 @@ export function earlierNotes(
 }
 
 /**
- * The reply's prompt: `input` with the notes after it under "Notes:", and then
- * the ask for the reply; without notes, just the ask. The ask is this
+ * The reply's prompt after a tool's results, and a structured answer's: `input`
+ * with the notes after it under "Notes:", and then the ask for the reply;
+ * without notes, just the ask. The ask is this
  * adapter's own (Apple's model replies to its notes without one, and a little
  * worse with it):
  *

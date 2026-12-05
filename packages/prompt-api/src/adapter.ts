@@ -48,7 +48,9 @@ import type {
 import {
   answerInstruction,
   draftInstruction,
+  draftPrompt,
   earlierNotes,
+  keptNotesReply,
   withWorkingNotes
 } from "./reasoning.js"
 import { RUNAWAY_WHITESPACE, tokenCap, whitespaceRun } from "./runaway.js"
@@ -938,22 +940,30 @@ export class PromptApiTextAdapter extends BaseTextAdapter<
         // next turn goes on from what it holds. The reply isn't in it: the
         // next step sends that. Where the browser has no `append`, the clones
         // read the step's messages themselves, and the next step sends them again.
+        // At the user's message the session reads the messages before it: the
+        // message goes in the draft's prompt, under the instruction, and again
+        // in the reply's (see reasoning.ts), so the next step sends it too.
         const appends = typeof session.append === "function"
+        const message =
+          options.messages.at(-1)?.role === "user" &&
+          step.input.at(-1)?.role === "user"
+            ? step.input.at(-1)
+            : undefined
+        const head = message ? step.input.slice(0, -1) : step.input
         if (appends) {
-          if (step.input.length > 0)
-            await session.append?.(step.input, signal ? { signal } : undefined)
-          if (kept) kept.seen = keys
+          if (head.length > 0)
+            await session.append?.(head, signal ? { signal } : undefined)
+          if (kept) kept.seen = message ? keys.slice(0, -1) : keys
         }
-        const before = appends ? [] : step.input
+        const before = appends ? [] : head
         // A step that brings a tool's results goes on a turn: it reads the notes of the turn's earlier steps,
         // after its own messages. (Not their instructions: those were only ever a clone's.)
         const earlier =
           options.messages.at(-1)?.role === "tool" ? (kept?.notes ?? []) : []
-        const draftInput = [
-          ...before,
-          ...earlierNotes(earlier),
-          draftInstruction(options.messages)
-        ]
+        const prompt = message
+          ? draftPrompt(message)
+          : draftInstruction(options.messages)
+        const draftInput = [...before, ...earlierNotes(earlier), prompt]
         const draftReader =
           tools.length > 0 && !native ? toolCallReader(tools) : undefined
         const ended = yield* this.reasoned(
@@ -970,13 +980,21 @@ export class PromptApiTextAdapter extends BaseTextAdapter<
         draft = { input: draftInput, ...ended }
         const noted = draft.notes ? [...earlier, draft.notes] : earlier
         if (kept) kept.notes = noted
-        input = withWorkingNotes(before, noted.join("\n\n"))
+        input =
+          message && draft.notes
+            ? [...before, ...keptNotesReply(prompt, draft.notes, message)]
+            : withWorkingNotes(
+                message ? [...before, message] : before,
+                noted.join("\n\n")
+              )
         const replied = !draft.capped && draft.calls.length === 0
-        read = appends
-          ? [...step.input, ...(replied ? input : [])]
+        // Nothing where the session read nothing and no reply was asked for (the draft made the call at the first message).
+        const reads = appends
+          ? [...head, ...(replied ? input : [])]
           : replied
             ? input
-            : undefined
+            : []
+        read = reads.length > 0 ? reads : undefined
         if (replied) replier = await this.clone(session, life)
       } else if (!native && options.messages.at(-1)?.role === "tool") {
         // Tools by prompt, a step that brings a tool's results: the reply is

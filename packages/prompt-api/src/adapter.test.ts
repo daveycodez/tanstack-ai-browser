@@ -10,6 +10,8 @@ import { PROMPT_API_MODEL_REASONING } from "./model-meta.js"
 import {
   answerInstruction,
   draftInstruction,
+  draftPrompt,
+  keptNotesReply,
   withWorkingNotes
 } from "./reasoning.js"
 import { PromptApiVariant } from "./variant.js"
@@ -2147,12 +2149,46 @@ const instruction = (messages: Array<unknown>) =>
   draftInstruction(messages as never)
 const notesMessage = (notes: string) => withWorkingNotes([], notes)[0]
 const asked = { role: "user", content: "Weather in Paris?" }
+/** At a user message: the draft's prompt (the message under the instruction), and the reply's after notes. */
+const notesPrompt = (message: { role: string; content: string }) =>
+  draftPrompt(message as never)
+const keptReply = (message: { role: string; content: string }, notes: string) =>
+  keptNotesReply(notesPrompt(message), notes, message as never)
 
-test("the draft's instruction repeats nothing of the conversation, and asks about a tool's results after them; the notes go back as a message that asks for the reply", () => {
+test("at a user message the instruction is above the message, in one prompt, and the reply's prompt keeps the notes as the model's turn, then the message again", () => {
+  const above =
+    "Instructions:\nWrite notes for yourself, not to the user, before replying to the user's message below: what they're asking, naming from the conversation anything it refers to without naming, what your instructions say to do about it, and what you will do: does that take a tool or just a reply? Don't call tools or write the reply yet.\n\nMessage:\n"
+  assert.deepEqual(notesPrompt(asked), {
+    role: "user",
+    content: `${above}Weather in Paris?`
+  })
+  const image = { type: "image", value: new Blob() }
+  assert.deepEqual(
+    draftPrompt({
+      role: "user",
+      content: [{ type: "text", value: "What's this?" }, image]
+    } as never),
+    {
+      role: "user",
+      content: [
+        { type: "text", value: above },
+        { type: "text", value: "What's this?" },
+        image
+      ]
+    },
+    "images and audio stay, after the labels"
+  )
+  assert.deepEqual(keptReply(asked, "Check it."), [
+    notesPrompt(asked),
+    { role: "assistant", content: "Check it." },
+    asked
+  ])
+})
+
+test("after a tool's results the draft's instruction comes after them; the notes go back as a message that asks for the reply", () => {
   assert.deepEqual(instruction([asked]), {
     role: "user",
-    content:
-      "Instructions:\nThe message above is from the user. Write notes for yourself, not to the user, before replying to it: what they're asking, naming from the conversation anything it refers to without naming, what your instructions say to do about it, and whether you can answer directly or need a tool. Don't call tools or write the reply yet."
+    content: `Instructions:\nWrite notes for yourself, not to the user, before replying to the user's message below: what they're asking, naming from the conversation anything it refers to without naming, what your instructions say to do about it, and what you will do: does that take a tool or just a reply? Don't call tools or write the reply yet.`
   })
   assert.deepEqual(
     instruction([
@@ -2185,7 +2221,7 @@ test("the draft's instruction repeats nothing of the conversation, and asks abou
   )
 })
 
-test("reasoning high: the thread's session reads the message once, and a clone each drafts working notes and replies with them", async () => {
+test("reasoning high: the thread's session reads what came before the message, and a clone each drafts working notes and replies with them", async () => {
   control.drafts = [NOTES]
   const adapter = promptApiText("text")
   const chunks = await step(adapter, [asked], high)
@@ -2225,20 +2261,16 @@ test("reasoning high: the thread's session reads the message once, and a clone e
 
   assert.deepEqual(
     control.appends,
-    [{ input: [asked], session: control.sessions[0] }],
-    "the message is the thread's session's, read once"
+    [],
+    "nothing before the message: the message goes in the prompts"
   )
   const [draft, reply] = control.prompts
   assert.equal(control.prompts.length, 2)
   assert.equal(draft.session, control.clones[0], "the draft is a clone's")
-  assert.deepEqual(
-    draft.input,
-    [instruction([asked])],
-    "the instruction alone: the clone holds the message"
-  )
+  assert.deepEqual(draft.input, [notesPrompt(asked)])
   assert.equal("responseConstraint" in draft.options, false)
   assert.equal(reply.session, control.clones[1], "the reply is another clone's")
-  assert.deepEqual(reply.input, [notesMessage("Needs the weather.")])
+  assert.deepEqual(reply.input, keptReply(asked, "Needs the weather."))
   // The session is made as without reasoning: the system prompt has nothing about thinking.
   assert.equal("initialPrompts" in control.creates[0], false)
   assert.equal(control.destroyed, 2, "the two clones, not the thread's session")
@@ -2257,16 +2289,19 @@ test("every step thinks on the thread's kept session, which reads only what's ne
   const chunks = await step(adapter, second, high)
   assert.equal(reasoningIn(chunks), "Tomorrow now.")
   assert.equal(control.creates.length, 1, "one session for the thread")
-  // The first step's reply was a clone's: the session reads it now, with the new message.
-  assert.deepEqual(control.appends[1], {
-    input: [
-      { role: "assistant", content: "Hello there" },
-      { role: "user", content: "And tomorrow?" }
-    ],
-    session: control.sessions[0]
-  })
-  assert.deepEqual(control.prompts[2].input, [instruction(second)])
-  assert.deepEqual(control.prompts[3].input, [notesMessage("Tomorrow now.")])
+  // The first step's message and reply were clones' only: the session reads them now, up to the new message.
+  assert.deepEqual(control.appends, [
+    {
+      input: [asked, { role: "assistant", content: "Hello there" }],
+      session: control.sessions[0]
+    }
+  ])
+  const tomorrow = { role: "user", content: "And tomorrow?" }
+  assert.deepEqual(control.prompts[2].input, [notesPrompt(tomorrow)])
+  assert.deepEqual(
+    control.prompts[3].input,
+    keptReply(tomorrow, "Tomorrow now.")
+  )
   assert.deepEqual(
     control.prompts.map((p) => p.session),
     control.clones,
@@ -2280,12 +2315,13 @@ test("every step thinks on the thread's kept session, which reads only what's ne
   ])
   assert.equal(control.creates.length, 1, "the same session without reasoning")
   // Without reasoning the reply's clone reads the messages itself, and goes on as the thread's session.
-  assert.equal(control.appends.length, 2, "nothing more is appended")
+  assert.equal(control.appends.length, 1, "nothing more is appended")
   assert.equal(control.prompts[4].session, control.clones[4])
   assert.equal(control.parents.get(control.clones[4]), control.sessions[0])
   assert.deepEqual(
     control.prompts[4].input,
     [
+      tomorrow,
       { role: "assistant", content: "Hello there" },
       { role: "user", content: "Thanks" }
     ],
@@ -2306,11 +2342,11 @@ test("where the browser has no append, the clones read the step's messages thems
     const chunks = await step(adapter, [asked], high)
     assert.equal(reasoningIn(chunks), "Needs the weather.")
     assert.equal(textIn(chunks), "Hello there")
-    assert.deepEqual(control.prompts[0].input, [asked, instruction([asked])])
-    assert.deepEqual(control.prompts[1].input, [
-      asked,
-      notesMessage("Needs the weather.")
-    ])
+    assert.deepEqual(control.prompts[0].input, [notesPrompt(asked)])
+    assert.deepEqual(
+      control.prompts[1].input,
+      keptReply(asked, "Needs the weather.")
+    )
     const second = [
       asked,
       { role: "assistant", content: "Hello there" },
@@ -2322,10 +2358,14 @@ test("where the browser has no append, the clones read the step's messages thems
       1,
       "the same session, which still holds nothing of the conversation"
     )
-    assert.equal(
-      (control.prompts[2].input as Array<unknown>).length,
-      4,
-      "the whole conversation, then the instruction"
+    assert.deepEqual(
+      control.prompts[2].input,
+      [
+        asked,
+        { role: "assistant", content: "Hello there" },
+        notesPrompt({ role: "user", content: "And tomorrow?" })
+      ],
+      "the conversation before the message, then the message under the instruction"
     )
   } finally {
     FakeSession.prototype.append = append
@@ -2394,17 +2434,19 @@ test("notes, a tool call, then notes about its result, on the one session", asyn
   assert.equal(reasoningIn(answered), "It is 20 degrees.")
   assert.equal(textIn(answered), "Sunny, 20 degrees.")
   assert.equal(control.creates.length, 1, "the same session")
-  // The session reads the call and its result, the clone's of the step before; the draft is then asked about the result.
-  const added = control.appends[1].input as Array<{
+  // The session reads the message, the call and its result, which were the clones' of the step before; the draft is then asked about the result.
+  assert.equal(control.appends.length, 1)
+  const added = control.appends[0].input as Array<{
     role: string
     content: string
   }>
   assert.deepEqual(
     added.map((m) => m.role),
-    ["assistant", "user"]
+    ["user", "assistant", "user"]
   )
-  assert.match(added[0].content, /```tool_call/)
-  assert.match(added[1].content, /```tool_result/)
+  assert.deepEqual(added[0], asked)
+  assert.match(added[1].content, /```tool_call/)
+  assert.match(added[2].content, /```tool_result/)
   // The turn's earlier notes come with it, and no earlier instruction.
   const draft = control.prompts[2].input as Array<{
     role: string
@@ -2447,9 +2489,17 @@ test("notes, a tool call, then notes about its result, on the one session", asyn
     role: string
     content: string
   }>
-  assert.equal(later.length, 1, "the instruction alone")
+  const tomorrow = { role: "user", content: "And tomorrow?" }
+  assert.deepEqual(
+    later,
+    [notesPrompt(tomorrow)],
+    "the message under the instruction"
+  )
   assert.match(later[0].content, /what they're asking/)
-  assert.deepEqual(control.prompts[5].input, [notesMessage("A new question.")])
+  assert.deepEqual(
+    control.prompts[5].input,
+    keptReply(tomorrow, "A new question.")
+  )
 })
 
 test("a tool call the draft writes is the step's call: the notes end before it, and no reply is asked for", async () => {
@@ -2495,7 +2545,8 @@ test("a tool call the draft writes is the step's call: the notes end before it, 
   )
   assert.equal(
     usage?.promptTokens,
-    120 + measured([asked]) + measured([instruction([asked])])
+    120 + measured([notesPrompt(asked)]),
+    "the draft's prompt, the message in it"
   )
 })
 
@@ -2582,7 +2633,7 @@ test("budgetTokens stops the notes at that many streamed pieces, and the reply f
   assert.equal(reasoningIn(chunks), "Needs the ")
   assert.equal(textIn(chunks), "Hello there")
   assert.equal(chunks.at(-1)?.finishReason, "stop")
-  assert.deepEqual(control.prompts[1].input, [notesMessage("Needs the ")])
+  assert.deepEqual(control.prompts[1].input, keptReply(asked, "Needs the "))
 
   // The budget is the notes' alone: the output cap still covers both.
   Object.assign(control, {
@@ -2630,12 +2681,12 @@ test("the notes' tokens are the reply's reasoning tokens; what the kept session 
     reasoningTokens: reasoning
   })
   assert.equal(first?.completionTokens, reasoning + reply)
-  // What the new session held, the message it read, the reply's prompt (the notes) and the draft's (the instruction).
+  // What the new session held, the reply's prompt (the message under the instruction, the notes and the message) and the draft's.
   assert.equal(
     first?.promptTokens,
     120 +
-      measured([asked, notesMessage("Needs the weather.")]) +
-      measured([instruction([asked])])
+      measured(keptReply(asked, "Needs the weather.")) +
+      measured([notesPrompt(asked)])
   )
   assert.equal(
     first?.promptTokensDetails,
@@ -2655,11 +2706,16 @@ test("the notes' tokens are the reply's reasoning tokens; what the kept session 
     { cachedTokens: 300 },
     "what the thread's session held isn't read again"
   )
+  // The session reads what came before the new message (the first message and its reply, which were clones'), and the prompts the rest.
+  const tomorrow = second[2] as { role: string; content: string }
   assert.equal(
     next?.promptTokens,
     300 +
-      measured([...second.slice(1), notesMessage("Tomorrow now.")]) +
-      measured([instruction(second)])
+      measured([
+        ...second.slice(0, 2),
+        ...keptReply(tomorrow, "Tomorrow now.")
+      ]) +
+      measured([notesPrompt(tomorrow)])
   )
 })
 
@@ -2698,6 +2754,7 @@ test("empty notes are no reasoning, and the reply is just asked for", async () =
   const chunks = await run(high)
   assert.ok(!chunks.some((c) => c.type.startsWith("REASONING")))
   assert.deepEqual(control.prompts[1].input, [
+    asked,
     { role: "user", content: "Now reply." }
   ])
   assert.equal(textIn(chunks), "Hello there")
@@ -2734,11 +2791,11 @@ const errorCode = (chunk: Chunk | undefined) => [
   (chunk?.error as { code?: string } | undefined)?.code
 ]
 
-test("the instruction before a structured answer asks how the answer is worked out, and nothing about tools", () => {
+test("the instruction before a structured answer asks for the reasoning itself, ending with the answer, and nothing about tools", () => {
   assert.deepEqual(answerInstruction(), {
     role: "user",
     content:
-      "Instructions:\nThe message above is from the user. Write notes for yourself, not to the user, before replying to it: what they're asking, and how you'll work out the answer. Don't write the reply yet."
+      "Instructions:\nThe message above is from the user. Before replying to it, reason through the answer itself, step by step, in a few sentences, and end with the answer you'll give and why. Write only that. Don't write the reply yet."
   })
 })
 
