@@ -140,6 +140,16 @@ function parametersOf(tool: Pick<Tool, "inputSchema">): Array<string> {
  *   sentence spelled its own. With the fence only named (`tool_call`), Aion
  *   (Edge 159) wrote its calls in a ```json fence, as `{"tool_call": {…}}`,
  *   which isn't a call as the reader reads one (10 of 10).
+ *
+ * The call comes first in its reply. Told only to write the call in a fence,
+ * Gemini Nano often wrote a sentence or the whole answer before it, from
+ * memory; that text then sits in the conversation before the tool's result,
+ * and in the three-turn chats above, a follow-up after such a turn went
+ * right in 1 run of 7, against 18 of 22 after a call alone. Told the call
+ * starts the reply, it called the lookup with nothing before it in 30 of 30
+ * (18 of 23 without), and answered a greeting in words as often (36 of 40,
+ * against 36). "Start your reply with" the call instead had it call a tool to
+ * answer a greeting (9 of 40 on Gemini Nano, and Aion every time).
  */
 function toolInstructions(tools: ReadonlyArray<Tool>) {
   const definitions = tools.map((tool) => ({
@@ -151,7 +161,7 @@ function toolInstructions(tools: ReadonlyArray<Tool>) {
   return `# Tools
 ${definitions.map((definition) => JSON.stringify(definition)).join("\n")}
 
-To call a tool, write one JSON object in a \`tool_call\` fence. Use the tool’s name and supply the arguments its schema requires. For a tool with no parameters, use an empty object:
+When a reply calls a tool, it starts with the call: one JSON object in a \`tool_call\` fence. Use the tool’s name and supply the arguments its schema requires. For a tool with no parameters, use an empty object:
 
 \`\`\`tool_call
 {"name": "tool_name", "arguments": {}}
@@ -160,14 +170,23 @@ To call a tool, write one JSON object in a \`tool_call\` fence. Use the tool’s
 Call one tool at a time, in a \`\`\`tool_call fence: each tool’s result comes back in the next message.`
 }
 
-/** The system prompt: the caller's, then the tools and their format; unchanged without tools. */
+/**
+ * The system prompt: the tools and their format, then the caller's; unchanged
+ * without tools. The caller's prompt is the last thing read before the
+ * conversation. With it first, Gemini Nano (Chrome 158) read a follow-up
+ * that leaves its subject to the conversation ("can you add one?", after it
+ * looked a card up) on its own and asked which one, against the caller's
+ * prompt telling it never to ask and what the subject is: of 30 three-turn
+ * chats (a greeting, a question it looked up, the follow-up), 2 went right
+ * through, against 19 with the tools first.
+ */
 export function toolSystemPrompt(
   system: string,
   tools: ReadonlyArray<Tool>
 ): string {
   if (tools.length === 0) return system
   const instructions = toolInstructions(tools)
-  return system.trim() ? `${system.trim()}\n\n${instructions}` : instructions
+  return system.trim() ? `${instructions}\n\n${system.trim()}` : instructions
 }
 
 /**

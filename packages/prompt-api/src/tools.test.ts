@@ -511,12 +511,13 @@ test("a JSON call is read as JSON: call syntax in its string arguments is just t
   )
 })
 
-test("the system prompt is the caller's, then the tools and their format, with no guidance on when to call; calls and results are JSON fences", () => {
+test("the system prompt is the tools and their format, then the caller's, with no guidance on when to call; calls and results are JSON fences", () => {
   assert.equal(toolSystemPrompt("Be brief.", []), "Be brief.")
+  const withCaller = toolSystemPrompt("Be brief.", [weather])
+  assert.ok(withCaller.startsWith("# Tools\n{"))
   assert.ok(
-    toolSystemPrompt("Be brief.", [weather]).startsWith(
-      "Be brief.\n\n# Tools\n{"
-    )
+    withCaller.endsWith("comes back in the next message.\n\nBe brief."),
+    "the caller's prompt is read last"
   )
   const prompt = toolSystemPrompt("", [
     weather,
@@ -535,7 +536,7 @@ test("the system prompt is the caller's, then the tools and their format, with n
   assert.equal(blank, "")
   assert.match(
     prompt,
-    /To call a tool, write one JSON object in a `tool_call` fence\. Use the tool’s name and supply the arguments its schema requires\. For a tool with no parameters, use an empty object:\n\n```tool_call\n\{"name": "tool_name", "arguments": \{\}\}\n```/
+    /When a reply calls a tool, it starts with the call: one JSON object in a `tool_call` fence\. Use the tool’s name and supply the arguments its schema requires\. For a tool with no parameters, use an empty object:\n\n```tool_call\n\{"name": "tool_name", "arguments": \{\}\}\n```/
   )
   // The example is a call as the reader reads it: copied, it runs.
   const example = /```tool_call\n(.*)\n```/.exec(prompt)?.[1] ?? ""
