@@ -2112,6 +2112,109 @@ test("a message of JSON nested deeper than the call stack is answered: with reas
   }
 })
 
+for (const [label, wrapped] of [
+  ["bracketed", "<ctrl46>reports/<ctrl46>/notes<ctrl46>"],
+  ["bracketless", "ctrl46reports/<ctrl46>/notesctrl46"]
+] as const) {
+  test(`a path the user asked for, wrapped in a token of the same kind as one in it (${label}): the wrapper comes off`, async () => {
+    const editing = new EditingNative()
+    editing.replies = [
+      [
+        {
+          type: "done",
+          text: "open{path:<ctrl46>reports/<ctrl46>/notes<ctrl46>}"
+        }
+      ],
+      [
+        {
+          type: "toolCalls",
+          calls: [
+            {
+              id: "c1",
+              name: "open",
+              arguments: JSON.stringify({ path: wrapped })
+            }
+          ]
+        }
+      ]
+    ]
+    const open = {
+      name: "open",
+      description: "Opens a file",
+      inputSchema: { type: "object", properties: { path: { type: "string" } } }
+    }
+    const chunks = await run(afmText({ native: editing }), {
+      ...high,
+      tools: [open],
+      messages: [user("Open reports/<ctrl46>/notes")]
+    })
+    const end = chunks.find((c) => c.type === "TOOL_CALL_END")
+    assert.deepEqual(end?.input, { path: "reports/<ctrl46>/notes" })
+  })
+}
+
+test("a value the tool's schema or the system prompt holds stays, in a turn whose notes leaked", async () => {
+  for (const [label, extra] of [
+    [
+      "the tool's enum",
+      {
+        tools: [
+          {
+            name: "open",
+            description: "Opens a file",
+            inputSchema: {
+              type: "object",
+              properties: {
+                path: { type: "string", enum: ["reports/<ctrl17>/notes"] }
+              }
+            }
+          }
+        ]
+      }
+    ],
+    [
+      "the system prompt",
+      {
+        systemPrompts: ["Files: reports/<ctrl17>/notes"],
+        tools: [
+          {
+            name: "open",
+            description: "Opens a file",
+            inputSchema: {
+              type: "object",
+              properties: { path: { type: "string" } }
+            }
+          }
+        ]
+      }
+    ]
+  ] as const) {
+    const editing = new EditingNative()
+    editing.replies = [
+      [{ type: "done", text: "open{path:<ctrl46>the notes<ctrl46>}" }],
+      [
+        {
+          type: "toolCalls",
+          calls: [
+            {
+              id: "c1",
+              name: "open",
+              arguments: '{"path":"reports/<ctrl17>/notes"}'
+            }
+          ]
+        }
+      ]
+    ]
+    const chunks = await run(afmText({ native: editing }), {
+      ...high,
+      ...extra,
+      messages: [user("Open the notes")]
+    })
+    const end = chunks.find((c) => c.type === "TOOL_CALL_END")
+    assert.deepEqual(end?.input, { path: "reports/<ctrl17>/notes" }, label)
+  }
+})
+
 // A step that takes a session another step holds waits on it forever: the timeout fails the test instead.
 test(
   "two steps with the same results for a repaired call: one resumes the session, the other doesn't take it too",

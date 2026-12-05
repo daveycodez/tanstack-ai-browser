@@ -312,28 +312,35 @@ function decodedStrings(text: string): Array<string> {
 }
 
 /** A conversation's text, its tool calls' arguments, and the strings of its JSON (keys and values), decoded. */
-function conversationStrings(messages: ReadonlyArray<ModelMessage>) {
-  const texts = messages.flatMap((m) => [
-    contentText(m.content),
-    ...(m.role === "assistant"
-      ? (m.toolCalls ?? []).map((call) => call.function.arguments)
-      : [])
-  ])
+// The system prompt and the offered tools' schemas (their enums, their defaults) are the caller's text too.
+function conversationStrings(options: TextOptions<AfmTextModelOptions>) {
+  const texts = [
+    instructionsOf(options),
+    ...offeredTools(options).map((tool) =>
+      JSON.stringify(tool.inputSchema ?? {})
+    ),
+    ...options.messages.flatMap((m) => [
+      contentText(m.content),
+      ...(m.role === "assistant"
+        ? (m.toolCalls ?? []).map((call) => call.function.arguments)
+        : [])
+    ])
+  ]
   return [...texts, ...texts.flatMap(decodedStrings)]
 }
 
 /** What a conversation holds that a call's values keep: its strings (see `conversationStrings`), and its control tokens. */
-function heldBy(messages: ReadonlyArray<ModelMessage>) {
-  const all = conversationStrings(messages)
+function heldBy(options: TextOptions<AfmTextModelOptions>) {
+  const all = conversationStrings(options)
   return {
     values: (value: string) => all.some((text) => text.includes(value)),
     tokens: controlTokensIn(all.join("\n"))
   }
 }
 
-/** The control tokens a conversation holds itself: the user's or a tool's, not a leak. */
-const suppliedTokens = (messages: ReadonlyArray<ModelMessage>) =>
-  controlTokensIn(conversationStrings(messages).join("\n"))
+/** The control tokens a conversation holds itself: the caller's, the user's or a tool's, not a leak. */
+const suppliedTokens = (options: TextOptions<AfmTextModelOptions>) =>
+  controlTokensIn(conversationStrings(options).join("\n"))
 
 /** The model's tool calls, as the events `chat()` runs them from. */
 function* toolCallChunks(
@@ -836,7 +843,7 @@ export class AfmTextAdapter extends BaseTextAdapter<
       // tokens (control-tokens.ts), but for those the conversation holds itself. (A step without notes
       // has none to look for.)
       const supplied: ReadonlySet<string> = thinking
-        ? suppliedTokens(options.messages)
+        ? suppliedTokens(options)
         : new Set()
       const shown = controlTokenFilter(supplied)
       const handed = (text: string) => withoutControlTokens(text, supplied)
@@ -1106,14 +1113,21 @@ export class AfmTextAdapter extends BaseTextAdapter<
           for (const call of event.calls) thread.waiting.add(call.id)
           // In a turn whose notes leaked control tokens, the calls' arguments without them (control-tokens.ts),
           // but for values the conversation holds as they are: the user's, or a tool's result passed on.
+          // In any thinking turn, a value whose one outer pair of tokens comes off to leave text the conversation
+          // holds is that text: a wrapper around a path the user asked for, a token of the same kind inside it.
           const leaked = !!thread.thought?.leaked
-          const held = leaked ? heldBy(options.messages) : undefined
+          const held =
+            thread.thought &&
+            event.calls.some((call) => call.arguments.includes("ctrl"))
+              ? heldBy(options)
+              : undefined
           const calls = event.calls.map((call) => {
             if (!held) return call
             const args = argumentsWithoutControlTokens(
               call.arguments,
               held.values,
-              held.tokens
+              held.tokens,
+              !leaked
             )
             if (args === call.arguments) return call
             thread.repaired.set(call.id, args)
@@ -1394,7 +1408,7 @@ export class AfmTextAdapter extends BaseTextAdapter<
         let notes = ""
         // The notes as the model wrote them (`notes`), and as they're shown and handed on: without control
         // tokens (control-tokens.ts), but for those the conversation holds itself.
-        const supplied = suppliedTokens(chatOptions.messages)
+        const supplied = suppliedTokens(chatOptions)
         const shown = controlTokenFilter(supplied)
         const showNote = function* (
           delta: string

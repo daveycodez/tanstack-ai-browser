@@ -28,6 +28,8 @@ const TOKEN = /<ctrl\d+>/g
 const PARTIAL = /<(?:c(?:t(?:r(?:l\d*)?)?)?)?$/
 /** A string value wrapped in one token on each side, its brackets gone: "ctrl46applectrl46". */
 const WRAPPED = /^ctrl(\d+)([\s\S]*)ctrl\1$/
+/** The same, its brackets kept: "<ctrl46>apple<ctrl46>". */
+const BRACKETED = /^<ctrl(\d+)>([\s\S]*)<ctrl\1>$/
 
 /** The control tokens in `text`. */
 export const controlTokensIn = (text: string): ReadonlySet<string> =>
@@ -61,7 +63,12 @@ export function controlTokenFilter(kept: ReadonlySet<string> = new Set()) {
   }
 }
 
-type Keep = { values: (text: string) => boolean; tokens: ReadonlySet<string> }
+type Keep = {
+  values: (text: string) => boolean
+  tokens: ReadonlySet<string>
+  /** Only a wrapper that leaves a kept value comes off; other tokens stay. */
+  unwrapOnly: boolean
+}
 
 /**
  * A string value without control tokens wrapped around it, or inside it but
@@ -69,9 +76,12 @@ type Keep = { values: (text: string) => boolean; tokens: ReadonlySet<string> }
  * keeps (a path the user asked for, wrapped) is that value, as it is.
  */
 function cleaned(value: string, keep: Keep): string {
-  const unwrapped = value.replace(WRAPPED, "$2")
-  if (unwrapped !== value && keep.values(unwrapped)) return unwrapped
-  return withoutControlTokens(unwrapped, keep.tokens)
+  for (const wrapper of [WRAPPED, BRACKETED]) {
+    const unwrapped = value.replace(wrapper, "$2")
+    if (unwrapped !== value && keep.values(unwrapped)) return unwrapped
+  }
+  if (keep.unwrapOnly) return value
+  return withoutControlTokens(value.replace(WRAPPED, "$2"), keep.tokens)
 }
 
 function walk(value: unknown, keep: Keep): unknown {
@@ -87,13 +97,16 @@ function walk(value: unknown, keep: Keep): unknown {
 
 /**
  * A call's arguments (JSON) without control tokens in their string values,
- * but for the values `kept` keeps and the tokens in `tokens`. Arguments that
- * have none, or that aren't JSON, are returned as the model wrote them.
+ * but for the values `kept` keeps and the tokens in `tokens`. With
+ * `unwrapOnly`, only a pair wrapped around a value `kept` keeps comes off.
+ * Arguments that have none, or that aren't JSON, are returned as the model
+ * wrote them.
  */
 export function argumentsWithoutControlTokens(
   json: string,
   kept: (value: string) => boolean = () => false,
-  tokens: ReadonlySet<string> = new Set()
+  tokens: ReadonlySet<string> = new Set(),
+  unwrapOnly = false
 ): string {
   if (!json.includes("ctrl")) return json
   let parsed: unknown
@@ -105,7 +118,7 @@ export function argumentsWithoutControlTokens(
   // Arguments nested deeper than the call stack are passed on as the model wrote them.
   let repaired: unknown
   try {
-    repaired = walk(parsed, { values: kept, tokens })
+    repaired = walk(parsed, { values: kept, tokens, unwrapOnly })
   } catch {
     return json
   }
