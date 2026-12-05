@@ -172,8 +172,8 @@ type Thread = {
   thought?: {
     prompts: number
     message: string | undefined
-    /** The turn's notes as the model wrote them, control tokens and all: what its calls may have copied (control-tokens.ts). */
-    notes?: string
+    /** The turn's notes as the model wrote them, each step's, control tokens and all: what its calls may have copied (control-tokens.ts). */
+    notes?: Array<string>
   }
   /** Calls waiting for results whose control tokens came out: their arguments as `chat()` got them, by call id. */
   repaired: Map<string, string>
@@ -883,8 +883,7 @@ export class AfmTextAdapter extends BaseTextAdapter<
       const endNotes = function* (): Generator<AdapterYieldChunk> {
         if (!notes) return
         yield* showNote(shown.flush())
-        if (thread.thought)
-          thread.thought.notes = (thread.thought.notes ?? "") + notes
+        if (thread.thought) (thread.thought.notes ??= []).push(notes)
         yield {
           type: EventType.REASONING_MESSAGE_END,
           messageId: reasoningId,
@@ -1123,7 +1122,7 @@ export class AfmTextAdapter extends BaseTextAdapter<
               held.values,
               {
                 tokens: held.tokens,
-                notes: thread.thought?.notes ?? "",
+                notes: thread.thought?.notes ?? [],
                 tool: call.name
               }
             )

@@ -2523,6 +2523,61 @@ test("the notes' drafted calls are read outside strings: an example inside one i
   }
 })
 
+test("a step's notes that never close a string don't keep the next step's draft from repairing its call", async () => {
+  const log = {
+    name: "log",
+    description: "Logs a message",
+    inputSchema: { type: "object", properties: { message: { type: "string" } } }
+  }
+  const editing = new EditingNative()
+  editing.replies = [
+    [{ type: "done", text: "log{message:<ctrl99>started" }],
+    [
+      {
+        type: "toolCalls",
+        calls: [{ id: "c1", name: "log", arguments: '{"message":"started"}' }]
+      }
+    ],
+    [{ type: "done", text: "save{name:<ctrl46>report<ctrl46>}" }],
+    [
+      {
+        type: "toolCalls",
+        calls: [
+          { id: "c2", name: "save", arguments: '{"name":"ctrl46reportctrl46"}' }
+        ]
+      }
+    ]
+  ]
+  const adapter = afmText({ native: editing })
+  const first = await run(adapter, {
+    ...high,
+    tools: [log, save],
+    messages: [user("Log it, then save the report")]
+  })
+  const logged = first.find((c) => c.type === "TOOL_CALL_ARGS")?.delta
+  const second = await run(adapter, {
+    ...high,
+    tools: [log, save],
+    messages: [
+      user("Log it, then save the report"),
+      {
+        role: "assistant",
+        content: "",
+        toolCalls: [
+          {
+            id: "c1",
+            type: "function",
+            function: { name: "log", arguments: logged }
+          }
+        ]
+      },
+      { role: "tool", toolCallId: "c1", content: "ok" }
+    ]
+  })
+  const end = second.find((c) => c.type === "TOOL_CALL_END")
+  assert.deepEqual(end?.input, { name: "report" })
+})
+
 // A step that takes a session another step holds waits on it forever: the timeout fails the test instead.
 test(
   "two steps with the same results for a repaired call: one resumes the session, the other doesn't take it too",

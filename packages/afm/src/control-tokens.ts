@@ -247,7 +247,8 @@ function walk(value: unknown, keep: Keep, path: Path): unknown {
 
 /**
  * A call's arguments (JSON) without the control tokens a turn's notes leaked:
- * the tokens in `turn.notes` that `turn.tokens` (the conversation's own) doesn't
+ * the tokens in `turn.notes` (each step's, read apart: a string one never closes
+ * doesn't take in the next) that `turn.tokens` (the conversation's own) doesn't
  * hold, a wrapper only where the notes draft it around the value in a call to
  * `turn.tool` (see `cleaned`), and nothing of a value `kept` keeps. A value's
  * marker is a token number the notes hold, so "ctrl462026-12-04" is token 46 and
@@ -258,9 +259,19 @@ function walk(value: unknown, keep: Keep, path: Path): unknown {
 export function argumentsWithoutControlTokens(
   json: string,
   kept: (value: string) => boolean = () => false,
-  turn: { tokens?: ReadonlySet<string>; notes?: string; tool?: string } = {}
+  turn: {
+    tokens?: ReadonlySet<string>
+    notes?: string | ReadonlyArray<string>
+    tool?: string
+  } = {}
 ): string {
-  const { tokens = new Set<string>(), notes, tool } = turn
+  const { tokens = new Set<string>(), tool } = turn
+  const notes =
+    turn.notes === undefined
+      ? undefined
+      : typeof turn.notes === "string"
+        ? [turn.notes]
+        : turn.notes
   if (!json.includes("ctrl")) return json
   let parsed: unknown
   try {
@@ -268,8 +279,10 @@ export function argumentsWithoutControlTokens(
   } catch {
     return json
   }
-  const written = notes === undefined ? undefined : controlTokensIn(notes)
-  const strings = notes === undefined ? [] : drafted(notes, tool)
+  const written =
+    notes === undefined ? undefined : controlTokensIn(notes.join("\n"))
+  const strings =
+    notes === undefined ? [] : notes.flatMap((step) => drafted(step, tool))
   const numbers = (found: Iterable<string>) =>
     [...found].map((token) => token.slice(5, -1))
   const keep: Keep = {
