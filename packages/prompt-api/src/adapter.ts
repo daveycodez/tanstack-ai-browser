@@ -217,6 +217,43 @@ const messageKey = (m: ModelMessage) =>
       ])
     : JSON.stringify([m.role, m.content, m.toolCallId ?? null, m.error ?? null])
 
+/** Whether a step must call a tool: `toolChoice: "required"`, or a tool named. */
+const mustCall = ({ toolChoice }: TextOptions<PromptApiTextModelOptions>) =>
+  toolChoice === "required" || typeof toolChoice === "object"
+
+/**
+ * The JSON schema of a call to one of `tools`, for the Prompt API's
+ * `responseConstraint`: `{"name", "arguments"}`, the arguments held to the
+ * tool's own schema (the call as the system prompt shows it, without its
+ * fence). With more than one tool, a call to any of them.
+ */
+function callConstraint(tools: ReadonlyArray<Tool>): object {
+  const calls = tools.map((tool) => ({
+    type: "object",
+    properties: {
+      name: { type: "string", enum: [tool.name] },
+      arguments: tool.inputSchema ?? { type: "object", properties: {} }
+    },
+    required: ["name", "arguments"],
+    additionalProperties: false
+  }))
+  return calls.length === 1 ? calls[0] : { anyOf: calls }
+}
+
+/** The call in a reply held to `callConstraint(tools)`. */
+function forcedCall(written: string, tools: ReadonlyArray<Tool>): StepCall {
+  const call = JSON.parse(written) as { name?: unknown; arguments?: unknown }
+  if (!tools.some((tool) => tool.name === call.name))
+    throw new Error(
+      `The model called "${String(call.name)}", which isn't one of the tools`
+    )
+  return {
+    id: nextId("call"),
+    name: call.name as string,
+    arguments: call.arguments ?? {}
+  }
+}
+
 /** The tools a step offers: none for `toolChoice: "none"`, only the chosen one for a named choice. */
 function offeredTools(
   options: TextOptions<PromptApiTextModelOptions>
@@ -1028,6 +1065,10 @@ export class PromptApiTextAdapter extends BaseTextAdapter<
       // the browser's own tool use, the text is all text.
       const reader =
         tools.length > 0 && !native ? toolCallReader(tools) : undefined
+      // A call the step must make (`toolChoice: "required"`, or a tool named), tools by prompt: the reply is the
+      // call itself, its JSON held to the offered tools' schemas.
+      const forced =
+        reader && mustCall(options) ? callConstraint(tools) : undefined
       // The browser's own calls, as they come.
       const nativeCalls: Array<LanguageModelToolCall> = []
       let text = ""
@@ -1079,7 +1120,14 @@ export class PromptApiTextAdapter extends BaseTextAdapter<
       try {
         for await (const raw of capped || drafted
           ? []
-          : replier.promptStreaming(input, { signal: generation })) {
+          : replier.promptStreaming(input, {
+              signal: generation,
+              // The tools are in the system prompt already: Chrome needn't describe the schema too.
+              ...(forced && {
+                responseConstraint: forced,
+                omitResponseConstraintInput: true
+              })
+            })) {
           // A native call: the turn goes on to its end, so the session holds the call.
           if (typeof raw !== "string" && raw.type === "tool-call") {
             const call = raw.value as LanguageModelToolCall
@@ -1093,8 +1141,9 @@ export class PromptApiTextAdapter extends BaseTextAdapter<
           }
           const piece = pieceText(raw)
           written += piece
-          yield* textEvents(reader ? reader.push(piece) : piece)
-          if (reader?.call) {
+          // A call the step must make is JSON, not text: read once it's whole.
+          if (!forced) yield* textEvents(reader ? reader.push(piece) : piece)
+          if (!forced && reader?.call) {
             stop.abort()
             break
           }
@@ -1116,10 +1165,17 @@ export class PromptApiTextAdapter extends BaseTextAdapter<
       signal.throwIfAborted()
       // The reply's last text: what the reader held back, and text after a call in the piece that closed it.
       // A reply the cap stopped isn't the model's end: its open fence isn't repaired.
-      const ending = reader ? [reader.end(capped), reader.trailing] : []
+      const ending =
+        reader && !forced ? [reader.end(capped), reader.trailing] : []
       const calls: Array<StepCall> = drafted ?? [
         ...nativeCalls.map(stepCall),
-        ...(reader?.call ? [{ id: nextId("call"), ...reader.call }] : [])
+        ...(forced
+          ? finished
+            ? [forcedCall(written, tools)]
+            : []
+          : reader?.call
+            ? [{ id: nextId("call"), ...reader.call }]
+            : [])
       ]
       // The thread's session from here, for the step's token counts.
       let thread = session

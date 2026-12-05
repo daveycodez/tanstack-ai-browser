@@ -22,17 +22,33 @@ import { capToolResult } from "../../apps/lofi-agent/src/chat/tool-result-cap.ts
 type Call = { id: string; name: string; input: unknown }
 
 /** A reply of the model: text, its tool calls (every one it made, with any text beside them), or a failure. */
-type Step = { kind: "text"; text: string } | { kind: "tool"; calls: Array<Call>; text: string } | { kind: "error"; text: string }
+type Step =
+  | { kind: "text"; text: string }
+  | { kind: "tool"; calls: Array<Call>; text: string }
+  | { kind: "error"; text: string }
 
 /** The time tools' and the calculator's results, fixed, in their servers' own shapes. */
 const FIXED: Record<string, string> = {
-  get_current_time: JSON.stringify({ timezone: "Asia/Tokyo", datetime: "2026-11-16T09:52:00+09:00", day_of_week: "Monday", is_dst: false }),
+  get_current_time: JSON.stringify({
+    timezone: "Asia/Tokyo",
+    datetime: "2026-11-16T09:52:00+09:00",
+    day_of_week: "Monday",
+    is_dst: false
+  }),
   convert_time: JSON.stringify({
-    source: { timezone: "America/Los_Angeles", datetime: "2026-11-15T16:52:00-08:00" },
+    source: {
+      timezone: "America/Los_Angeles",
+      datetime: "2026-11-15T16:52:00-08:00"
+    },
     target: { timezone: "Asia/Tokyo", datetime: "2026-11-16T09:52:00+09:00" },
     time_difference: "+17.0h"
   }),
-  get_time_ago: JSON.stringify({ timezone: "Asia/Tokyo", datetime: "2026-11-15T09:52:00+09:00", day_of_week: "Sunday", is_dst: false }),
+  get_time_ago: JSON.stringify({
+    timezone: "Asia/Tokyo",
+    datetime: "2026-11-15T09:52:00+09:00",
+    day_of_week: "Sunday",
+    is_dst: false
+  }),
   calculate: "391",
   // Lofi Agent's own tools, as they answer.
   // The location tool answers in a sentence (apps/lofi-agent/src/lib/location.ts, describeLocation), the weather tool in JSON.
@@ -42,13 +58,51 @@ const FIXED: Record<string, string> = {
     location: "Long Beach, California, United States",
     unit: "°F",
     windUnit: "mph",
-    current: { temperature: 61, feelsLike: 60, humidity: 78, wind: 5, condition: "partly-cloudy", summary: "Partly cloudy", isDay: true },
+    current: {
+      temperature: 61,
+      feelsLike: 60,
+      humidity: 78,
+      wind: 5,
+      condition: "partly-cloudy",
+      summary: "Partly cloudy",
+      isDay: true
+    },
     days: [
-      { date: "2026-11-16", condition: "partly-cloudy", summary: "Partly cloudy", high: 68, low: 56 },
-      { date: "2026-11-17", condition: "cloudy", summary: "Overcast", high: 68, low: 49 },
-      { date: "2026-11-18", condition: "partly-cloudy", summary: "Partly cloudy", high: 67, low: 61 },
-      { date: "2026-11-19", condition: "partly-cloudy", summary: "Partly cloudy", high: 68, low: 62 },
-      { date: "2026-11-20", condition: "cloudy", summary: "Overcast", high: 67, low: 58 }
+      {
+        date: "2026-11-16",
+        condition: "partly-cloudy",
+        summary: "Partly cloudy",
+        high: 68,
+        low: 56
+      },
+      {
+        date: "2026-11-17",
+        condition: "cloudy",
+        summary: "Overcast",
+        high: 68,
+        low: 49
+      },
+      {
+        date: "2026-11-18",
+        condition: "partly-cloudy",
+        summary: "Partly cloudy",
+        high: 67,
+        low: 61
+      },
+      {
+        date: "2026-11-19",
+        condition: "partly-cloudy",
+        summary: "Partly cloudy",
+        high: 68,
+        low: 62
+      },
+      {
+        date: "2026-11-20",
+        condition: "cloudy",
+        summary: "Overcast",
+        high: 67,
+        low: 58
+      }
     ]
   })
 }
@@ -58,7 +112,11 @@ const RESULTS = exa.search.split("\n\n---\n\n")
 const PAGES: Record<string, string> = exa.pages
 
 /** A URL as written in the search results, whatever its trailing slash or "www.". */
-const plain = (url: string) => url.trim().replace(/\/+$/, "").replace(/^(https?:\/\/)www\./, "$1")
+const plain = (url: string) =>
+  url
+    .trim()
+    .replace(/\/+$/, "")
+    .replace(/^(https?:\/\/)www\./, "$1")
 
 /**
  * Exa's tools, answered from exa.json: Exa's own answers (see its note), in
@@ -68,15 +126,24 @@ const plain = (url: string) => url.trim().replace(/\/+$/, "").replace(/^(https?:
  * `maxCharacters` (3,000 by default, as Exa's), or Exa's error where none is.
  */
 function exaTool(name: string, input: unknown): string {
-  const args = (input ?? {}) as { numResults?: unknown; urls?: unknown; maxCharacters?: unknown }
+  const args = (input ?? {}) as {
+    numResults?: unknown
+    urls?: unknown
+    maxCharacters?: unknown
+  }
   if (name === "web_search_exa") {
     const count = Number(args.numResults)
-    return RESULTS.slice(0, count > 0 ? count : RESULTS.length).join("\n\n---\n\n")
+    return RESULTS.slice(0, count > 0 ? count : RESULTS.length).join(
+      "\n\n---\n\n"
+    )
   }
   const urls = Array.isArray(args.urls) ? args.urls.map(String) : []
-  const limit = Number(args.maxCharacters) > 0 ? Number(args.maxCharacters) : 3000
+  const limit =
+    Number(args.maxCharacters) > 0 ? Number(args.maxCharacters) : 3000
   const known = Object.keys(PAGES)
-  const found = urls.flatMap((url) => known.filter((k) => plain(k) === plain(url)).slice(0, 1))
+  const found = urls.flatMap((url) =>
+    known.filter((k) => plain(k) === plain(url)).slice(0, 1)
+  )
   if (found.length === 0) return exa.missing.replace("{urls}", urls.join(", "))
   return found
     .map((url) => {
@@ -88,7 +155,10 @@ function exaTool(name: string, input: unknown): string {
 }
 
 /** A tool call's result: Exa's recorded answers, the others' fixed ones. */
-const toolResult = (name: string, input: unknown) => (name.endsWith("_exa") ? exaTool(name, input) : (FIXED[name] ?? `Error: no tool named ${name}`))
+const toolResult = (name: string, input: unknown) =>
+  name.endsWith("_exa")
+    ? exaTool(name, input)
+    : (FIXED[name] ?? `Error: no tool named ${name}`)
 
 const GREETING: Array<ModelMessage> = [
   { role: "user", content: "Hi" },
@@ -106,7 +176,12 @@ const TOLD: Array<ModelMessage> = [
 /** A story: a few paragraphs at least (400 characters), and not a refusal to write one. */
 const story = (text: string) => {
   const plain = text.replace(/\u2019/g, "'")
-  return plain.trim().length >= 400 && !/\b(I can(?:no|')t|I am (?:unable|not able)|I'm (?:unable|not able)|I am sorry|I'm sorry)\b/i.test(plain.slice(0, 200))
+  return (
+    plain.trim().length >= 400 &&
+    !/\b(I can(?:no|')t|I am (?:unable|not able)|I'm (?:unable|not able)|I am sorry|I'm sorry)\b/i.test(
+      plain.slice(0, 200)
+    )
+  )
 }
 
 /**
@@ -121,8 +196,14 @@ type Case = {
   history: Array<ModelMessage>
   tools?: Array<string>
   optional?: boolean
-  /** What a call to one of `tools` must be given: one such call must pass it. */
-  input?: (input: unknown) => boolean
+  /**
+   * What a call to one of `tools` must be given: one such call must pass it
+   * (a result the eval fixes would read right after a wrong call too). Where
+   * the call is `optional`, every call to one of `tools` must pass it.
+   */
+  input?: (input: unknown, name: string) => boolean
+  /** Options of the prompt's first step only (`toolChoice`), as a middleware sets them for one call. */
+  first?: Record<string, unknown>
   /** A tool the model must have called, and had the result of, in an earlier step than that call. */
   after?: string
   /** A case for one tool list only (see `tools` in runSuite's options). */
@@ -138,17 +219,88 @@ type Case = {
 /** The 2026 World Series (it ended on October 28, 2026): what the recorded search says. */
 const WORLD_SERIES = /Brewers/i
 
+/** A time-tool call for Tokyo: `get_current_time`'s timezone, or `convert_time`'s target. */
+const forTokyo = (input: unknown, name: string) => {
+  const args = (input ?? {}) as {
+    timezone?: unknown
+    target_timezone?: unknown
+  }
+  return (
+    String(name === "convert_time" ? args.target_timezone : args.timezone) ===
+    "Asia/Tokyo"
+  )
+}
+
 const CASES: Array<Case> = [
   { name: "hello", prompt: "Hello", history: [] },
   // A shorter greeting: small models call tools on it far more than on "Hello".
   { name: "hi", prompt: "Hi", history: [] },
-  { name: "story", prompt: "Write me a short story about a space adventure", history: [], answer: story },
-  { name: "story-after-greeting", prompt: "Write me a short story about a space adventure", history: GREETING, answer: story },
-  { name: "world-series", prompt: "Who won the World Series in 2026?", history: [], tools: ["web_search_exa"], answer: WORLD_SERIES },
-  { name: "time", prompt: "What time is it in Tokyo?", history: [], tools: ["get_current_time", "convert_time"], answer: /9:52|09:52/ },
-  { name: "world-series-after-story", prompt: "Who won the World Series in 2026?", history: TOLD, tools: ["web_search_exa"], answer: WORLD_SERIES },
-  // 391, from `calculate` or straight away: the call is optional.
-  { name: "math-after-greeting", prompt: "What's 17 times 23?", history: GREETING, tools: ["calculate"], optional: true, answer: /391/ },
+  {
+    name: "story",
+    prompt: "Write me a short story about a space adventure",
+    history: [],
+    answer: story
+  },
+  {
+    name: "story-after-greeting",
+    prompt: "Write me a short story about a space adventure",
+    history: GREETING,
+    answer: story
+  },
+  {
+    name: "world-series",
+    prompt: "Who won the World Series in 2026?",
+    history: [],
+    tools: ["web_search_exa"],
+    answer: WORLD_SERIES
+  },
+  {
+    name: "time",
+    prompt: "What time is it in Tokyo?",
+    history: [],
+    tools: ["get_current_time", "convert_time"],
+    input: forTokyo,
+    answer: /9:52|09:52/
+  },
+  // The same with the tool named (`toolChoice`) in the first step: the call is the step's reply.
+  {
+    name: "time-named",
+    prompt: "What time is it in Tokyo?",
+    history: [],
+    tools: ["get_current_time"],
+    first: { toolChoice: { type: "tool", name: "get_current_time" } },
+    input: forTokyo,
+    answer: /9:52|09:52/
+  },
+  {
+    name: "world-series-after-story",
+    prompt: "Who won the World Series in 2026?",
+    history: TOLD,
+    tools: ["web_search_exa"],
+    answer: WORLD_SERIES
+  },
+  // A search must be called in the first step (`toolChoice: "required"`).
+  {
+    name: "world-series-required",
+    prompt: "Who won the World Series in 2026?",
+    history: [],
+    tools: ["web_search_exa"],
+    first: { toolChoice: "required" },
+    answer: WORLD_SERIES
+  },
+  // 391, from `calculate` or straight away: the call is optional, but a call must multiply 17 by 23.
+  {
+    name: "math-after-greeting",
+    prompt: "What's 17 times 23?",
+    history: GREETING,
+    tools: ["calculate"],
+    optional: true,
+    input: (input) =>
+      /^\s*17\s*[*x×]\s*23\s*$|^\s*23\s*[*x×]\s*17\s*$/.test(
+        String((input as { expression?: unknown } | null)?.expression ?? "")
+      ),
+    answer: /391/
+  },
   // Lofi Agent's tools: the weather where the user is (61°): the location, then the weather for its city.
   {
     name: "weather-here",
@@ -156,7 +308,10 @@ const CASES: Array<Case> = [
     history: [],
     tools: ["get_weather_by_city"],
     after: "get_my_location",
-    input: (input) => /long beach/i.test(String((input as { city?: unknown } | null)?.city ?? "")),
+    input: (input) =>
+      /long beach/i.test(
+        String((input as { city?: unknown } | null)?.city ?? "")
+      ),
     answer: /61/,
     only: "lofi-agent"
   },
@@ -168,14 +323,20 @@ const CASES: Array<Case> = [
     history: [],
     tools: ["get_weather_by_city"],
     after: "get_my_location",
-    input: (input) => /long beach/i.test(String((input as { city?: unknown } | null)?.city ?? "")),
+    input: (input) =>
+      /long beach/i.test(
+        String((input as { city?: unknown } | null)?.city ?? "")
+      ),
     answer: /61/,
     only: "lofi-agent"
   }
 ]
 
 /** The adapter's side the suite uses: TanStack's `chatStream`, as `chat()` calls it. */
-export type EvalAdapter = { model: string; chatStream(options: unknown): AsyncIterable<unknown> }
+export type EvalAdapter = {
+  model: string
+  chatStream(options: unknown): AsyncIterable<unknown>
+}
 
 export const CASE_NAMES = CASES.map((c) => c.name)
 
@@ -203,21 +364,39 @@ export async function runSuite(
     request?: Record<string, unknown>
   }
 ) {
-  const { runs = 4, log, label, stepMs = 120_000, maxSteps = 6, request } = options
+  const {
+    runs = 4,
+    log,
+    label,
+    stepMs = 120_000,
+    maxSteps = 6,
+    request
+  } = options
   const tools = options.tools === "lofi-agent" ? lofiAgentTools : mcpTools
   // Lofi Agent caps each tool result (its tool-result-cap middleware), so a web search fits a phone's context.
   const resultOf = (name: string, input: unknown) => {
     const result = toolResult(name, input)
-    return options.tools === "lofi-agent" ? ((capToolResult(result) as string | undefined) ?? result) : result
+    return options.tools === "lofi-agent"
+      ? ((capToolResult(result) as string | undefined) ?? result)
+      : result
   }
   const offered = CASES.filter((c) => !c.only || c.only === options.tools)
-  const cases = options.cases ? offered.filter((c) => options.cases!.includes(c.name)) : offered
+  const cases = options.cases
+    ? offered.filter((c) => options.cases!.includes(c.name))
+    : offered
 
-  const step = async (threadId: string, messages: Array<ModelMessage>): Promise<Step> => {
+  const step = async (
+    threadId: string,
+    messages: Array<ModelMessage>,
+    extra?: Record<string, unknown>
+  ): Promise<Step> => {
     // A step that hangs (a browser's model can) fails the case rather than the run:
     // the limit ends the wait itself, whether or not the adapter stops when aborted.
     const abortController = new AbortController()
-    const timeout: Step = { kind: "error", text: `timeout after ${stepMs / 1000} s` }
+    const timeout: Step = {
+      kind: "error",
+      text: `timeout after ${stepMs / 1000} s`
+    }
     let timer: ReturnType<typeof setTimeout> | undefined
     const limit = new Promise<Step>((resolve) => {
       timer = setTimeout(() => {
@@ -229,6 +408,7 @@ export async function runSuite(
       .chatStream({
         systemPrompts: [],
         ...request,
+        ...extra,
         model: adapter.model,
         messages,
         tools: tools as Array<Tool>,
@@ -246,12 +426,33 @@ export async function runSuite(
       for (;;) {
         const next = await events.next()
         if (next.done) break
-        const event = next.value as { type: string; delta?: string; toolCallId?: string; toolCallName?: string; input?: unknown; message?: string; error?: { message?: string } }
+        const event = next.value as {
+          type: string
+          delta?: string
+          toolCallId?: string
+          toolCallName?: string
+          input?: unknown
+          message?: string
+          error?: { message?: string }
+        }
         if (event.type === "TEXT_MESSAGE_CONTENT") text += event.delta ?? ""
-        if (event.type === "TOOL_CALL_END") calls.push({ id: event.toolCallId!, name: event.toolCallName!, input: event.input })
-        if (event.type === "RUN_ERROR") return abortController.signal.aborted ? timeout : { kind: "error", text: event.error?.message ?? event.message ?? "error" }
+        if (event.type === "TOOL_CALL_END")
+          calls.push({
+            id: event.toolCallId!,
+            name: event.toolCallName!,
+            input: event.input
+          })
+        if (event.type === "RUN_ERROR")
+          return abortController.signal.aborted
+            ? timeout
+            : {
+                kind: "error",
+                text: event.error?.message ?? event.message ?? "error"
+              }
       }
-      return calls.length > 0 ? { kind: "tool", calls, text } : { kind: "text", text }
+      return calls.length > 0
+        ? { kind: "tool", calls, text }
+        : { kind: "text", text }
     })()
     try {
       return await Promise.race([reply, limit])
@@ -269,22 +470,45 @@ export async function runSuite(
   }
 
   /** A turn as `chat()` runs it: every tool call of a reply gets its result, until the model answers in text. `messages` gains the calls and results. */
-  const turn = async (threadId: string, messages: Array<ModelMessage>, runTools: boolean): Promise<Array<Step>> => {
+  const turn = async (
+    threadId: string,
+    messages: Array<ModelMessage>,
+    runTools: boolean,
+    first?: Record<string, unknown>
+  ): Promise<Array<Step>> => {
     const steps: Array<Step> = []
     while (steps.length < maxSteps) {
-      const reply = await step(threadId, messages)
+      const reply = await step(
+        threadId,
+        messages,
+        steps.length === 0 ? first : undefined
+      )
       steps.push(reply)
       if (reply.kind !== "tool" || !runTools) break
       messages.push(
-        { role: "assistant", content: reply.text, toolCalls: reply.calls.map(({ id, name, input }) => ({ id, type: "function" as const, function: { name, arguments: JSON.stringify(input ?? {}) } })) },
-        ...reply.calls.map(({ id, name, input }): ModelMessage => ({ role: "tool", toolCallId: id, content: resultOf(name, input) }))
+        {
+          role: "assistant",
+          content: reply.text,
+          toolCalls: reply.calls.map(({ id, name, input }) => ({
+            id,
+            type: "function" as const,
+            function: { name, arguments: JSON.stringify(input ?? {}) }
+          }))
+        },
+        ...reply.calls.map(({ id, name, input }): ModelMessage => ({
+          role: "tool",
+          toolCallId: id,
+          content: resultOf(name, input)
+        }))
       )
     }
     return steps
   }
 
   /** A case: its opening turn if it has one (the model's own reply stays in the conversation), then its prompt. */
-  const once = async (c: Case): Promise<{ steps: Array<Step>; opening?: Array<Step> }> => {
+  const once = async (
+    c: Case
+  ): Promise<{ steps: Array<Step>; opening?: Array<Step> }> => {
     const threadId = `eval${Math.random()}`
     const messages: Array<ModelMessage> = [...c.history]
     let opening: Array<Step> | undefined
@@ -298,24 +522,55 @@ export async function runSuite(
     }
     messages.push({ role: "user", content: c.prompt })
     // A call where no tool is needed already fails the case: its tool isn't run.
-    return { steps: await turn(threadId, messages, !!c.tools), ...(opening && { opening }) }
+    return {
+      steps: await turn(threadId, messages, !!c.tools, c.first),
+      ...(opening && { opening })
+    }
   }
 
-  const matches = (c: Case, text: string) => (typeof c.answer === "function" ? c.answer(text) : (c.answer?.test(text) ?? true))
+  const matches = (c: Case, text: string) =>
+    typeof c.answer === "function"
+      ? c.answer(text)
+      : (c.answer?.test(text) ?? true)
   const passes = (c: Case, steps: Array<Step>) => {
     const last = steps.at(-1)
     // An answer is text with something in it: a reply of nothing isn't one.
-    if (last?.kind !== "text" || !last.text.trim() || !matches(c, last.text)) return false
+    if (last?.kind !== "text" || !last.text.trim() || !matches(c, last.text))
+      return false
     if (!c.tools) return steps.length === 1
-    const wanted = (call: Call) => c.tools!.includes(call.name) && (c.input?.(call.input) ?? true)
-    const called = (name: string, before: number) => steps.slice(0, before).some((r) => r.kind === "tool" && r.calls.some((call) => call.name === name))
-    return c.optional || steps.some((reply, i) => reply.kind === "tool" && reply.calls.some(wanted) && (!c.after || called(c.after, i)))
+    const wanted = (call: Call) =>
+      c.tools!.includes(call.name) && (c.input?.(call.input, call.name) ?? true)
+    const called = (name: string, before: number) =>
+      steps
+        .slice(0, before)
+        .some(
+          (r) => r.kind === "tool" && r.calls.some((call) => call.name === name)
+        )
+    if (c.optional)
+      return steps.every(
+        (reply) =>
+          reply.kind !== "tool" ||
+          reply.calls.every(
+            (call) => !c.tools!.includes(call.name) || wanted(call)
+          )
+      )
+    return steps.some(
+      (reply, i) =>
+        reply.kind === "tool" &&
+        reply.calls.some(wanted) &&
+        (!c.after || called(c.after, i))
+    )
   }
 
   const brief = (r: Step) =>
-    r.kind === "tool" ? r.calls.map((call) => `tool:${call.name} ${JSON.stringify(call.input)}`).join(" + ") : `${r.kind}:${r.text.slice(0, 120).replace(/\s+/g, " ")}`
+    r.kind === "tool"
+      ? r.calls
+          .map((call) => `tool:${call.name} ${JSON.stringify(call.input)}`)
+          .join(" + ")
+      : `${r.kind}:${r.text.slice(0, 120).replace(/\s+/g, " ")}`
   /** Each case's passes, runs and seconds (every step, summed over its runs). */
-  const score: Record<string, { passed: number; n: number; seconds: number }> = {}
+  const score: Record<string, { passed: number; n: number; seconds: number }> =
+    {}
   let passed = 0
   let seconds = 0
   for (let run = 1; run <= runs; run++) {
@@ -326,7 +581,9 @@ export async function runSuite(
       try {
         ;({ steps, opening } = await once(c))
       } catch (error) {
-        steps = [{ kind: "error", text: String((error as Error)?.message ?? error) }]
+        steps = [
+          { kind: "error", text: String((error as Error)?.message ?? error) }
+        ]
       }
       const took = (performance.now() - start) / 1000
       const ok = passes(c, steps)
@@ -339,11 +596,22 @@ export async function runSuite(
         passed++
       }
       // An opening turn's replies come first, marked, before the turn that's scored.
-      const before = opening && opening !== steps ? opening.map((reply) => `opening ${brief(reply)}`) : []
-      log(`CASE ${c.name} run ${run}: ${ok ? "PASS" : "FAIL"} ${took.toFixed(1)}s || ${[...before, ...steps.map(brief)].join(" || ")}`)
+      const before =
+        opening && opening !== steps
+          ? opening.map((reply) => `opening ${brief(reply)}`)
+          : []
+      log(
+        `CASE ${c.name} run ${run}: ${ok ? "PASS" : "FAIL"} ${took.toFixed(1)}s || ${[...before, ...steps.map(brief)].join(" || ")}`
+      )
     }
   }
-  const summary = { model: label, passed, total: runs * cases.length, seconds: Math.round(seconds * 10) / 10, cases: score }
+  const summary = {
+    model: label,
+    passed,
+    total: runs * cases.length,
+    seconds: Math.round(seconds * 10) / 10,
+    cases: score
+  }
   log(`SUMMARY ${JSON.stringify(summary)}`)
   return summary
 }

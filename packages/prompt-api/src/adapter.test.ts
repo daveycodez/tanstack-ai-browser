@@ -1553,18 +1553,145 @@ test("a call to a tool the step doesn't offer is text, not a call", async () => 
   const chunks = await run({ tools: [weather] })
   assert.ok(!chunks.some((c) => c.type.startsWith("TOOL_CALL")))
   assert.equal(chunks.at(-1)?.finishReason, "stop")
+})
 
-  control.pieces = [
-    '```tool_call\n{"name": "get_weather", "arguments": {}}\n```'
+const clock = {
+  name: "clock",
+  description: "The time in a timezone",
+  inputSchema: {
+    type: "object",
+    properties: { timezone: { type: "string" } },
+    required: ["timezone"]
+  }
+}
+/** The schema `responseConstraint` holds a call to `tool` to. */
+const callTo = (tool: { name: string; inputSchema: object }) => ({
+  type: "object",
+  properties: {
+    name: { type: "string", enum: [tool.name] },
+    arguments: tool.inputSchema
+  },
+  required: ["name", "arguments"],
+  additionalProperties: false
+})
+
+test("a named tool must be called: the reply is the call, held to that tool's schema, and only that tool is shown", async () => {
+  control.answers = [
+    ['{"name": "clock", ', '"arguments": {"timezone": "Asia/Tokyo"}}']
   ]
-  const forced = await run({
-    tools: [weather, { ...weather, name: "clock" }],
+  const chunks = await run({
+    tools: [weather, clock],
     toolChoice: { type: "tool", name: "clock" }
   })
-  assert.ok(
-    !forced.some((c) => c.type.startsWith("TOOL_CALL")),
-    "only the chosen tool"
+  assert.deepEqual(typesOf(chunks), [
+    "RUN_STARTED",
+    "TOOL_CALL_START",
+    "TOOL_CALL_ARGS",
+    "TOOL_CALL_END",
+    "RUN_FINISHED"
+  ])
+  const call = chunks.find((c) => c.type === "TOOL_CALL_END")
+  assert.equal(call?.toolCallName, "clock")
+  assert.deepEqual(call?.input, { timezone: "Asia/Tokyo" })
+  assert.equal(chunks.at(-1)?.finishReason, "tool_calls")
+  const [reply] = control.prompts
+  assert.deepEqual(reply.options.responseConstraint, callTo(clock))
+  assert.equal(reply.options.omitResponseConstraintInput, true)
+  const system = JSON.stringify(control.creates[0])
+  assert.match(system, /clock/)
+  assert.doesNotMatch(system, /get_weather/, "only the chosen tool is shown")
+})
+
+test("toolChoice required: a call to any of the tools, held to their schemas; the reply's clone doesn't go on as the thread's session", async () => {
+  const adapter = promptApiText("text")
+  control.answers = [
+    ['{"name": "get_weather", "arguments": {"city": "Paris"}}']
+  ]
+  const chunks = await step(
+    adapter,
+    [{ role: "user", content: "Weather in Paris?" }],
+    {
+      tools: [weather, clock],
+      toolChoice: "required"
+    }
   )
+  const call = chunks.find((c) => c.type === "TOOL_CALL_END")
+  assert.equal(call?.toolCallName, "get_weather")
+  assert.deepEqual(call?.input, { city: "Paris" })
+  assert.ok(!chunks.some((c) => c.type === "TEXT_MESSAGE_CONTENT"))
+  assert.deepEqual(control.prompts[0].options.responseConstraint, {
+    anyOf: [callTo(weather), callTo(clock)]
+  })
+  assert.ok(
+    control.ended.includes(control.clones[0]),
+    "the clone holds the call as JSON: the next step sends it"
+  )
+  // Without a toolChoice that must call, the reply is free text again.
+  await step(
+    adapter,
+    [
+      { role: "user", content: "Weather in Paris?" },
+      {
+        role: "assistant",
+        content: "",
+        toolCalls: [
+          {
+            id: "c1",
+            type: "function",
+            function: { name: "get_weather", arguments: '{"city":"Paris"}' }
+          }
+        ]
+      },
+      { role: "tool", toolCallId: "c1", content: '{"temperature":20}' }
+    ],
+    { tools: [weather, clock] }
+  )
+  assert.equal("responseConstraint" in control.prompts[1].options, false)
+})
+
+test("a call the step must make that the cap stops is no call", async () => {
+  control.answers = [['{"name": ', '"get_weather", ', '"arguments": {}}']]
+  const chunks = await run({
+    tools: [weather],
+    toolChoice: "required",
+    modelOptions: { maxOutputTokens: 2 }
+  })
+  assert.ok(!chunks.some((c) => c.type.startsWith("TOOL_CALL")))
+  assert.ok(!chunks.some((c) => c.type === "TEXT_MESSAGE_CONTENT"))
+  assert.equal(chunks.at(-1)?.finishReason, "length")
+})
+
+test("with reasoning high, a call the step must make comes after its notes", async () => {
+  control.drafts = [["Needs ", "the ", "weather."]]
+  control.answers = [
+    ['{"name": "get_weather", "arguments": {"city": "Paris"}}']
+  ]
+  const chunks = await run({
+    reasoning: { level: "high", summary: true },
+    tools: [weather],
+    toolChoice: "required"
+  })
+  assert.equal(
+    chunks
+      .filter((c) => c.type === "REASONING_MESSAGE_CONTENT")
+      .map((c) => c.delta)
+      .join(""),
+    "Needs the weather."
+  )
+  const types = typesOf(chunks)
+  assert.ok(types.indexOf("REASONING_END") < types.indexOf("TOOL_CALL_START"))
+  assert.equal("responseConstraint" in control.prompts[0].options, false)
+  assert.deepEqual(
+    control.prompts[1].options.responseConstraint,
+    callTo(weather)
+  )
+})
+
+test("with the browser's own tool use, toolChoice required isn't held to a schema: the browser's tool use decides", async () => {
+  await withToolUse(async () => {
+    await run({ tools: [weather], toolChoice: "required" })
+    assert.equal("responseConstraint" in control.prompts[0].options, false)
+  })
 })
 
 /** Every chunk of these steps, run at the same time. */

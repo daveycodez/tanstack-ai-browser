@@ -4,12 +4,28 @@ import { createRequire } from "node:module"
 import { test } from "node:test"
 import { fileURLToPath } from "node:url"
 
-const { build } = createRequire(new URL("../../packages/prompt-api/package.json", import.meta.url))("esbuild")
-const bundle = await build({ entryPoints: [fileURLToPath(new URL("./suite.ts", import.meta.url))], bundle: true, format: "esm", platform: "node", write: false, logLevel: "silent" })
-const { runSuite } = await import(`data:text/javascript;base64,${Buffer.from(bundle.outputFiles[0].text).toString("base64")}`)
+const { build } = createRequire(
+  new URL("../../packages/prompt-api/package.json", import.meta.url)
+)("esbuild")
+const bundle = await build({
+  entryPoints: [fileURLToPath(new URL("./suite.ts", import.meta.url))],
+  bundle: true,
+  format: "esm",
+  platform: "node",
+  write: false,
+  logLevel: "silent"
+})
+const { runSuite } = await import(
+  `data:text/javascript;base64,${Buffer.from(bundle.outputFiles[0].text).toString("base64")}`
+)
 
 const text = (delta) => ({ type: "TEXT_MESSAGE_CONTENT", delta })
-const call = (toolCallId, toolCallName, input) => ({ type: "TOOL_CALL_END", toolCallId, toolCallName, input })
+const call = (toolCallId, toolCallName, input) => ({
+  type: "TOOL_CALL_END",
+  toolCallId,
+  toolCallName,
+  input
+})
 /** An adapter whose replies come from `reply(options)`: a list of events. */
 const adapterOf = (reply) => ({
   model: "fake",
@@ -19,7 +35,13 @@ const adapterOf = (reply) => ({
 })
 const run = (adapter, cases, extra = {}) => {
   const lines = []
-  return runSuite(adapter, { runs: 1, cases, label: "fake", log: (line) => lines.push(line), ...extra }).then((summary) => ({ summary, lines }))
+  return runSuite(adapter, {
+    runs: 1,
+    cases,
+    label: "fake",
+    log: (line) => lines.push(line),
+    ...extra
+  }).then((summary) => ({ summary, lines }))
 }
 
 test("every tool call of a reply gets its result before the model goes on", async () => {
@@ -29,14 +51,26 @@ test("every tool call of a reply gets its result before the model goes on", asyn
       requests.push(messages)
       return messages.some((m) => m.role === "tool")
         ? [text("It is 9:52 in Tokyo.")]
-        : [call("a", "get_current_time", { timezone: "Asia/Tokyo" }), call("b", "convert_time", { time: "09:52" })]
+        : [
+            call("a", "get_current_time", { timezone: "Asia/Tokyo" }),
+            call("b", "convert_time", { time: "09:52" })
+          ]
     }),
     ["time"]
   )
   assert.equal(summary.passed, 1)
   const [, second] = requests
-  assert.deepEqual(second.at(-3).toolCalls.map((c) => c.id), ["a", "b"])
-  assert.deepEqual(second.slice(-2).map((m) => [m.role, m.toolCallId]), [["tool", "a"], ["tool", "b"]])
+  assert.deepEqual(
+    second.at(-3).toolCalls.map((c) => c.id),
+    ["a", "b"]
+  )
+  assert.deepEqual(
+    second.slice(-2).map((m) => [m.role, m.toolCallId]),
+    [
+      ["tool", "a"],
+      ["tool", "b"]
+    ]
+  )
 })
 
 test("a reply that never comes ends at the step's limit, with the adapter told to stop both ways", async () => {
@@ -58,15 +92,25 @@ test("a reply that never comes ends at the step's limit, with the adapter told t
 })
 
 test("a reply of nothing is not an answer", async () => {
-  const { summary } = await run(adapterOf(() => []), ["hello"])
+  const { summary } = await run(
+    adapterOf(() => []),
+    ["hello"]
+  )
   assert.equal(summary.passed, 0)
-  const answered = await run(adapterOf(() => [text("Hello!")]), ["hello"])
+  const answered = await run(
+    adapterOf(() => [text("Hello!")]),
+    ["hello"]
+  )
   assert.equal(answered.summary.passed, 1)
 })
 
 test("local weather passes only after the location's result, not on a guessed city", async () => {
   const guessed = await run(
-    adapterOf(({ messages }) => (messages.some((m) => m.role === "tool") ? [text("It's 61 degrees.")] : [call("w", "get_weather_by_city", { city: "Long Beach" })])),
+    adapterOf(({ messages }) =>
+      messages.some((m) => m.role === "tool")
+        ? [text("It's 61 degrees.")]
+        : [call("w", "get_weather_by_city", { city: "Long Beach" })]
+    ),
     ["weather-here"],
     { tools: "lofi-agent" }
   )
@@ -84,4 +128,75 @@ test("local weather passes only after the location's result, not on a guessed ci
     { tools: "lofi-agent" }
   )
   assert.equal(located.summary.passed, 1)
+})
+
+test("the time passes only from a call for Tokyo: the fixed result after another timezone isn't the model's", async () => {
+  const askedFor = (timezone) =>
+    adapterOf(({ messages }) =>
+      messages.some((m) => m.role === "tool")
+        ? [text("It is 9:52 in Tokyo.")]
+        : [call("t", "get_current_time", { timezone })]
+    )
+  assert.equal(
+    (await run(askedFor("America/New_York"), ["time"])).summary.passed,
+    0
+  )
+  assert.equal((await run(askedFor("Asia/Tokyo"), ["time"])).summary.passed, 1)
+  const converted = adapterOf(({ messages }) =>
+    messages.some((m) => m.role === "tool")
+      ? [text("It is 9:52 in Tokyo.")]
+      : [
+          call("c", "convert_time", {
+            source_timezone: "America/Los_Angeles",
+            time: "16:52",
+            target_timezone: "Asia/Tokyo"
+          })
+        ]
+  )
+  assert.equal((await run(converted, ["time"])).summary.passed, 1)
+})
+
+test("an optional call must be right too: calculate with other numbers fails, even with the right answer after", async () => {
+  const calculated = (expression) =>
+    adapterOf(({ messages }) =>
+      messages.some((m) => m.role === "tool")
+        ? [text("It's 391.")]
+        : [call("m", "calculate", { expression })]
+    )
+  assert.equal(
+    (await run(calculated("17 + 23"), ["math-after-greeting"])).summary.passed,
+    0
+  )
+  assert.equal(
+    (await run(calculated("17 * 23"), ["math-after-greeting"])).summary.passed,
+    1
+  )
+  assert.equal(
+    (
+      await run(
+        adapterOf(() => [text("391")]),
+        ["math-after-greeting"]
+      )
+    ).summary.passed,
+    1,
+    "no call is fine"
+  )
+})
+
+test("a case's first-step options go to its first step only", async () => {
+  const choices = []
+  const { summary } = await run(
+    adapterOf(({ messages, toolChoice }) => {
+      choices.push(toolChoice)
+      return messages.some((m) => m.role === "tool")
+        ? [text("It is 9:52 in Tokyo.")]
+        : [call("t", "get_current_time", { timezone: "Asia/Tokyo" })]
+    }),
+    ["time-named"]
+  )
+  assert.equal(summary.passed, 1)
+  assert.deepEqual(choices, [
+    { type: "tool", name: "get_current_time" },
+    undefined
+  ])
 })
