@@ -636,7 +636,8 @@ export class MlKitTextAdapter extends BaseTextAdapter<
       }
       // ML Kit can send thinking after the answer's first piece (on a Pixel 10 Pro, its last
       // chunk). With thinking on, that piece waits for the event after it, so thinking sent
-      // just after it still comes before the answer.
+      // just after it still comes before the answer. The answer also waits while thinking
+      // is held back, as maybe a call's text or the start of its label, until that's known.
       let answering = false
       let first = ""
       for (;;) {
@@ -644,11 +645,11 @@ export class MlKitTextAdapter extends BaseTextAdapter<
         if (event.type === "thought") {
           yield* reasoningEvents(thought(thinking.push(event.text)))
         } else if (event.type === "delta") {
-          const piece = answer.push(event.text)
-          if (settings.enableThinking && !answering) {
-            first = piece
-          } else {
-            yield* textEvents(first + piece)
+          first += answer.push(event.text)
+          const unsure =
+            thinking.holding || (!!opening && opening !== THOUGHT_LABEL)
+          if (!settings.enableThinking || (answering && !unsure)) {
+            yield* textEvents(first)
             first = ""
           }
           answering = true

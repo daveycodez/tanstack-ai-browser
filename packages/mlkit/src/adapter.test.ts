@@ -854,6 +854,49 @@ test("with thinking on, thinking that starts after the answer's first piece stil
   assert.equal(textIn(chunks), "Hi!")
 })
 
+test("thinking held back until the end, as maybe a call's text, still comes before the answer", async () => {
+  native.replies = [
+    [
+      { type: "thought", text: "Mention <ctrl42> as an example." },
+      { type: "delta", text: "Hi" },
+      { type: "delta", text: "!" },
+      { type: "done", text: "Hi!", finishReason: "stop" }
+    ],
+    // Thinking that might be the start of its label, until the end.
+    [
+      { type: "thought", text: "thou" },
+      { type: "delta", text: "Hi" },
+      { type: "delta", text: "!" },
+      { type: "done", text: "Hi!", finishReason: "stop" }
+    ]
+  ]
+  const adapter = mlkitText({ native })
+  const expected = [
+    "RUN_STARTED",
+    "REASONING_START",
+    "REASONING_MESSAGE_START",
+    "REASONING_MESSAGE_CONTENT",
+    "REASONING_MESSAGE_CONTENT",
+    "REASONING_MESSAGE_END",
+    "REASONING_END",
+    "TEXT_MESSAGE_START",
+    "TEXT_MESSAGE_CONTENT",
+    "TEXT_MESSAGE_END",
+    "RUN_FINISHED"
+  ]
+  const chunks = await run(adapter, { reasoning: { level: "high" } })
+  assert.deepEqual(typesOf(chunks), expected)
+  assert.equal(reasoningIn(chunks), "Mention <ctrl42> as an example.")
+  assert.equal(textIn(chunks), "Hi!")
+  const label = await run(adapter, { reasoning: { level: "high" } })
+  assert.deepEqual(
+    typesOf(label),
+    expected.filter((type, i) => i !== 4)
+  )
+  assert.equal(reasoningIn(label), "thou")
+  assert.equal(textIn(label), "Hi!")
+})
+
 test("a response that fails keeps the answer it had, held or not, and ends its blocks before the error", async () => {
   native.replies = [
     [
