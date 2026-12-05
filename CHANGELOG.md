@@ -1,3 +1,33 @@
+## 0.3.7 (2026-12-05)
+
+### 🩹 Fixes
+
+- **afm:** let the notes' response call tools, so AFM 3 Core doesn't write calls with control tokens ([643937f](https://github.com/daveycodez/tanstack-ai-browser/commit/643937f))
+- **afm:** take control tokens out of the notes and out of tool call arguments ([22e2391](https://github.com/daveycodez/tanstack-ai-browser/commit/22e2391))
+- **afm:** repair control tokens only where the notes leaked them, in structured answers' notes too, and keep the repaired call in the session ([a5469a4](https://github.com/daveycodez/tanstack-ai-browser/commit/a5469a4))
+- **afm:** keep call values the conversation holds, and rebuild the session where a repaired call can't be written after its results ([1de677b](https://github.com/daveycodez/tanstack-ai-browser/commit/1de677b))
+- **afm:** keep values in a tool's JSON result, hold a waiting session while the native side is asked, and rebuild where it can't rewrite calls ([c990fa9](https://github.com/daveycodez/tanstack-ai-browser/commit/c990fa9))
+- **afm:** keep paths in a tool's JSON keys, and keep only the control tokens the conversation holds ([b4c7186](https://github.com/daveycodez/tanstack-ai-browser/commit/b4c7186))
+- **afm:** keep a wrapped value the conversation holds, and walk a conversation's JSON without recursion ([d6815e2](https://github.com/daveycodez/tanstack-ai-browser/commit/d6815e2))
+- **afm:** take a wrapper off a value the conversation holds even with its own tokens, and keep values from the system prompt and tool schemas ([9d3a0f9](https://github.com/daveycodez/tanstack-ai-browser/commit/9d3a0f9))
+- **afm:** take a wrapper off a call's value only where the notes show it, and keep values from tool descriptions ([d4c9b3f](https://github.com/daveycodez/tanstack-ai-browser/commit/d4c9b3f))
+- **afm:** repair only the tokens the notes leaked, and a wrapper only where the notes draft it as a call's delimiters ([9d40ab9](https://github.com/daveycodez/tanstack-ai-browser/commit/9d40ab9))
+- **afm:** match a drafted wrapper in a call to the same tool at the same whole key, and read a value's marker from the notes' tokens ([9b79371](https://github.com/daveycodez/tanstack-ai-browser/commit/9b79371))
+- **afm:** read the notes' drafted calls into argument paths, and repair an empty string drafted so ([5464415](https://github.com/daveycodez/tanstack-ai-browser/commit/5464415))
+- **afm:** read drafted calls only outside strings, and quoted values through their closing quote ([5881ec2](https://github.com/daveycodez/tanstack-ai-browser/commit/5881ec2))
+- **afm:** a string the notes never close holds the rest of them ([f7565d3](https://github.com/daveycodez/tanstack-ai-browser/commit/f7565d3))
+- **afm:** read each step's notes apart for drafted calls ([3a6fe89](https://github.com/daveycodez/tanstack-ai-browser/commit/3a6fe89))
+- **afm:** check a call only against the notes of the step that made it ([9ce6bd3](https://github.com/daveycodez/tanstack-ai-browser/commit/9ce6bd3))
+- **afm:** repair at most one call of a batch with each drafted call ([3eee12c](https://github.com/daveycodez/tanstack-ai-browser/commit/3eee12c))
+- **afm:** take a draft for a call only where its other strings agree ([1048ad3](https://github.com/daveycodez/tanstack-ai-browser/commit/1048ad3))
+- **afm:** check a draft's other values, and let a clean call take one draft ([40b3c39](https://github.com/daveycodez/tanstack-ai-browser/commit/40b3c39))
+- **afm:** compare drafted values with their types, and assign drafts across the batch ([6414563](https://github.com/daveycodez/tanstack-ai-browser/commit/6414563))
+- **afm:** leave values no draft supports as written, and search unrelated calls apart ([174d7f5](https://github.com/daveycodez/tanstack-ai-browser/commit/174d7f5))
+
+### ❤️ Thank You
+
+- daveycodez
+
 ## 0.3.6 (2026-12-04)
 
 ### 🩹 Fixes
