@@ -1693,6 +1693,36 @@ test("where a session's own conversation can be changed (iOS/macOS 27), the draf
   assert.equal(editing.named("availability").length, 1)
 })
 
+test("with trimThinking false the turn's notes stay in the session: no rewrite, and the next turn goes on in it", async () => {
+  const editing = new EditingNative()
+  editing.replies = [
+    NOTES,
+    REPLY,
+    [{ type: "done", text: "Tomorrow now." }],
+    [{ type: "done", text: "Rain." }]
+  ]
+  const adapter = afmText({ native: editing, trimThinking: false })
+  const chunks = await run(adapter, high)
+  assert.equal(reasoningIn(chunks), "Needs the weather.")
+  assert.equal(textIn(chunks), "Hello there")
+  await run(adapter, {
+    ...high,
+    messages: [
+      ...asked,
+      { role: "assistant", content: "Hello there" },
+      user("And tomorrow?")
+    ]
+  })
+  assert.equal(editing.named("rewriteTurn").length, 0)
+  assert.equal(editing.named("trimTranscript").length, 0)
+  assert.equal(editing.named("createSession").length, 1)
+  assert.equal(editing.named("deleteSession").length, 0)
+  assert.equal(
+    (editing.named("respond") as Array<Respond>)[3].prompt,
+    "And tomorrow?"
+  )
+})
+
 test("a tool's results get notes of their own (iOS/macOS 27): drafted in a session made for them, holding the conversation, then handed to the waiting response after the result", async () => {
   const editing = new EditingNative()
   editing.replies = [

@@ -95,6 +95,15 @@ export type AfmConfig = {
    * the prompt should name them. A request's `modelOptions` overrides it.
    */
   includeSchemaInPrompt?: boolean
+  /**
+   * Whether a thinking turn's notes come out of the session once its reply is
+   * done (`chat({ reasoning })`): true by default. A later turn then reads the
+   * conversation as a chat history without reasoning does. Taking them out
+   * changes the session's conversation, which costs its cache: the next turn
+   * reads it all again (on a Mac, its notes started about a quarter second
+   * later than with them left in). False leaves them in.
+   */
+  trimThinking?: boolean
 }
 
 /** Per-call `modelOptions`: the response's sampling and length, and the guardrails. */
@@ -451,7 +460,10 @@ export class AfmTextAdapter extends BaseTextAdapter<
     this.guardrails = config.guardrails
     this.sampling = config.sampling
     this.includeSchemaInPrompt = config.includeSchemaInPrompt
+    this.trimThinking = config.trimThinking ?? true
   }
+
+  private readonly trimThinking: boolean
 
   private readonly sampling: AfmSampling | undefined
   private abilities: Promise<{ edits: boolean; restores: boolean }> | undefined
@@ -1131,8 +1143,9 @@ export class AfmTextAdapter extends BaseTextAdapter<
           const handedSome = thread.handed.size > 0
           thread.thought = undefined
           thread.handed.clear()
-          // (A session no thread keeps ends with the step: nothing to take out of it.)
-          if (step.kept && (prompts > 0 || handedSome)) {
+          // (A session no thread keeps ends with the step: nothing to take out of it. With `trimThinking` false
+          // they stay, and the session keeps its cache.)
+          if (this.trimThinking && step.kept && (prompts > 0 || handedSome)) {
             const rewritten =
               (!handedSome || (await this.restoresToolOutputs())) &&
               (await this.native

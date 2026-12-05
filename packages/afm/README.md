@@ -130,8 +130,10 @@ Before, the response was ended at its calls and the thread's own session was ask
 
 The notes stay in the session while the turn goes on, so its later steps read them. Once the reply is done, all of the turn's thinking comes out: the transcript holds the message as the user sent it, the tool calls and their results as the tools gave them, and the reply, so a later turn doesn't read earlier notes.
 
-- **iOS/macOS 27**: the session's transcript is set, and what it read before the message stays cached (on a Mac, 1,787 of the next turn's 1,840 tokens, measured when the notes at a message came out before the reply).
+- **iOS/macOS 27**: the session's transcript is set. That costs its cache: on a Mac, the next turn's notes started no sooner than in a new session holding the conversation, and about a quarter second later than with the notes left in (without thinking, a kept session started its next turn 0.4 to 1 s sooner than a new one).
 - **Before 27**: a new session takes the old one's place and is prewarmed. After a second and a half it answers as fast as the old one (an iPad on iOS 26, a 2,700-token conversation: 0.76 s to the first token); a message sent sooner waits for the rest of the reading (2.2 s if sent at once).
+
+`trimThinking: false` (an adapter option; true by default) leaves the notes in: a later turn reads earlier turns' notes, and the session keeps its cache.
 
 `budgetTokens` caps the notes, and a budget of 0 is no thinking. `maximumResponseTokens` covers the notes and the reply together. The notes' tokens are in the step's usage, as `completionTokensDetails.reasoningTokens`.
 
