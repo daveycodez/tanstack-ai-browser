@@ -81,7 +81,15 @@ const samePath = (a: Path, b: Path) =>
 type Drafted = { path: Path; n: string; inner: string }
 
 /** A call the notes draft: its tool and the strings it holds. */
-type DraftedCall = { tool: string; strings: Array<Drafted> }
+/** A drafted value that isn't a token-delimited string (`id:1`, `done:true`, `"Smith, Alice"`), as it reads. */
+type Scalar = { path: Path; text: string }
+
+/** A call the notes draft: its tool, the strings it holds, and its other values. */
+type DraftedCall = {
+  tool: string
+  strings: Array<Drafted>
+  scalars: Array<Scalar>
+}
 
 /**
  * The calls the notes draft in the framework's call format,
@@ -96,6 +104,7 @@ function drafted(notes: string): Array<DraftedCall> {
   const start = /(?<![\w.-])([\w.-]+)\s*\{/g
   for (let match = start.exec(notes); match; match = start.exec(notes)) {
     const strings: Array<Drafted> = []
+    const scalars: Array<Scalar> = []
     let at = match.index + match[0].length
     const spaces = () => {
       while (at < notes.length && /\s/.test(notes[at])) at += 1
@@ -146,14 +155,26 @@ function drafted(notes: string): Array<DraftedCall> {
         }
       } else if (notes[at] === '"') {
         // A quoted value, read through its closing quote: commas and braces in it are its own.
+        const begin = at
         at += 1
         while (at < notes.length && notes[at] !== '"')
           at += notes[at] === "\\" ? 2 : 1
         if (at >= notes.length) fail()
         at += 1
+        const quoted = notes.slice(begin, at)
+        let text = quoted.slice(1, -1)
+        try {
+          text = JSON.parse(quoted) as string
+        } catch {
+          // Not JSON's escapes: as written.
+        }
+        scalars.push({ path, text })
       } else {
         // Another value: a number, true, a word.
+        const begin = at
         while (at < notes.length && !/[,}\]]/.test(notes[at])) at += 1
+        const text = notes.slice(begin, at).trim()
+        if (text) scalars.push({ path, text })
       }
     }
     const object = (path: Path): void => {
@@ -196,7 +217,7 @@ function drafted(notes: string): Array<DraftedCall> {
     } catch {
       // What was read before stays.
     }
-    found.push({ tool: match[1], strings })
+    found.push({ tool: match[1], strings, scalars })
     start.lastIndex = Math.max(start.lastIndex, at)
   }
   return found
@@ -338,7 +359,9 @@ export function argumentsWithoutControlTokens(
  * for at most one call. A call that already holds a draft's strings as drafted
  * takes that draft first. A draft is a call's only where repairing the call
  * with it leaves every string the draft holds as drafted, so a draft whose
- * subject is another doesn't repair the call's recipient. A draft another call
+ * subject is another doesn't repair the call's recipient, and its other values
+ * (a record's `id:1`) hold too. A call written as several drafts takes only
+ * the one that writes the most of its values. A draft another call
  * could be repaired to as well repairs neither, and a call that two different
  * drafts would repair stays as the model wrote it. So `save{name:<ctrl46>report<ctrl46>}` drafted once, with
  * the calls `report` and `ctrl46reportctrl46`, leaves the second as written.
@@ -358,7 +381,8 @@ export function callsWithoutControlTokens(
     if (!draft.strings.length) continue
     const key = JSON.stringify([
       draft.tool,
-      draft.strings.map((string) => JSON.stringify(string)).sort()
+      draft.strings.map((string) => JSON.stringify(string)).sort(),
+      draft.scalars.map((scalar) => JSON.stringify(scalar)).sort()
     ])
     const kind = kinds.get(key)
     if (kind) kind.left += 1
@@ -383,25 +407,43 @@ export function callsWithoutControlTokens(
   const kindsOf = calls.map(
     () => [] as Array<{ draft: DraftedCall; left: number }>
   )
+  // Whether arguments hold every value a draft writes: its strings, and its other values (a record's id).
+  const agrees = (draft: DraftedCall, args: unknown) =>
+    draft.strings.every((string) => {
+      const value = at(args, string.path)
+      // A drafted string that holds a token of its own reaches the call without the leaked ones.
+      return (
+        value === string.inner ||
+        value === withoutControlTokens(string.inner, turn.tokens)
+      )
+    }) &&
+    draft.scalars.every((scalar) => {
+      const value = at(args, scalar.path)
+      return typeof value === "string"
+        ? value === scalar.text
+        : typeof value === "number"
+          ? value === Number(scalar.text)
+          : (typeof value === "boolean" || value === null) &&
+            String(value) === scalar.text
+    })
+  const size = (draft: DraftedCall) =>
+    draft.strings.length + draft.scalars.length
   for (const [index, call] of calls.entries()) {
-    for (const kind of kinds.values()) {
-      if (kind.draft.tool !== call.name) continue
-      // Written as drafted: this call followed the draft, which no other call takes.
-      const agrees = (args: unknown) =>
-        kind.draft.strings.every((draft) => {
-          const value = at(args, draft.path)
-          // A drafted string that holds a token of its own reaches the call without the leaked ones.
-          return (
-            value === draft.inner ||
-            value === withoutControlTokens(draft.inner, turn.tokens)
-          )
-        })
-      if (agrees(parsed[index])) kind.left -= 1
-      else {
-        const repaired = repair(call, kind.draft.strings)
-        if (repaired !== bare[index] && agrees(parse(repaired)))
-          kindsOf[index].push(kind)
-      }
+    const ofTool = [...kinds.values()].filter(
+      (kind) => kind.draft.tool === call.name
+    )
+    // Written as drafted: this call followed the draft, which no other call takes. A call that holds
+    // several drafts' values took the one that writes the most of them (each one that writes as many).
+    const clean = ofTool.filter((kind) => agrees(kind.draft, parsed[index]))
+    if (clean.length) {
+      const most = Math.max(...clean.map((kind) => size(kind.draft)))
+      for (const kind of clean) if (size(kind.draft) === most) kind.left -= 1
+      continue
+    }
+    for (const kind of ofTool) {
+      const repaired = repair(call, kind.draft.strings)
+      if (repaired !== bare[index] && agrees(kind.draft, parse(repaired)))
+        kindsOf[index].push(kind)
     }
   }
   return calls.map((call, index) => {

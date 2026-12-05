@@ -2499,8 +2499,8 @@ test("the notes' drafted calls are read outside strings: an example inside one i
       "a quoted value with an escaped quote",
       "Save report for Alice",
       'save{owner:"Alice \\"Al\\", Smith",name:<ctrl46>report<ctrl46>}',
-      { owner: "Alice", name: "ctrl46reportctrl46" },
-      { owner: "Alice", name: "report" }
+      { owner: 'Alice "Al", Smith', name: "ctrl46reportctrl46" },
+      { owner: 'Alice "Al", Smith', name: "report" }
     ]
   ] as const) {
     const editing = new EditingNative()
@@ -2689,6 +2689,63 @@ test("two drafted emails to one recipient: each call is repaired with the draft 
       { to: "alice@example.com", subject: "Tuesday" }
     ]
   )
+})
+
+test("a draft for another record, or one a clean call already followed, doesn't repair a call", async () => {
+  const tool = (name: string, keys: Array<string>) => ({
+    name,
+    description: name,
+    inputSchema: {
+      type: "object",
+      properties: Object.fromEntries(keys.map((key) => [key, {}]))
+    }
+  })
+  for (const [notes, calls, asked, expected, tools] of [
+    [
+      "update{id:1,title:<ctrl46>report<ctrl46>}",
+      ['{"id":2,"title":"ctrl46reportctrl46"}'],
+      "Title record 2 ctrl46reportctrl46",
+      [{ id: 2, title: "ctrl46reportctrl46" }],
+      [tool("update", ["id", "title"])]
+    ],
+    [
+      "send_email{to:<ctrl46>alice@example.com<ctrl46>} send_email{to:<ctrl46>alice@example.com<ctrl46>,subject:<ctrl46>Monday<ctrl46>}",
+      [
+        '{"to":"alice@example.com","subject":"Monday"}',
+        '{"to":"ctrl46alice@example.comctrl46","subject":"Tuesday"}'
+      ],
+      "Email Alice about Monday, and about Tuesday",
+      [
+        { to: "alice@example.com", subject: "Monday" },
+        { to: "alice@example.com", subject: "Tuesday" }
+      ],
+      [tool("send_email", ["to", "subject"])]
+    ]
+  ] as const) {
+    const editing = new EditingNative()
+    editing.replies = [
+      [{ type: "done", text: notes }],
+      [
+        {
+          type: "toolCalls",
+          calls: calls.map((args, i) => ({
+            id: `c${i}`,
+            name: tools[0].name,
+            arguments: args
+          }))
+        }
+      ]
+    ]
+    const chunks = await run(afmText({ native: editing }), {
+      ...high,
+      tools: [...tools],
+      messages: [user(asked)]
+    })
+    assert.deepEqual(
+      chunks.filter((c) => c.type === "TOOL_CALL_END").map((c) => c.input),
+      expected
+    )
+  }
 })
 
 // A step that takes a session another step holds waits on it forever: the timeout fails the test instead.

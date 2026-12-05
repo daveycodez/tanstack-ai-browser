@@ -267,3 +267,63 @@ test("a draft repairs a call of a batch only where its other strings agree, and 
     "the same draft with its keys in another order: drafted twice"
   )
 })
+
+test("a draft's other values must hold too, and a clean call takes only the draft that writes the most of it", () => {
+  const none = () => false
+  const update = (id: number, title: string) => ({
+    name: "update",
+    arguments: JSON.stringify({ id, title })
+  })
+  const notes = ["update{id:1,title:<ctrl46>report<ctrl46>}"]
+  assert.deepEqual(
+    callsWithoutControlTokens([update(2, "ctrl46reportctrl46")], none, {
+      notes
+    }),
+    ['{"id":2,"title":"ctrl46reportctrl46"}'],
+    "another record's draft"
+  )
+  assert.deepEqual(
+    callsWithoutControlTokens([update(1, "ctrl46reportctrl46")], none, {
+      notes
+    }),
+    ['{"id":1,"title":"report"}'],
+    "the same record's"
+  )
+  assert.deepEqual(
+    callsWithoutControlTokens(
+      [
+        {
+          name: "add",
+          arguments: '{"who":"Smith, Alice","done":true,"tag":"ctrl46xctrl46"}'
+        }
+      ],
+      none,
+      { notes: ['add{who:"Smith, Alice",done:true,tag:<ctrl46>x<ctrl46>}'] }
+    ),
+    ['{"who":"Smith, Alice","done":true,"tag":"x"}'],
+    "quoted values and booleans that hold"
+  )
+  const email = (to: string, subject: string) => ({
+    name: "send_email",
+    arguments: JSON.stringify({ to, subject })
+  })
+  assert.deepEqual(
+    callsWithoutControlTokens(
+      [
+        email("alice@example.com", "Monday"),
+        email("ctrl46alice@example.comctrl46", "Tuesday")
+      ],
+      none,
+      {
+        notes: [
+          "send_email{to:<ctrl46>alice@example.com<ctrl46>} send_email{to:<ctrl46>alice@example.com<ctrl46>,subject:<ctrl46>Monday<ctrl46>}"
+        ]
+      }
+    ),
+    [
+      '{"to":"alice@example.com","subject":"Monday"}',
+      '{"to":"alice@example.com","subject":"Tuesday"}'
+    ],
+    "Monday takes its own draft, leaving the recipient-only one for Tuesday"
+  )
+})
