@@ -897,6 +897,42 @@ test("thinking held back until the end, as maybe a call's text, still comes befo
   assert.equal(textIn(label), "Hi!")
 })
 
+test("a response that fails keeps the thinking and answer it held back, all but a call's text", async () => {
+  native.replies = [
+    [
+      { type: "thought", text: "thou" },
+      { type: "delta", text: "2 <" },
+      { type: "error", code: "busy", message: "Out of quota" }
+    ],
+    [
+      { type: "thought", text: "Done.<ctrl42>call:add_cards{" },
+      { type: "delta", text: "Hi" },
+      { type: "error", code: "busy", message: "Out of quota" }
+    ]
+  ]
+  const adapter = mlkitText({ native })
+  const expected = [
+    "RUN_STARTED",
+    "REASONING_START",
+    "REASONING_MESSAGE_START",
+    "REASONING_MESSAGE_CONTENT",
+    "REASONING_MESSAGE_END",
+    "REASONING_END",
+    "TEXT_MESSAGE_START",
+    "TEXT_MESSAGE_CONTENT",
+    "TEXT_MESSAGE_END",
+    "RUN_ERROR"
+  ]
+  const label = await run(adapter, { reasoning: { level: "high" } })
+  assert.deepEqual(typesOf(label), expected)
+  assert.equal(reasoningIn(label), "thou")
+  assert.equal(textIn(label), "2 <")
+  const call = await run(adapter, { reasoning: { level: "high" } })
+  assert.deepEqual(typesOf(call), expected)
+  assert.equal(reasoningIn(call), "Done.")
+  assert.equal(textIn(call), "Hi")
+})
+
 test("a response that fails keeps the answer it had, held or not, and ends its blocks before the error", async () => {
   native.replies = [
     [

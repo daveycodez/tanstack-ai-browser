@@ -640,6 +640,29 @@ export class MlKitTextAdapter extends BaseTextAdapter<
       // is held back, as maybe a call's text or the start of its label, until that's known.
       let answering = false
       let first = ""
+      /**
+       * Everything held back, thinking first, then the answer, and the end of their blocks.
+       * Text from a call's opening token on stays out where the response made a call, or may
+       * have (`hideCalls`).
+       */
+      const finish = function* (
+        hideCalls: boolean
+      ): Generator<AdapterYieldChunk> {
+        yield* reasoningEvents(thought(thinking.end(hideCalls)))
+        // Thinking that was only the start of its label, after all.
+        if (opening && opening !== THOUGHT_LABEL)
+          yield* reasoningEvents(opening)
+        yield* textEvents(first + answer.end(hideCalls))
+        first = ""
+        yield* closeReasoning()
+        if (text)
+          yield {
+            type: EventType.TEXT_MESSAGE_END,
+            messageId,
+            model,
+            timestamp: timestamp()
+          }
+      }
       for (;;) {
         const event = await queue.next(signal)
         if (event.type === "thought") {
@@ -656,19 +679,7 @@ export class MlKitTextAdapter extends BaseTextAdapter<
         } else if (event.type === "done") {
           ended = true
           const calls = event.toolCalls ?? []
-          yield* reasoningEvents(thought(thinking.end(calls.length > 0)))
-          // Thinking that was only the start of its label, after all.
-          if (opening && opening !== THOUGHT_LABEL)
-            yield* reasoningEvents(opening)
-          yield* textEvents(first + answer.end(calls.length > 0))
-          yield* closeReasoning()
-          if (text)
-            yield {
-              type: EventType.TEXT_MESSAGE_END,
-              messageId,
-              model,
-              timestamp: timestamp()
-            }
+          yield* finish(calls.length > 0)
           yield* callEvents(calls)
           yield {
             type: EventType.RUN_FINISHED,
@@ -686,16 +697,9 @@ export class MlKitTextAdapter extends BaseTextAdapter<
           return
         } else {
           ended = true
-          // The answer so far stays, the piece still waiting too, and its blocks end before the error.
-          yield* textEvents(first)
-          yield* closeReasoning()
-          if (text)
-            yield {
-              type: EventType.TEXT_MESSAGE_END,
-              messageId,
-              model,
-              timestamp: timestamp()
-            }
+          // What came stays, what was held back too, and its blocks end before the error. The
+          // response may have been making a call, so a call's text stays out.
+          yield* finish(true)
           throw Object.assign(new Error(event.message), { code: event.code })
         }
       }
