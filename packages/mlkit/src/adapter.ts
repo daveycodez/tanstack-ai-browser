@@ -11,18 +11,39 @@
  * messages, with earlier calls and their results as ML Kit's own parts.
  */
 import { EventType, normalizeSystemPrompts } from "@tanstack/ai"
-import type { AdapterYieldChunk, ModelMessage, SystemPrompt, TextOptions, Tool } from "@tanstack/ai"
+import type {
+  AdapterYieldChunk,
+  ModelMessage,
+  SystemPrompt,
+  TextOptions,
+  Tool
+} from "@tanstack/ai"
 import { resolveReasoning } from "@tanstack/ai/adapter-internals"
 import { BaseTextAdapter } from "@tanstack/ai/adapters"
-import type { StructuredOutputOptions, StructuredOutputResult } from "@tanstack/ai/adapters"
+import type {
+  StructuredOutputOptions,
+  StructuredOutputResult
+} from "@tanstack/ai/adapters"
 
 import { callTextFilter } from "./call-text.js"
-import { heldSchema, parameterless, withoutUnaskedNulls } from "./held-schema.js"
+import {
+  heldSchema,
+  parameterless,
+  withoutUnaskedNulls
+} from "./held-schema.js"
 import { hasImages, toNativeContents } from "./messages.js"
 import { MLKIT_MODEL_REASONING } from "./model-meta.js"
 import type { MlKitChatModel } from "./model-meta.js"
 import { MlKit } from "./native.js"
-import type { MlKitFeature, MlKitModelConfig, MlKitNative, NativeAvailability, NativeEvent, NativeRequest, NativeSchema } from "./native.js"
+import type {
+  MlKitFeature,
+  MlKitModelConfig,
+  MlKitNative,
+  NativeAvailability,
+  NativeEvent,
+  NativeRequest,
+  NativeSchema
+} from "./native.js"
 import { toNativeSchema } from "./schema.js"
 import { variantOf } from "./variant.js"
 import type { MlKitVariant } from "./variant.js"
@@ -72,7 +93,8 @@ export type MlKitTextModelOptions = {
   includeSchemaInPrompt?: boolean
 }
 
-export type Availability = "unavailable" | "downloadable" | "downloading" | "available"
+export type Availability =
+  "unavailable" | "downloadable" | "downloading" | "available"
 
 type MetadataByModality = {
   text: unknown
@@ -101,7 +123,8 @@ class EventQueue {
     while (this.events.length === 0) {
       signal?.throwIfAborted()
       await new Promise<void>((resolve, reject) => {
-        const abort = () => reject(signal?.reason ?? new DOMException("Aborted", "AbortError"))
+        const abort = () =>
+          reject(signal?.reason ?? new DOMException("Aborted", "AbortError"))
         this.wake = () => {
           signal?.removeEventListener("abort", abort)
           resolve()
@@ -113,15 +136,20 @@ class EventQueue {
   }
 }
 
-function offeredTools(options: Pick<TextOptions, "toolChoice" | "tools">): ReadonlyArray<Tool> {
+function offeredTools(
+  options: Pick<TextOptions, "toolChoice" | "tools">
+): ReadonlyArray<Tool> {
   const { toolChoice, tools = [] } = options
   if (toolChoice === "none") return []
-  if (typeof toolChoice === "object") return tools.filter((tool) => tool.name === toolChoice.name)
+  if (typeof toolChoice === "object")
+    return tools.filter((tool) => tool.name === toolChoice.name)
   return tools
 }
 
 /** The system instruction: the caller's system prompts, as given. */
-const instructionOf = (systemPrompts: ReadonlyArray<SystemPrompt | string> | undefined) =>
+const instructionOf = (
+  systemPrompts: ReadonlyArray<SystemPrompt | string> | undefined
+) =>
   normalizeSystemPrompts(systemPrompts as Array<SystemPrompt> | undefined)
     .map((p) => p.content)
     .filter(Boolean)
@@ -138,7 +166,12 @@ const schemaInstruction = (schema: unknown) =>
 
 /** A structured answer that ran out of tokens: the code the other adapters' capped answers have. */
 const cutOff = () =>
-  Object.assign(new Error("The answer was cut off before it was complete (maxOutputTokens, or the model's own limit)"), { code: "length" })
+  Object.assign(
+    new Error(
+      "The answer was cut off before it was complete (maxOutputTokens, or the model's own limit)"
+    ),
+    { code: "length" }
+  )
 
 /** The word Gemini Nano's thinking opens with, on a line of its own: the channel's name, not a thought. */
 const THOUGHT_LABEL = "thought\n"
@@ -150,10 +183,13 @@ const unfenced = (text: string) => {
 }
 
 let ids = 0
-const nextId = (prefix: string) => `${prefix}_${Date.now().toString(36)}_${(ids++).toString(36)}`
+const nextId = (prefix: string) =>
+  `${prefix}_${Date.now().toString(36)}_${(ids++).toString(36)}`
 
 const signalOf = (options: TextOptions<MlKitTextModelOptions>) =>
-  options.abortController?.signal ?? (options.request as RequestInit | undefined)?.signal ?? undefined
+  options.abortController?.signal ??
+  (options.request as RequestInit | undefined)?.signal ??
+  undefined
 
 const parse = (json: string): unknown => {
   try {
@@ -192,7 +228,10 @@ export class MlKitTextAdapter extends BaseTextAdapter<
     this.native = config.native ?? MlKit
     this.modelConfig =
       config.releaseStage || config.preference
-        ? { ...(config.releaseStage && { releaseStage: config.releaseStage }), ...(config.preference && { preference: config.preference }) }
+        ? {
+            ...(config.releaseStage && { releaseStage: config.releaseStage }),
+            ...(config.preference && { preference: config.preference })
+          }
         : undefined
     this.onDownloadProgress = config.onDownloadProgress
     this.includeSchemaInPrompt = config.includeSchemaInPrompt
@@ -256,8 +295,16 @@ export class MlKitTextAdapter extends BaseTextAdapter<
    * `chat()` doesn't need it once the model is on the device. Aborting
    * `signal` stops this wait, not AICore's download.
    */
-  create(options: { onDownloadProgress?: DownloadProgressCallback; signal?: AbortSignal } = {}): Promise<this> {
-    const listeners = [this.onDownloadProgress, options.onDownloadProgress].filter((l) => !!l)
+  create(
+    options: {
+      onDownloadProgress?: DownloadProgressCallback
+      signal?: AbortSignal
+    } = {}
+  ): Promise<this> {
+    const listeners = [
+      this.onDownloadProgress,
+      options.onDownloadProgress
+    ].filter((l) => !!l)
     const report = (progress: number) => {
       for (const listener of listeners) listener(progress)
     }
@@ -265,7 +312,12 @@ export class MlKitTextAdapter extends BaseTextAdapter<
       options.signal?.throwIfAborted()
       const answer = await this.native.availability(this.modelOption)
       if (answer.status === "unavailable") {
-        throw Object.assign(new Error(`Gemini Nano is unavailable here (${answer.reason ?? "unavailable"})`), { code: answer.reason ?? "unavailable" })
+        throw Object.assign(
+          new Error(
+            `Gemini Nano is unavailable here (${answer.reason ?? "unavailable"})`
+          ),
+          { code: answer.reason ?? "unavailable" }
+        )
       }
       if (answer.status !== "available") {
         await this.listen()
@@ -283,7 +335,14 @@ export class MlKitTextAdapter extends BaseTextAdapter<
       return this
     }
     const stopped = new Promise<never>((_, reject) => {
-      options.signal?.addEventListener("abort", () => reject(options.signal?.reason ?? new DOMException("Aborted", "AbortError")), { once: true })
+      options.signal?.addEventListener(
+        "abort",
+        () =>
+          reject(
+            options.signal?.reason ?? new DOMException("Aborted", "AbortError")
+          ),
+        { once: true }
+      )
     })
     const ready = Promise.race([load(), stopped])
     // Callers may leave it: an unawaited failure isn't an unhandled rejection.
@@ -295,14 +354,28 @@ export class MlKitTextAdapter extends BaseTextAdapter<
    * The tokens ML Kit counts for a conversation's input (its `countTokens()`):
    * the messages, with the system prompts and tools it would be sent with.
    */
-  async countTokens(options: Pick<TextOptions<MlKitTextModelOptions>, "messages" | "systemPrompts" | "tools" | "toolChoice">): Promise<number> {
-    return (await this.native.countTokens(await this.request(options, options.messages))).totalTokens
+  async countTokens(
+    options: Pick<
+      TextOptions<MlKitTextModelOptions>,
+      "messages" | "systemPrompts" | "tools" | "toolChoice"
+    >
+  ): Promise<number> {
+    return (
+      await this.native.countTokens(
+        await this.request(options, options.messages)
+      )
+    ).totalTokens
   }
 
   /** Stops every response streaming now. AICore keeps the model. */
   async destroy(): Promise<void> {
     for (const [requestId, queue] of this.queues) {
-      queue.push({ requestId, type: "error", code: "closed", message: "The adapter was closed" })
+      queue.push({
+        requestId,
+        type: "error",
+        code: "closed",
+        message: "The adapter was closed"
+      })
       void this.native.cancel({ requestId }).catch(() => undefined)
     }
     this.queues.clear()
@@ -313,7 +386,10 @@ export class MlKitTextAdapter extends BaseTextAdapter<
     this.listening ??= this.native.addListener("event", (event) => {
       if (event.type === "download") {
         // Bytes so far of the download's size; under 1 until it's done.
-        if (event.total > 0) this.downloads.get(event.downloadId)?.(Math.min(event.downloaded / event.total, 0.999))
+        if (event.total > 0)
+          this.downloads.get(event.downloadId)?.(
+            Math.min(event.downloaded / event.total, 0.999)
+          )
         return
       }
       this.queues.get(event.requestId)?.push(event)
@@ -326,7 +402,10 @@ export class MlKitTextAdapter extends BaseTextAdapter<
    * instruction, the tools. `signal` stops the download of an image given by URL.
    */
   private async request(
-    options: Pick<TextOptions<MlKitTextModelOptions>, "systemPrompts" | "tools" | "toolChoice">,
+    options: Pick<
+      TextOptions<MlKitTextModelOptions>,
+      "systemPrompts" | "tools" | "toolChoice"
+    >,
     messages: ReadonlyArray<ModelMessage>,
     signal?: AbortSignal
   ): Promise<NativeRequest> {
@@ -340,7 +419,9 @@ export class MlKitTextAdapter extends BaseTextAdapter<
         tools: tools.map((tool) => ({
           name: tool.name,
           description: tool.description ?? "",
-          parameters: toNativeSchema(tool.inputSchema ?? { type: "object", properties: {} })
+          parameters: toNativeSchema(
+            tool.inputSchema ?? { type: "object", properties: {} }
+          )
         }))
       })
     }
@@ -350,10 +431,19 @@ export class MlKitTextAdapter extends BaseTextAdapter<
    * A request's sampling settings and reply length, and thinking as asked
    * (`reasoning`, or `enableThinking` over it) where the answer may have it.
    */
-  private settings(options: TextOptions<MlKitTextModelOptions>, mayThink = true): NonNullable<NativeRequest["options"]> {
-    const { temperature, topK, seed, maxOutputTokens, enableThinking } = options.modelOptions ?? {}
-    const level = resolveReasoning(options.reasoning, MLKIT_MODEL_REASONING[this.model])?.value
-    const thinking = mayThink && (enableThinking ?? (level === undefined ? undefined : level === "true"))
+  private settings(
+    options: TextOptions<MlKitTextModelOptions>,
+    mayThink = true
+  ): NonNullable<NativeRequest["options"]> {
+    const { temperature, topK, seed, maxOutputTokens, enableThinking } =
+      options.modelOptions ?? {}
+    const level = resolveReasoning(
+      options.reasoning,
+      MLKIT_MODEL_REASONING[this.model]
+    )?.value
+    const thinking =
+      mayThink &&
+      (enableThinking ?? (level === undefined ? undefined : level === "true"))
     return {
       ...(temperature !== undefined && { temperature }),
       ...(topK !== undefined && { topK }),
@@ -363,7 +453,9 @@ export class MlKitTextAdapter extends BaseTextAdapter<
     }
   }
 
-  async *chatStream(options: TextOptions<MlKitTextModelOptions>): AsyncIterable<AdapterYieldChunk> {
+  async *chatStream(
+    options: TextOptions<MlKitTextModelOptions>
+  ): AsyncIterable<AdapterYieldChunk> {
     const runId = options.runId ?? nextId("run")
     const { threadId } = options
     const messageId = nextId("msg")
@@ -390,7 +482,9 @@ export class MlKitTextAdapter extends BaseTextAdapter<
       await this.listen()
       const request = await this.request(options, options.messages, signal)
       signal?.throwIfAborted()
-      const callEvents = function* (calls: ReadonlyArray<{ id: string; name: string; arguments: string }>): Generator<AdapterYieldChunk> {
+      const callEvents = function* (
+        calls: ReadonlyArray<{ id: string; name: string; arguments: string }>
+      ): Generator<AdapterYieldChunk> {
         for (const [index, call] of calls.entries()) {
           yield {
             type: EventType.TOOL_CALL_START,
@@ -401,7 +495,14 @@ export class MlKitTextAdapter extends BaseTextAdapter<
             model,
             timestamp: timestamp()
           }
-          yield { type: EventType.TOOL_CALL_ARGS, toolCallId: call.id, delta: call.arguments, args: call.arguments, model, timestamp: timestamp() }
+          yield {
+            type: EventType.TOOL_CALL_ARGS,
+            toolCallId: call.id,
+            delta: call.arguments,
+            args: call.arguments,
+            model,
+            timestamp: timestamp()
+          }
           yield {
             type: EventType.TOOL_CALL_END,
             toolCallId: call.id,
@@ -421,7 +522,14 @@ export class MlKitTextAdapter extends BaseTextAdapter<
         const call = await this.forcedCall(request, must, options, signal)
         signal?.throwIfAborted()
         yield* callEvents([call])
-        yield { type: EventType.RUN_FINISHED, runId, threadId, model, timestamp: timestamp(), finishReason: "tool_calls" }
+        yield {
+          type: EventType.RUN_FINISHED,
+          runId,
+          threadId,
+          model,
+          timestamp: timestamp(),
+          finishReason: "tool_calls"
+        }
         return
       }
       const queue = new EventQueue()
@@ -430,8 +538,16 @@ export class MlKitTextAdapter extends BaseTextAdapter<
       // ML Kit caches the tools, and the system instruction with them, for a request without
       // thinking or an image. (For a system instruction alone AICore refuses to make the
       // cache, and every request waits about 0.2 s for the refusal.)
-      const cached = this.prefixCaching && !settings.enableThinking && !hasImages(options.messages) && !!request.tools
-      await this.native.generate({ requestId, ...request, options: { ...settings, ...(cached && { cachePrefix: true }) } })
+      const cached =
+        this.prefixCaching &&
+        !settings.enableThinking &&
+        !hasImages(options.messages) &&
+        !!request.tools
+      await this.native.generate({
+        requestId,
+        ...request,
+        options: { ...settings, ...(cached && { cachePrefix: true }) }
+      })
       started = true
 
       let text = ""
@@ -439,24 +555,69 @@ export class MlKitTextAdapter extends BaseTextAdapter<
       const closeReasoning = function* (): Generator<AdapterYieldChunk> {
         if (!reasoningOpen) return
         reasoningOpen = false
-        yield { type: EventType.REASONING_MESSAGE_END, messageId: reasoningId, model, timestamp: timestamp() }
-        yield { type: EventType.REASONING_END, messageId: reasoningId, model, timestamp: timestamp() }
+        yield {
+          type: EventType.REASONING_MESSAGE_END,
+          messageId: reasoningId,
+          model,
+          timestamp: timestamp()
+        }
+        yield {
+          type: EventType.REASONING_END,
+          messageId: reasoningId,
+          model,
+          timestamp: timestamp()
+        }
       }
-      const textEvents = function* (delta: string): Generator<AdapterYieldChunk> {
+      const textEvents = function* (
+        delta: string
+      ): Generator<AdapterYieldChunk> {
         if (!delta) return
         yield* closeReasoning()
-        if (!text) yield { type: EventType.TEXT_MESSAGE_START, messageId, role: "assistant", model, timestamp: timestamp() }
+        if (!text)
+          yield {
+            type: EventType.TEXT_MESSAGE_START,
+            messageId,
+            role: "assistant",
+            model,
+            timestamp: timestamp()
+          }
         text += delta
-        yield { type: EventType.TEXT_MESSAGE_CONTENT, messageId, delta, content: text, model, timestamp: timestamp() }
+        yield {
+          type: EventType.TEXT_MESSAGE_CONTENT,
+          messageId,
+          delta,
+          content: text,
+          model,
+          timestamp: timestamp()
+        }
       }
-      const reasoningEvents = function* (delta: string): Generator<AdapterYieldChunk> {
+      const reasoningEvents = function* (
+        delta: string
+      ): Generator<AdapterYieldChunk> {
         if (!delta) return
         if (!reasoningOpen) {
           reasoningOpen = true
-          yield { type: EventType.REASONING_START, messageId: reasoningId, model, timestamp: timestamp() }
-          yield { type: EventType.REASONING_MESSAGE_START, messageId: reasoningId, role: "reasoning", model, timestamp: timestamp() }
+          yield {
+            type: EventType.REASONING_START,
+            messageId: reasoningId,
+            model,
+            timestamp: timestamp()
+          }
+          yield {
+            type: EventType.REASONING_MESSAGE_START,
+            messageId: reasoningId,
+            role: "reasoning",
+            model,
+            timestamp: timestamp()
+          }
         }
-        yield { type: EventType.REASONING_MESSAGE_CONTENT, messageId: reasoningId, delta, model, timestamp: timestamp() }
+        yield {
+          type: EventType.REASONING_MESSAGE_CONTENT,
+          messageId: reasoningId,
+          delta,
+          model,
+          timestamp: timestamp()
+        }
       }
       // A tool call's own text, in the thinking and in the response, stays out: the call is its own event.
       const thinking = callTextFilter()
@@ -467,7 +628,9 @@ export class MlKitTextAdapter extends BaseTextAdapter<
         if (opening === undefined) return piece
         opening += piece
         if (THOUGHT_LABEL.startsWith(opening)) return ""
-        const rest = opening.startsWith(THOUGHT_LABEL) ? opening.slice(THOUGHT_LABEL.length) : opening
+        const rest = opening.startsWith(THOUGHT_LABEL)
+          ? opening.slice(THOUGHT_LABEL.length)
+          : opening
         opening = undefined
         return rest
       }
@@ -491,10 +654,17 @@ export class MlKitTextAdapter extends BaseTextAdapter<
           const calls = event.toolCalls ?? []
           yield* reasoningEvents(thought(thinking.end(calls.length > 0)))
           // Thinking that was only the start of its label, after all.
-          if (opening && opening !== THOUGHT_LABEL) yield* reasoningEvents(opening)
+          if (opening && opening !== THOUGHT_LABEL)
+            yield* reasoningEvents(opening)
           yield* textEvents(first + answer.end(calls.length > 0))
           yield* closeReasoning()
-          if (text) yield { type: EventType.TEXT_MESSAGE_END, messageId, model, timestamp: timestamp() }
+          if (text)
+            yield {
+              type: EventType.TEXT_MESSAGE_END,
+              messageId,
+              model,
+              timestamp: timestamp()
+            }
           yield* callEvents(calls)
           yield {
             type: EventType.RUN_FINISHED,
@@ -502,7 +672,12 @@ export class MlKitTextAdapter extends BaseTextAdapter<
             threadId,
             model,
             timestamp: timestamp(),
-            finishReason: calls.length > 0 ? "tool_calls" : event.finishReason === "length" ? "length" : "stop"
+            finishReason:
+              calls.length > 0
+                ? "tool_calls"
+                : event.finishReason === "length"
+                  ? "length"
+                  : "stop"
           }
           return
         } else {
@@ -512,7 +687,10 @@ export class MlKitTextAdapter extends BaseTextAdapter<
       }
     } catch (error) {
       const aborted = !!signal?.aborted
-      options.logger.errors("mlkit chatStream failed", { error, source: "mlkit.chatStream" })
+      options.logger.errors("mlkit chatStream failed", {
+        error,
+        source: "mlkit.chatStream"
+      })
       const message = error instanceof Error ? error.message : String(error)
       const code = aborted ? "aborted" : (error as { code?: unknown })?.code
       yield {
@@ -528,7 +706,8 @@ export class MlKitTextAdapter extends BaseTextAdapter<
     } finally {
       this.queues.delete(requestId)
       // A stream that ends before its response does (stopped, failed, or left by its reader) stops the response.
-      if (started && !ended) void this.native.cancel({ requestId }).catch(() => undefined)
+      if (started && !ended)
+        void this.native.cancel({ requestId }).catch(() => undefined)
     }
   }
 
@@ -539,21 +718,45 @@ export class MlKitTextAdapter extends BaseTextAdapter<
    * caller's, and the answer is read as JSON. Nothing holds the model to the
    * schema: check the answer (`chat()` does, with the schema).
    */
-  async structuredOutput(options: StructuredOutputOptions<MlKitTextModelOptions>): Promise<StructuredOutputResult<unknown>> {
+  async structuredOutput(
+    options: StructuredOutputOptions<MlKitTextModelOptions>
+  ): Promise<StructuredOutputResult<unknown>> {
     const { chatOptions, outputSchema } = options
     const signal = signalOf(chatOptions)
     signal?.throwIfAborted()
     await this.listen()
-    const asked = await this.request({ systemPrompts: chatOptions.systemPrompts }, chatOptions.messages, signal)
+    const asked = await this.request(
+      { systemPrompts: chatOptions.systemPrompts },
+      chatOptions.messages,
+      signal
+    )
     // (Thinking stays off: the answer is the JSON alone.)
     const settings = this.settings(chatOptions, false)
     // Held by ML Kit where the model has structured output and its schemas can say this one.
     const held = heldSchema(outputSchema)
     const holds = !!held && (await this.features()).includes("structuredOutput")
-    const include = chatOptions.modelOptions?.includeSchemaInPrompt ?? this.includeSchemaInPrompt
+    const include =
+      chatOptions.modelOptions?.includeSchemaInPrompt ??
+      this.includeSchemaInPrompt
     const request: NativeRequest = holds
-      ? { ...asked, schema: held, options: { ...settings, ...(include === false && { includeSchemaInPrompt: false }) } }
-      : { ...asked, systemInstruction: [asked.systemInstruction, schemaInstruction(outputSchema)].filter(Boolean).join("\n\n"), options: settings }
+      ? {
+          ...asked,
+          schema: held,
+          options: {
+            ...settings,
+            ...(include === false && { includeSchemaInPrompt: false })
+          }
+        }
+      : {
+          ...asked,
+          systemInstruction: [
+            asked.systemInstruction,
+            schemaInstruction(outputSchema)
+          ]
+            .filter(Boolean)
+            .join("\n\n"),
+          options: settings
+        }
     signal?.throwIfAborted()
     const text = await this.whole(request, signal)
     if (holds) {
@@ -566,7 +769,10 @@ export class MlKitTextAdapter extends BaseTextAdapter<
   }
 
   /** A response awaited whole: its text. One cut off at the token limit fails with the code `length`. */
-  private async whole(request: NativeRequest, signal: AbortSignal | undefined): Promise<string> {
+  private async whole(
+    request: NativeRequest,
+    signal: AbortSignal | undefined
+  ): Promise<string> {
     const requestId = nextId("request")
     const queue = new EventQueue()
     this.queues.set(requestId, queue)
@@ -585,13 +791,16 @@ export class MlKitTextAdapter extends BaseTextAdapter<
         if (event.type === "error") {
           ended = true
           // ML Kit's own word for a held answer cut off at the token limit.
-          throw event.code === "structuredOutputMaxTokensError" ? cutOff() : Object.assign(new Error(event.message), { code: event.code })
+          throw event.code === "structuredOutputMaxTokensError"
+            ? cutOff()
+            : Object.assign(new Error(event.message), { code: event.code })
         }
       }
     } finally {
       this.queues.delete(requestId)
       // A wait that ends before the response does stops the response.
-      if (started && !ended) void this.native.cancel({ requestId }).catch(() => undefined)
+      if (started && !ended)
+        void this.native.cancel({ requestId }).catch(() => undefined)
     }
   }
 
@@ -603,8 +812,16 @@ export class MlKitTextAdapter extends BaseTextAdapter<
    * output, or a tool whose parameters ML Kit can't hold. Then the model
    * decides, as ML Kit's function calling has it.
    */
-  private async mustCall(options: TextOptions<MlKitTextModelOptions>): Promise<Array<{ tool: Tool; parameters: NativeSchema | undefined }> | undefined> {
-    if (options.toolChoice !== "required" && typeof options.toolChoice !== "object") return undefined
+  private async mustCall(
+    options: TextOptions<MlKitTextModelOptions>
+  ): Promise<
+    Array<{ tool: Tool; parameters: NativeSchema | undefined }> | undefined
+  > {
+    if (
+      options.toolChoice !== "required" &&
+      typeof options.toolChoice !== "object"
+    )
+      return undefined
     const tools = offeredTools(options)
     if (tools.length === 0) return undefined
     const held: Array<{ tool: Tool; parameters: NativeSchema | undefined }> = []
@@ -615,7 +832,9 @@ export class MlKitTextAdapter extends BaseTextAdapter<
       if (!bare && !parameters) return undefined
       held.push({ tool, parameters })
     }
-    return (await this.features()).includes("structuredOutput") ? held : undefined
+    return (await this.features()).includes("structuredOutput")
+      ? held
+      : undefined
   }
 
   /**
@@ -636,21 +855,49 @@ export class MlKitTextAdapter extends BaseTextAdapter<
     if (tools.length > 1) {
       const pick: NativeSchema = {
         type: "object",
-        properties: { tool: { type: "string", enum: tools.map(({ tool }) => tool.name), description: "The function to call" } },
+        properties: {
+          tool: {
+            type: "string",
+            enum: tools.map(({ tool }) => tool.name),
+            description: "The function to call"
+          }
+        },
         required: ["tool"]
       }
-      const name = (JSON.parse(await this.whole({ ...request, schema: pick, options: settings }, signal)) as { tool?: unknown }).tool
+      const name = (
+        JSON.parse(
+          await this.whole(
+            { ...request, schema: pick, options: settings },
+            signal
+          )
+        ) as { tool?: unknown }
+      ).tool
       const picked = tools.find(({ tool }) => tool.name === name)
-      if (!picked) throw new Error(`The model picked "${String(name)}", which isn't one of the tools`)
+      if (!picked)
+        throw new Error(
+          `The model picked "${String(name)}", which isn't one of the tools`
+        )
       chosen = picked
       signal?.throwIfAborted()
     }
     const { tool, parameters } = chosen
-    if (!parameters) return { id: nextId("call"), name: tool.name, arguments: "{}" }
+    if (!parameters)
+      return { id: nextId("call"), name: tool.name, arguments: "{}" }
     // The arguments, with only the chosen tool declared beside its schema.
-    const declared = (request.tools ?? []).filter((declaration) => declaration.name === tool.name)
-    const answer = await this.whole({ ...request, tools: declared, schema: parameters, options: settings }, signal)
-    return { id: nextId("call"), name: tool.name, arguments: JSON.stringify(withoutUnaskedNulls(JSON.parse(answer), parameters)) }
+    const declared = (request.tools ?? []).filter(
+      (declaration) => declaration.name === tool.name
+    )
+    const answer = await this.whole(
+      { ...request, tools: declared, schema: parameters, options: settings },
+      signal
+    )
+    return {
+      id: nextId("call"),
+      name: tool.name,
+      arguments: JSON.stringify(
+        withoutUnaskedNulls(JSON.parse(answer), parameters)
+      )
+    }
   }
 }
 
@@ -669,7 +916,15 @@ export class MlKitTextAdapter extends BaseTextAdapter<
  * ```
  */
 export function mlkitText(config?: MlKitConfig): MlKitTextAdapter
-export function mlkitText(model: MlKitChatModel, config?: MlKitConfig): MlKitTextAdapter
-export function mlkitText(modelOrConfig?: MlKitChatModel | MlKitConfig, config: MlKitConfig = {}): MlKitTextAdapter {
-  return typeof modelOrConfig === "string" ? new MlKitTextAdapter(config, modelOrConfig) : new MlKitTextAdapter(modelOrConfig ?? {}, "gemini-nano")
+export function mlkitText(
+  model: MlKitChatModel,
+  config?: MlKitConfig
+): MlKitTextAdapter
+export function mlkitText(
+  modelOrConfig?: MlKitChatModel | MlKitConfig,
+  config: MlKitConfig = {}
+): MlKitTextAdapter {
+  return typeof modelOrConfig === "string"
+    ? new MlKitTextAdapter(config, modelOrConfig)
+    : new MlKitTextAdapter(modelOrConfig ?? {}, "gemini-nano")
 }
