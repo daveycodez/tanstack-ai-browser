@@ -174,6 +174,8 @@ type Thread = {
     message: string | undefined
     /** Whether the turn's notes held control tokens the conversation doesn't (control-tokens.ts). */
     leaked?: boolean
+    /** The turn's notes as the model wrote them, control tokens and all. */
+    notes?: string
   }
   /** Calls waiting for results whose control tokens came out: their arguments as `chat()` got them, by call id. */
   repaired: Map<string, string>
@@ -312,13 +314,14 @@ function decodedStrings(text: string): Array<string> {
 }
 
 /** A conversation's text, its tool calls' arguments, and the strings of its JSON (keys and values), decoded. */
-// The system prompt and the offered tools' schemas (their enums, their defaults) are the caller's text too.
+// The system prompt and the offered tools' descriptions and schemas (their enums, their defaults) are the caller's text too.
 function conversationStrings(options: TextOptions<AfmTextModelOptions>) {
   const texts = [
     instructionsOf(options),
-    ...offeredTools(options).map((tool) =>
+    ...offeredTools(options).flatMap((tool) => [
+      tool.description ?? "",
       JSON.stringify(tool.inputSchema ?? {})
-    ),
+    ]),
     ...options.messages.flatMap((m) => [
       contentText(m.content),
       ...(m.role === "assistant"
@@ -882,6 +885,8 @@ export class AfmTextAdapter extends BaseTextAdapter<
       const endNotes = function* (): Generator<AdapterYieldChunk> {
         if (!notes) return
         yield* showNote(shown.flush())
+        if (thread.thought)
+          thread.thought.notes = (thread.thought.notes ?? "") + notes
         // Tokens in the notes the conversation doesn't hold: the turn's calls may have copied them.
         if (
           thread.thought &&
@@ -1126,8 +1131,11 @@ export class AfmTextAdapter extends BaseTextAdapter<
             const args = argumentsWithoutControlTokens(
               call.arguments,
               held.values,
-              held.tokens,
-              !leaked
+              {
+                tokens: held.tokens,
+                notes: thread.thought?.notes ?? "",
+                leaked
+              }
             )
             if (args === call.arguments) return call
             thread.repaired.set(call.id, args)

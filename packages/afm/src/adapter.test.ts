@@ -2215,6 +2215,76 @@ test("a value the tool's schema or the system prompt holds stays, in a turn whos
   }
 })
 
+for (const [marker, asked] of [
+  ["ctrl46", "ctrl46reportctrl46"],
+  ["<ctrl46>", "<ctrl46>report<ctrl46>"]
+] as const) {
+  test(`a wrapper the user asked for (${marker}), with notes that don't show it, reaches the tool`, async () => {
+    const editing = new EditingNative()
+    editing.replies = [
+      [{ type: "done", text: "Save the file with the marker on both sides." }],
+      [
+        {
+          type: "toolCalls",
+          calls: [
+            {
+              id: "c1",
+              name: "save",
+              arguments: JSON.stringify({ name: asked })
+            }
+          ]
+        }
+      ]
+    ]
+    const chunks = await run(afmText({ native: editing }), {
+      ...high,
+      tools: [save],
+      messages: [
+        user(
+          `Save a file named report, with ${marker} added before and after it`
+        )
+      ]
+    })
+    const end = chunks.find((c) => c.type === "TOOL_CALL_END")
+    assert.deepEqual(end?.input, { name: asked })
+  })
+}
+
+test("a value a tool's description holds stays, in a turn whose notes leaked", async () => {
+  const editing = new EditingNative()
+  editing.replies = [
+    [{ type: "done", text: "open{path:<ctrl46>the notes<ctrl46>}" }],
+    [
+      {
+        type: "toolCalls",
+        calls: [
+          {
+            id: "c1",
+            name: "open",
+            arguments: '{"path":"reports/<ctrl17>/notes"}'
+          }
+        ]
+      }
+    ]
+  ]
+  const chunks = await run(afmText({ native: editing }), {
+    ...high,
+    tools: [
+      {
+        name: "open",
+        description: "Opens a file. The notes are at reports/<ctrl17>/notes.",
+        inputSchema: {
+          type: "object",
+          properties: { path: { type: "string" } }
+        }
+      }
+    ],
+    messages: [user("Open the notes")]
+  })
+  const end = chunks.find((c) => c.type === "TOOL_CALL_END")
+  assert.deepEqual(end?.input, { path: "reports/<ctrl17>/notes" })
+})
+
 // A step that takes a session another step holds waits on it forever: the timeout fails the test instead.
 test(
   "two steps with the same results for a repaired call: one resumes the session, the other doesn't take it too",

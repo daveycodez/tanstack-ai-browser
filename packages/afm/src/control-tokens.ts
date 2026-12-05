@@ -66,21 +66,29 @@ export function controlTokenFilter(kept: ReadonlySet<string> = new Set()) {
 type Keep = {
   values: (text: string) => boolean
   tokens: ReadonlySet<string>
-  /** Only a wrapper that leaves a kept value comes off; other tokens stay. */
-  unwrapOnly: boolean
+  /** The notes as the model wrote them, where a wrapper it copied shows: `<ctrl46>apple<ctrl46>`. */
+  notes: string | undefined
+  /** Whether the notes leaked tokens: else only a wrapper the notes show comes off. */
+  leaked: boolean
 }
 
 /**
  * A string value without control tokens wrapped around it, or inside it but
- * for the ones in `keep.tokens`. A value that unwraps to one `keep.values`
- * keeps (a path the user asked for, wrapped) is that value, as it is.
+ * for the ones in `keep.tokens`. A value whose wrapper the notes show around
+ * text `keep.values` keeps (a path the user asked for) is that text, as it is.
+ * Without leaked notes, nothing else comes off.
  */
 function cleaned(value: string, keep: Keep): string {
   for (const wrapper of [WRAPPED, BRACKETED]) {
-    const unwrapped = value.replace(wrapper, "$2")
-    if (unwrapped !== value && keep.values(unwrapped)) return unwrapped
+    const found = wrapper.exec(value)
+    if (!found) continue
+    const [, n, inner] = found
+    const shown =
+      keep.notes === undefined ||
+      keep.notes.includes(`<ctrl${n}>${inner}<ctrl${n}>`)
+    if (shown && keep.values(inner)) return inner
   }
-  if (keep.unwrapOnly) return value
+  if (!keep.leaked) return value
   return withoutControlTokens(value.replace(WRAPPED, "$2"), keep.tokens)
 }
 
@@ -97,17 +105,21 @@ function walk(value: unknown, keep: Keep): unknown {
 
 /**
  * A call's arguments (JSON) without control tokens in their string values,
- * but for the values `kept` keeps and the tokens in `tokens`. With
- * `unwrapOnly`, only a pair wrapped around a value `kept` keeps comes off.
- * Arguments that have none, or that aren't JSON, are returned as the model
- * wrote them.
+ * but for the values `kept` keeps and the tokens in `tokens`. Given the turn's
+ * `notes`, a wrapper comes off a value `kept` keeps only where they show it;
+ * with `leaked` false, nothing else comes off. Arguments that have none, or
+ * that aren't JSON, are returned as the model wrote them.
  */
 export function argumentsWithoutControlTokens(
   json: string,
   kept: (value: string) => boolean = () => false,
-  tokens: ReadonlySet<string> = new Set(),
-  unwrapOnly = false
+  turn: {
+    tokens?: ReadonlySet<string>
+    notes?: string
+    leaked?: boolean
+  } = {}
 ): string {
+  const { tokens = new Set<string>(), notes, leaked = true } = turn
   if (!json.includes("ctrl")) return json
   let parsed: unknown
   try {
@@ -118,7 +130,7 @@ export function argumentsWithoutControlTokens(
   // Arguments nested deeper than the call stack are passed on as the model wrote them.
   let repaired: unknown
   try {
-    repaired = walk(parsed, { values: kept, tokens, unwrapOnly })
+    repaired = walk(parsed, { values: kept, tokens, notes, leaked })
   } catch {
     return json
   }
