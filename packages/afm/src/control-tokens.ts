@@ -77,8 +77,6 @@ type Path = ReadonlyArray<string>
 /** A string a drafted call holds: where, in which token, and its text. */
 type Drafted = { path: Path; n: string; inner: string }
 
-const escaped = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")
-
 /**
  * The strings of the calls to `tool` (any tool, with none named) the notes draft
  * in the framework's call format, `add_to_cart{items:[{name:<ctrl46>apple<ctrl46>}]}`:
@@ -87,10 +85,11 @@ const escaped = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")
  */
 function drafted(notes: string, tool: string | undefined): Array<Drafted> {
   const found: Array<Drafted> = []
-  const name = tool === undefined ? "[\\w.-]+" : escaped(tool)
-  for (const match of notes.matchAll(
-    new RegExp(`(?<![\\w.-])${name}\\s*\\{`, "g")
-  )) {
+  // Every drafted call, of any tool, read in turn: a call's start inside one read already (an example in
+  // its string) isn't another call. Only `tool`'s strings are kept.
+  const start = /(?<![\w.-])([\w.-]+)\s*\{/g
+  for (let match = start.exec(notes); match; match = start.exec(notes)) {
+    const strings: Array<Drafted> = []
     let at = match.index + match[0].length
     const spaces = () => {
       while (at < notes.length && /\s/.test(notes[at])) at += 1
@@ -110,7 +109,7 @@ function drafted(notes: string, tool: string | undefined): Array<Drafted> {
         )
           end = notes.indexOf(token[0], end + token[0].length)
         if (end === -1) fail()
-        found.push({
+        strings.push({
           path,
           n: token[1],
           inner: notes.slice(at + token[0].length, end)
@@ -135,6 +134,13 @@ function drafted(notes: string, tool: string | undefined): Array<Drafted> {
             return
           } else fail()
         }
+      } else if (notes[at] === '"') {
+        // A quoted value, read through its closing quote: commas and braces in it are its own.
+        at += 1
+        while (at < notes.length && notes[at] !== '"')
+          at += notes[at] === "\\" ? 2 : 1
+        if (at >= notes.length) fail()
+        at += 1
       } else {
         // Another value: a number, true, a word.
         while (at < notes.length && !/[,}\]]/.test(notes[at])) at += 1
@@ -177,6 +183,8 @@ function drafted(notes: string, tool: string | undefined): Array<Drafted> {
     } catch {
       // What was read before stays.
     }
+    if (tool === undefined || match[1] === tool) found.push(...strings)
+    start.lastIndex = Math.max(start.lastIndex, at)
   }
   return found
 }

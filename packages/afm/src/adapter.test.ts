@@ -2464,6 +2464,58 @@ test("a drafted wrapper comes off only at the same place in the arguments, an em
   }
 })
 
+test("the notes' drafted calls are read outside strings: an example inside one isn't a call, a quoted value's comma isn't a field's end", async () => {
+  const owned = {
+    name: "save",
+    description: "Saves a file",
+    inputSchema: {
+      type: "object",
+      properties: { owner: { type: "string" }, name: { type: "string" } }
+    }
+  }
+  for (const [label, message, notes, args, expected] of [
+    [
+      "an example of the call inside another call's string",
+      "Save report with <ctrl46> on both sides",
+      "log{message:<ctrl99>Example syntax: save{name:<ctrl46>report<ctrl46>}<ctrl99>}",
+      { name: "<ctrl46>report<ctrl46>" },
+      { name: "<ctrl46>report<ctrl46>" }
+    ],
+    [
+      "a quoted value with a comma before the field",
+      "Save report for Smith, Alice",
+      'save{owner:"Smith, Alice",name:<ctrl46>report<ctrl46>}',
+      { owner: "Smith, Alice", name: "ctrl46reportctrl46" },
+      { owner: "Smith, Alice", name: "report" }
+    ],
+    [
+      "a quoted value with an escaped quote",
+      "Save report for Alice",
+      'save{owner:"Alice \\"Al\\", Smith",name:<ctrl46>report<ctrl46>}',
+      { owner: "Alice", name: "ctrl46reportctrl46" },
+      { owner: "Alice", name: "report" }
+    ]
+  ] as const) {
+    const editing = new EditingNative()
+    editing.replies = [
+      [{ type: "done", text: notes }],
+      [
+        {
+          type: "toolCalls",
+          calls: [{ id: "c1", name: "save", arguments: JSON.stringify(args) }]
+        }
+      ]
+    ]
+    const chunks = await run(afmText({ native: editing }), {
+      ...high,
+      tools: [owned],
+      messages: [user(message)]
+    })
+    const end = chunks.find((c) => c.type === "TOOL_CALL_END")
+    assert.deepEqual(end?.input, expected, label)
+  }
+})
+
 // A step that takes a session another step holds waits on it forever: the timeout fails the test instead.
 test(
   "two steps with the same results for a repaired call: one resumes the session, the other doesn't take it too",
