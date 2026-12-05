@@ -1,3 +1,13 @@
+## 0.3.9 (2026-12-05)
+
+### 🩹 Fixes
+
+- **prompt-api:** the tools block shows no sample result, and says a result comes back a call at a time ([2549e0d](https://github.com/daveycodez/tanstack-ai-browser/commit/2549e0d))
+
+### ❤️ Thank You
+
+- daveycodez
+
 ## 0.3.8 (2026-12-05)
 
 This was a version bump only for web-llm to align it with other projects, there were no code changes.

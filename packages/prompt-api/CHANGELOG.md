@@ -1,3 +1,23 @@
+## 0.3.9 (2026-12-05)
+
+### 🩹 Fixes
+
+- **prompt-api:** a stopped reply emits nothing more, at any event ([e651c46](https://github.com/daveycodez/tanstack-ai-browser/commit/e651c46))
+- **prompt-api:** no reasoning after destroy(); structured aborts have code aborted ([78bbe50](https://github.com/daveycodez/tanstack-ai-browser/commit/78bbe50))
+- **prompt-api:** destroy() stops a structured stream at any event ([2af2c07](https://github.com/daveycodez/tanstack-ai-browser/commit/2af2c07))
+- **prompt-api:** destroy() stops a stream paused at RUN_STARTED ([4424d82](https://github.com/daveycodez/tanstack-ai-browser/commit/4424d82))
+- **prompt-api:** a reply's step is under way only after RUN_STARTED ([800edaa](https://github.com/daveycodez/tanstack-ai-browser/commit/800edaa))
+- **prompt-api:** destroy() stops steps under way; an uncached structured answer needs no clone ([42dbe88](https://github.com/daveycodez/tanstack-ai-browser/commit/42dbe88))
+- **prompt-api:** text before a call is a message of its own in the conversation ([3111fe5](https://github.com/daveycodez/tanstack-ai-browser/commit/3111fe5))
+- **prompt-api:** working notes name what a message leaves to the conversation ([5397ed3](https://github.com/daveycodez/tanstack-ai-browser/commit/5397ed3))
+- **prompt-api:** tools block before the caller's prompt, and the call starts its reply ([92f8b82](https://github.com/daveycodez/tanstack-ai-browser/commit/92f8b82))
+- **prompt-api:** ask a clone for each reply, since Chrome keeps a stopped turn's prompt ([32f0139](https://github.com/daveycodez/tanstack-ai-browser/commit/32f0139))
+- **prompt-api:** the tools block shows no sample result, and says a result comes back a call at a time ([2549e0d](https://github.com/daveycodez/tanstack-ai-browser/commit/2549e0d))
+
+### ❤️ Thank You
+
+- daveycodez
+
 ## 0.3.8 (2026-12-05)
 
 This was a version bump only for prompt-api to align it with other projects, there were no code changes.
