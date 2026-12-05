@@ -1330,14 +1330,32 @@ test("destroy() while a stream is paused at RUN_STARTED: resumed, it makes no se
   assert.equal((adapter as unknown as { live: Set<unknown> }).live.size, 0)
 })
 
-test("destroy() while a structured stream is paused, at RUN_STARTED or before its answer's events: resumed, it ends in a run error", async () => {
+test("destroy() while a structured stream is paused, at RUN_STARTED, in its reasoning or before its answer's events: resumed, it writes nothing more and ends in a run error (code aborted)", async () => {
   const live = (adapter: ReturnType<typeof promptApiText>) =>
     (adapter as unknown as { live: Set<unknown> }).live.size
-  for (const pause of ["RUN_STARTED", "TEXT_MESSAGE_START"]) {
-    Object.assign(control, { creates: [], clones: [] })
+  for (const [pause, extra, after] of [
+    ["RUN_STARTED", {}, []],
+    ["TEXT_MESSAGE_START", {}, []],
+    [
+      "REASONING_START",
+      high,
+      ["REASONING_MESSAGE_START", "REASONING_MESSAGE_END", "REASONING_END"]
+    ],
+    [
+      "REASONING_MESSAGE_START",
+      high,
+      ["REASONING_MESSAGE_END", "REASONING_END"]
+    ],
+    [
+      "REASONING_MESSAGE_CONTENT",
+      high,
+      ["REASONING_MESSAGE_END", "REASONING_END"]
+    ]
+  ] as const) {
+    Object.assign(control, { creates: [], clones: [], drafts: [NOTES] })
     const adapter = promptApiText("text")
     const stream = adapter
-      .structuredOutputStream(structured())
+      .structuredOutputStream(structured(extra))
       [Symbol.asyncIterator]()
     const seen: Array<Chunk> = []
     for (;;) {
@@ -1349,7 +1367,9 @@ test("destroy() while a structured stream is paused, at RUN_STARTED or before it
     const rest: Array<Chunk> = []
     for (let next = await stream.next(); !next.done; next = await stream.next())
       rest.push(next.value as Chunk)
-    assert.deepEqual(typesOf(rest), ["RUN_ERROR"], pause)
+    // The reasoning, if open, ends: no more of it, and no answer.
+    assert.deepEqual(typesOf(rest), [...after, "RUN_ERROR"], pause)
+    assert.deepEqual(errorCode(rest.at(-1)), ["aborted", "aborted"], pause)
     assert.equal(
       [...seen, ...rest].some((c) => c.name === "structured-output.complete"),
       false
@@ -1361,6 +1381,25 @@ test("destroy() while a structured stream is paused, at RUN_STARTED or before it
       assert.equal(control.clones.length, 0)
     }
   }
+
+  // A reply's reasoning too.
+  control.drafts = [NOTES]
+  const thinking = promptApiText("text")
+  const stream = thinking.chatStream(chatOptions(high))[Symbol.asyncIterator]()
+  for (;;) {
+    const next = await stream.next()
+    if (next.done || (next.value as Chunk).type === "REASONING_MESSAGE_START")
+      break
+  }
+  await thinking.destroy()
+  const rest: Array<Chunk> = []
+  for (let next = await stream.next(); !next.done; next = await stream.next())
+    rest.push(next.value as Chunk)
+  assert.deepEqual(typesOf(rest), [
+    "REASONING_MESSAGE_END",
+    "REASONING_END",
+    "RUN_ERROR"
+  ])
 
   // Closed at RUN_STARTED: nothing is made, and nothing stays registered.
   Object.assign(control, { creates: [] })
@@ -2594,8 +2633,9 @@ test("the notes' tokens are the reply's reasoning tokens; what the kept session 
 test("an abort mid-draft ends the reasoning, then RUN_ERROR (code aborted): no reply, and the thread keeps its session", async () => {
   const controller = new AbortController()
   control.drafts = [NOTES]
+  // At the third piece: the stream reads one ahead, so the first is out by then; nothing written after it is forwarded.
   control.beforePiece = (index) => {
-    if (index === 1) controller.abort(new Error("stop"))
+    if (index === 2) controller.abort(new Error("stop"))
   }
   const adapter = promptApiText("text")
   const chunks = await step(adapter, [asked], {

@@ -820,10 +820,13 @@ export class PromptApiTextAdapter extends BaseTextAdapter<
   /**
    * A draft's notes as reasoning events, as they're written; none for a draft
    * that writes nothing. Returns what the draft ends with. The reasoning is
-   * ended before a failure of the draft's is thrown on.
+   * ended before a failure of the draft's is thrown on. Nothing more is
+   * forwarded once the step's `signal` is aborted (`destroy()` while these
+   * events were left unread): the reasoning ends, and the abort is thrown.
    */
   private async *reasoned(
-    draft: AsyncGenerator<string, Drafted>
+    draft: AsyncGenerator<string, Drafted>,
+    signal: AbortSignal
   ): AsyncGenerator<AdapterYieldChunk, Drafted> {
     const model = this.model
     const messageId = nextId("reasoning")
@@ -848,6 +851,7 @@ export class PromptApiTextAdapter extends BaseTextAdapter<
     let next: IteratorResult<string, Drafted>
     try {
       while (!(next = await draft.next()).done) {
+        signal.throwIfAborted()
         if (!opened) {
           opened = true
           yield {
@@ -856,6 +860,7 @@ export class PromptApiTextAdapter extends BaseTextAdapter<
             model,
             timestamp: Date.now()
           }
+          // Not checked between the two: the reasoning's ending pairs with its message's start.
           yield {
             type: EventType.REASONING_MESSAGE_START,
             messageId,
@@ -863,6 +868,7 @@ export class PromptApiTextAdapter extends BaseTextAdapter<
             model,
             timestamp: Date.now()
           }
+          signal.throwIfAborted()
         }
         yield {
           type: EventType.REASONING_MESSAGE_CONTENT,
@@ -958,7 +964,8 @@ export class PromptApiTextAdapter extends BaseTextAdapter<
             step.thinking.budget,
             max,
             draftReader
-          )
+          ),
+          signal
         )
         draft = { input: draftInput, ...ended }
         const noted = draft.notes ? [...earlier, draft.notes] : earlier
@@ -1296,8 +1303,10 @@ export class PromptApiTextAdapter extends BaseTextAdapter<
       const parseFailed =
         error instanceof SyntaxError ||
         (error instanceof Error && error.cause instanceof SyntaxError)
-      const code =
-        typeof own === "string"
+      // Stopped (by the caller, or destroy()): "aborted", as a reply's run error has it.
+      const code = signal.aborted
+        ? "aborted"
+        : typeof own === "string"
           ? own
           : parseFailed
             ? "structured-output-parse-failed"
@@ -1391,7 +1400,15 @@ export class PromptApiTextAdapter extends BaseTextAdapter<
         const draftInput = [...before, answerInstruction()]
         // No tool reader: a structured answer has no tools, so all the draft writes is notes.
         const ended = yield* this.reasoned(
-          this.draft(session, draftInput, life, thinking.budget, max, undefined)
+          this.draft(
+            session,
+            draftInput,
+            life,
+            thinking.budget,
+            max,
+            undefined
+          ),
+          signal
         )
         draft = { input: draftInput, ...ended }
         // The cap covers the notes and the answer together: notes that reached it leave no answer.
