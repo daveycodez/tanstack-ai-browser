@@ -15,8 +15,8 @@
  * are asked for by `answerInstruction`, and the answer, held to the schema, is
  * asked for with them in hand as a reply is.
  *
- * The labels ("Instructions:", "Notes:") and the instruction's words are the
- * afm and apfel adapters'. The order isn't: there the instruction is above the
+ * The labels ("Instructions:", "Notes:") and most of the instruction's words
+ * are the afm and apfel adapters' (see `draftInstruction` for what's added). The order isn't: there the instruction is above the
  * user's message, in one prompt with it, and here it comes after the message,
  * which the thread's session holds as a turn of its own. Sent the afm
  * adapter's way (the message only in the notes' prompt and the reply's, under
@@ -46,15 +46,34 @@ import type { LanguageModelMessage } from "./types.js"
  * - Without "The message above is from the user", it answered "Hi" with
  *   "Could you please share the message you'd like me to respond to?", and
  *   wrote a time and the news without calling a tool for either.
+ *
+ * The notes also name what the message leaves to the conversation, and what
+ * the caller's instructions say to do about it. Asked only what the user is
+ * asking, Gemini Nano (Chrome 158) noted a follow-up on its own: "can you
+ * add one?", after it had looked a card up, became "add a card; I need to ask
+ * which", against a system prompt that said never to ask and that a card the
+ * message doesn't name is the one just discussed. Of the reply after such
+ * notes, 3 of 50 added that card; with both asks, 18 of 50, and through the
+ * adapter 10 of 30 three-turn chats went right all through, against 2 of 20.
+ *
+ * After a tool's result it asks whether the message wants anything not yet
+ * done, not what to do next: asked that, Gemini Nano went on to more calls
+ * after a lookup that had answered the question (4 of 20, two of them adding
+ * the card unasked); asked this, it answered in words (20 of 20).
  */
-export function draftInstruction(messages: ReadonlyArray<ModelMessage>): LanguageModelMessage {
-  return { role: "user", content: `Instructions:\n${messages.at(-1)?.role === "tool" ? AFTER_TOOL_INSTRUCTION : MESSAGE_INSTRUCTION}` }
+export function draftInstruction(
+  messages: ReadonlyArray<ModelMessage>
+): LanguageModelMessage {
+  return {
+    role: "user",
+    content: `Instructions:\n${messages.at(-1)?.role === "tool" ? AFTER_TOOL_INSTRUCTION : MESSAGE_INSTRUCTION}`
+  }
 }
 
 const MESSAGE_INSTRUCTION =
-  "The message above is from the user. Write notes for yourself, not to the user, before replying to it: what they're asking, and whether you can answer directly or need a tool. Don't call tools or write the reply yet."
+  "The message above is from the user. Write notes for yourself, not to the user, before replying to it: what they're asking, naming from the conversation anything it refers to without naming, what your instructions say to do about it, and whether you can answer directly or need a tool. Don't call tools or write the reply yet."
 const AFTER_TOOL_INSTRUCTION =
-  "Now write notes for yourself, not to the user, before replying to the user's latest message, what the tool results above tell you, and what to do next. Don't call tools or write the reply yet."
+  "Now write notes for yourself, not to the user, before replying to the user's latest message: what the tool results above tell you, and whether the message asks for anything not yet done. Don't call tools or write the reply yet."
 
 /**
  * The draft's instruction before a structured answer (`chat({ outputSchema })`),
@@ -77,8 +96,12 @@ const ANSWER_INSTRUCTION =
  * steps and by no later turn; the instructions that asked for them are read by
  * nothing after the draft they asked for.
  */
-export function earlierNotes(notes: ReadonlyArray<string>): Array<LanguageModelMessage> {
-  return notes.length > 0 ? [{ role: "user", content: `Notes:\n${notes.join("\n\n")}` }] : []
+export function earlierNotes(
+  notes: ReadonlyArray<string>
+): Array<LanguageModelMessage> {
+  return notes.length > 0
+    ? [{ role: "user", content: `Notes:\n${notes.join("\n\n")}` }]
+    : []
 }
 
 /**
@@ -100,7 +123,13 @@ export function earlierNotes(notes: ReadonlyArray<string>): Array<LanguageModelM
  * A step without thinking asks the same, without notes, after a tool's results
  * by prompt (the adapter's `chatStream`).
  */
-export function withWorkingNotes(input: Array<LanguageModelMessage>, notes: string): Array<LanguageModelMessage> {
+export function withWorkingNotes(
+  input: Array<LanguageModelMessage>,
+  notes: string
+): Array<LanguageModelMessage> {
   const ask = "Now reply."
-  return [...input, { role: "user", content: notes ? `Notes:\n${notes}\n${ask}` : ask }]
+  return [
+    ...input,
+    { role: "user", content: notes ? `Notes:\n${notes}\n${ask}` : ask }
+  ]
 }

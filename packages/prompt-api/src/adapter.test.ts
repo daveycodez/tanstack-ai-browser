@@ -1916,7 +1916,7 @@ test("the draft's instruction repeats nothing of the conversation, and asks abou
   assert.deepEqual(instruction([asked]), {
     role: "user",
     content:
-      "Instructions:\nThe message above is from the user. Write notes for yourself, not to the user, before replying to it: what they're asking, and whether you can answer directly or need a tool. Don't call tools or write the reply yet."
+      "Instructions:\nThe message above is from the user. Write notes for yourself, not to the user, before replying to it: what they're asking, naming from the conversation anything it refers to without naming, what your instructions say to do about it, and whether you can answer directly or need a tool. Don't call tools or write the reply yet."
   })
   assert.deepEqual(
     instruction([
@@ -1927,7 +1927,7 @@ test("the draft's instruction repeats nothing of the conversation, and asks abou
     {
       role: "user",
       content:
-        "Instructions:\nNow write notes for yourself, not to the user, before replying to the user's latest message, what the tool results above tell you, and what to do next. Don't call tools or write the reply yet."
+        "Instructions:\nNow write notes for yourself, not to the user, before replying to the user's latest message: what the tool results above tell you, and whether the message asks for anything not yet done. Don't call tools or write the reply yet."
     }
   )
   assert.deepEqual(
@@ -2181,7 +2181,7 @@ test("notes, a tool call, then notes about its result, on the one session", asyn
   })
   assert.match(
     draft[1].content,
-    /what the tool results above tell you, and what to do next\. Don't call tools/
+    /what the tool results above tell you, and whether the message asks for anything not yet done\. Don't call tools/
   )
   assert.doesNotMatch(draft[1].content, /what they're asking/)
   // The reply reads both steps' notes.

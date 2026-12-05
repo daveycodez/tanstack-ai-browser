@@ -84,16 +84,18 @@ chat({
 })
 ```
 
-A step with thinking is two prompts, each to a clone of the thread's session, with the afm and apfel adapters' labels and words:
+A step with thinking is two prompts, each to a clone of the thread's session, with the afm and apfel adapters' labels, and their words with two asks added (below):
 
 1. The draft. After the step's messages, a user message asks for the notes:
 
    ```
    Instructions:
-   The message above is from the user. Write notes for yourself, not to the user, before replying to it: what they're asking, and whether you can answer directly or need a tool. Don't call tools or write the reply yet.
+   The message above is from the user. Write notes for yourself, not to the user, before replying to it: what they're asking, naming from the conversation anything it refers to without naming, what your instructions say to do about it, and whether you can answer directly or need a tool. Don't call tools or write the reply yet.
    ```
 
-   After a tool's result the instruction is "Now write notes for yourself, not to the user, before replying to the user's latest message, what the tool results above tell you, and what to do next. Don't call tools or write the reply yet."
+   After a tool's result the instruction is "Now write notes for yourself, not to the user, before replying to the user's latest message: what the tool results above tell you, and whether the message asks for anything not yet done. Don't call tools or write the reply yet."
+
+   The notes name what the message leaves to the conversation, and what your instructions say about it: asked only what the user is asking, Gemini Nano noted a follow-up ("can you add one?") on its own and planned to ask what was meant, against a system prompt that said not to. After a result, asked "what to do next", it went on to more calls after a result that had answered the question.
 
 2. The reply. A user message hands the notes back and asks for it:
 
