@@ -1280,19 +1280,29 @@ test("destroy() during a reply or a structured answer: its clone isn't kept, and
     if (index === 1) void adapter.destroy()
   }
   const chunks: Array<Chunk> = []
-  for await (const chunk of adapter.chatStream(chatOptions())) chunks.push(chunk as Chunk)
+  for await (const chunk of adapter.chatStream(chatOptions()))
+    chunks.push(chunk as Chunk)
   assert.equal(textIn(chunks), "Hello there")
   // The reply ran to its end on its clone, after the thread's session was closed: the clone isn't adopted.
   assert.equal(await adapter.contextUsage("thread"), undefined)
   assert.deepEqual(control.ended, [control.sessions[0], control.clones[0]])
 
-  Object.assign(control, { sessions: [], clones: [], ended: [], answers: [['{"city":', '"Tokyo"}']] })
+  Object.assign(control, {
+    sessions: [],
+    clones: [],
+    ended: [],
+    answers: [['{"city":', '"Tokyo"}']]
+  })
   const result = await adapter.structuredOutput(structured())
   assert.deepEqual(result.data, { city: "Tokyo" })
   assert.equal(await adapter.contextUsage("thread"), undefined)
   assert.deepEqual(control.ended, [control.sessions[0], control.clones[0]])
   await adapter.destroy()
-  assert.equal(control.ended.length, 2, "nothing is left for destroy() to close")
+  assert.equal(
+    control.ended.length,
+    2,
+    "nothing is left for destroy() to close"
+  )
 })
 
 test("past four threads the least recently used session closes, and destroy() closes the rest", async () => {

@@ -17,17 +17,40 @@
  * the thread's session; a structured answer drafts them before its JSON too.
  */
 import { buildBaseUsage, EventType, normalizeSystemPrompts } from "@tanstack/ai"
-import type { AdapterYieldChunk, ModelMessage, TextOptions, TokenUsage, Tool } from "@tanstack/ai"
+import type {
+  AdapterYieldChunk,
+  ModelMessage,
+  TextOptions,
+  TokenUsage,
+  Tool
+} from "@tanstack/ai"
 import { resolveReasoning } from "@tanstack/ai/adapter-internals"
 import { BaseTextAdapter } from "@tanstack/ai/adapters"
-import type { StructuredOutputOptions, StructuredOutputResult } from "@tanstack/ai/adapters"
+import type {
+  StructuredOutputOptions,
+  StructuredOutputResult
+} from "@tanstack/ai/adapters"
 
 import { contentText, mediaIn, toLanguageModelMessages } from "./messages.js"
-import { baseOptions, createSession, DEFAULT_LANGUAGES, MEDIA_INPUTS, promptApiAvailability } from "./model.js"
+import {
+  baseOptions,
+  createSession,
+  DEFAULT_LANGUAGES,
+  MEDIA_INPUTS,
+  promptApiAvailability
+} from "./model.js"
 import type { Availability, MediaInput } from "./model.js"
 import { PROMPT_API_MODEL_REASONING } from "./model-meta.js"
-import type { PromptApiChatModel, PromptApiModelReasoningByName } from "./model-meta.js"
-import { answerInstruction, draftInstruction, earlierNotes, withWorkingNotes } from "./reasoning.js"
+import type {
+  PromptApiChatModel,
+  PromptApiModelReasoningByName
+} from "./model-meta.js"
+import {
+  answerInstruction,
+  draftInstruction,
+  earlierNotes,
+  withWorkingNotes
+} from "./reasoning.js"
 import { RUNAWAY_WHITESPACE, tokenCap, whitespaceRun } from "./runaway.js"
 import { toolCallReader, toolSystemPrompt } from "./tools.js"
 import { PromptApiVariant } from "./variant.js"
@@ -143,7 +166,11 @@ type Kept = {
 }
 
 /** Closes a session once it's made; one that failed to start has nothing to close. */
-const close = (session: Promise<LanguageModelSession>) => void session.then((s) => s.destroy(), () => undefined)
+const close = (session: Promise<LanguageModelSession>) =>
+  void session.then(
+    (s) => s.destroy(),
+    () => undefined
+  )
 
 /** A call's arguments as compared: their JSON as parsed, else the text. */
 const argumentsKey = (text: string) => {
@@ -164,15 +191,22 @@ const messageKey = (m: ModelMessage) =>
     ? JSON.stringify([
         "assistant",
         contentText(m.content).trim(),
-        (m.toolCalls ?? []).map((call) => [call.id, call.function.name, argumentsKey(call.function.arguments)])
+        (m.toolCalls ?? []).map((call) => [
+          call.id,
+          call.function.name,
+          argumentsKey(call.function.arguments)
+        ])
       ])
     : JSON.stringify([m.role, m.content, m.toolCallId ?? null, m.error ?? null])
 
 /** The tools a step offers: none for `toolChoice: "none"`, only the chosen one for a named choice. */
-function offeredTools(options: TextOptions<PromptApiTextModelOptions>): ReadonlyArray<Tool> {
+function offeredTools(
+  options: TextOptions<PromptApiTextModelOptions>
+): ReadonlyArray<Tool> {
   const { toolChoice, tools = [] } = options
   if (toolChoice === "none") return []
-  if (typeof toolChoice === "object") return tools.filter((tool) => tool.name === toolChoice.name)
+  if (typeof toolChoice === "object")
+    return tools.filter((tool) => tool.name === toolChoice.name)
   return tools
 }
 
@@ -191,9 +225,21 @@ function sessionSettings(
     .map((p) => p.content)
     .join("\n\n")
   const system = native ? caller : toolSystemPrompt(caller, tools)
-  const declared = native ? tools.map((tool) => [tool.name, tool.description, tool.inputSchema]) : null
+  const declared = native
+    ? tools.map((tool) => [tool.name, tool.description, tool.inputSchema])
+    : null
   const { samplingMode, temperature, topK } = options.modelOptions ?? {}
-  return { system, settings: JSON.stringify([system, declared, samplingMode, temperature, topK, mediaIn(options.messages)]) }
+  return {
+    system,
+    settings: JSON.stringify([
+      system,
+      declared,
+      samplingMode,
+      temperature,
+      topK,
+      mediaIn(options.messages)
+    ])
+  }
 }
 
 /**
@@ -201,37 +247,62 @@ function sessionSettings(
  * model's one): its token budget, if it has one. Undefined for a step that
  * doesn't think: reasoning off or none, or a budget of no tokens.
  */
-function thinkingOf(options: TextOptions<PromptApiTextModelOptions>, model: PromptApiChatModel) {
-  const reasoning = resolveReasoning(options.reasoning, PROMPT_API_MODEL_REASONING[model])
+function thinkingOf(
+  options: TextOptions<PromptApiTextModelOptions>,
+  model: PromptApiChatModel
+) {
+  const reasoning = resolveReasoning(
+    options.reasoning,
+    PROMPT_API_MODEL_REASONING[model]
+  )
   if (reasoning?.level !== "high") return undefined
-  if (reasoning.budgetTokens !== undefined && reasoning.budgetTokens <= 0) return undefined
+  if (reasoning.budgetTokens !== undefined && reasoning.budgetTokens <= 0)
+    return undefined
   return { budget: reasoning.budgetTokens }
 }
 
 /** A piece of a reply as text: a string, or `text` content. */
 const pieceText = (piece: string | LanguageModelContent) =>
-  typeof piece === "string" ? piece : piece.type === "text" ? String(piece.value) : ""
+  typeof piece === "string"
+    ? piece
+    : piece.type === "text"
+      ? String(piece.value)
+      : ""
 
 /** Whether a conversation (its messages' keys) goes on from what a kept session holds, with its settings. */
 const goesOnFrom = (held: Kept, settings: string, keys: Array<string>) =>
-  !held.busy && held.settings === settings && held.seen.length < keys.length && held.seen.every((key, i) => key === keys[i])
+  !held.busy &&
+  held.settings === settings &&
+  held.seen.length < keys.length &&
+  held.seen.every((key, i) => key === keys[i])
 
 let ids = 0
-const nextId = (prefix: string) => `${prefix}_${Date.now().toString(36)}_${(ids++).toString(36)}`
+const nextId = (prefix: string) =>
+  `${prefix}_${Date.now().toString(36)}_${(ids++).toString(36)}`
 
 /** A tool call a step ends with. */
 type StepCall = { id: string; name: string; arguments: unknown }
 
 /** What a draft ends with: its notes, the pieces they took, whether the output cap stopped them, and any tool call it made. */
-type Drafted = { notes: string; pieces: number; capped: boolean; calls: Array<StepCall> }
+type Drafted = {
+  notes: string
+  pieces: number
+  capped: boolean
+  calls: Array<StepCall>
+}
 
 /** The browser's own call as a step's, with its id when it gives one. */
-const stepCall = (call: LanguageModelToolCall): StepCall => ({ id: call.callId || call.callID || nextId("call"), name: call.name, arguments: call.arguments })
+const stepCall = (call: LanguageModelToolCall): StepCall => ({
+  id: call.callId || call.callID || nextId("call"),
+  name: call.name,
+  arguments: call.arguments
+})
 
 /** The caller's signal: the legacy `abortController` first, then `request`. */
 const signalOf = (options: TextOptions<PromptApiTextModelOptions>) =>
-  options.abortController?.signal ?? (options.request as RequestInit | undefined)?.signal ?? undefined
-
+  options.abortController?.signal ??
+  (options.request as RequestInit | undefined)?.signal ??
+  undefined
 
 export class PromptApiTextAdapter extends BaseTextAdapter<
   PromptApiChatModel,
@@ -287,7 +358,9 @@ export class PromptApiTextAdapter extends BaseTextAdapter<
    * can't run, or in a browser it can't tell.
    */
   async variant(): Promise<PromptApiVariant | undefined> {
-    return (await this.availability()) === "unavailable" ? undefined : PromptApiVariant.ofBrowser()
+    return (await this.availability()) === "unavailable"
+      ? undefined
+      : PromptApiVariant.ofBrowser()
   }
 
   /**
@@ -298,10 +371,17 @@ export class PromptApiTextAdapter extends BaseTextAdapter<
    * Empty where there's no model. Sessions expect what each conversation has.
    */
   async availableInputModalities(): Promise<Array<"text" | MediaInput>> {
-    if ((await promptApiAvailability(baseOptions(this.languages))) === "unavailable") return []
+    if (
+      (await promptApiAvailability(baseOptions(this.languages))) ===
+      "unavailable"
+    )
+      return []
     const media = await Promise.all(
       MEDIA_INPUTS.map(async (kind) =>
-        (await promptApiAvailability(baseOptions(this.languages, [kind]))) === "unavailable" ? [] : [kind]
+        (await promptApiAvailability(baseOptions(this.languages, [kind]))) ===
+        "unavailable"
+          ? []
+          : [kind]
       )
     )
     return ["text", ...media.flat()]
@@ -315,11 +395,23 @@ export class PromptApiTextAdapter extends BaseTextAdapter<
    * before a download: call it from the click that turns the model on.
    * Aborting `signal` aborts the browser's `create()`.
    */
-  create(options: { onDownloadProgress?: DownloadProgressCallback; signal?: AbortSignal } = {}): Promise<this> {
-    const listeners = [this.onDownloadProgress, options.onDownloadProgress].filter((l) => !!l)
-    const ready = createSession(baseOptions(this.languages), options.signal, (progress) => {
-      for (const listener of listeners) listener(progress)
-    }).then((session) => {
+  create(
+    options: {
+      onDownloadProgress?: DownloadProgressCallback
+      signal?: AbortSignal
+    } = {}
+  ): Promise<this> {
+    const listeners = [
+      this.onDownloadProgress,
+      options.onDownloadProgress
+    ].filter((l) => !!l)
+    const ready = createSession(
+      baseOptions(this.languages),
+      options.signal,
+      (progress) => {
+        for (const listener of listeners) listener(progress)
+      }
+    ).then((session) => {
       session.destroy()
       return this
     })
@@ -348,9 +440,16 @@ export class PromptApiTextAdapter extends BaseTextAdapter<
   }
 
   /** A thread's kept session, or the last used thread's; undefined if there's none, or it failed to start. */
-  private keptSession(threadId?: string): Promise<LanguageModelSession | undefined> {
-    const kept = threadId === undefined ? [...this.kept.values()].at(-1) : this.kept.get(threadId)
-    return kept ? kept.session.catch(() => undefined) : Promise.resolve(undefined)
+  private keptSession(
+    threadId?: string
+  ): Promise<LanguageModelSession | undefined> {
+    const kept =
+      threadId === undefined
+        ? [...this.kept.values()].at(-1)
+        : this.kept.get(threadId)
+    return kept
+      ? kept.session.catch(() => undefined)
+      : Promise.resolve(undefined)
   }
 
   /** Closes every thread's session. The browser keeps the model. */
@@ -400,7 +499,9 @@ export class PromptApiTextAdapter extends BaseTextAdapter<
             inputSchema: tool.inputSchema ?? { type: "object", properties: {} }
           }))
         }),
-        ...(system && { initialPrompts: [{ role: "system", content: system }] }),
+        ...(system && {
+          initialPrompts: [{ role: "system", content: system }]
+        }),
         ...(samplingMode !== undefined && { samplingMode }),
         ...(temperature !== undefined && { temperature }),
         ...(topK !== undefined && { topK })
@@ -408,14 +509,19 @@ export class PromptApiTextAdapter extends BaseTextAdapter<
       signal,
       this.onDownloadProgress
     )
-    if (this.onContextOverflow) session.addEventListener("contextoverflow", this.onContextOverflow)
+    if (this.onContextOverflow)
+      session.addEventListener("contextoverflow", this.onContextOverflow)
     return session
   }
 
   /** A clone of a session, which reports its own overflow to `onContextOverflow` as the session does. */
-  private async clone(session: LanguageModelSession, signal: AbortSignal | undefined) {
+  private async clone(
+    session: LanguageModelSession,
+    signal: AbortSignal | undefined
+  ) {
     const clone = await session.clone(signal ? { signal } : undefined)
-    if (this.onContextOverflow) clone.addEventListener("contextoverflow", this.onContextOverflow)
+    if (this.onContextOverflow)
+      clone.addEventListener("contextoverflow", this.onContextOverflow)
     return clone
   }
 
@@ -427,7 +533,10 @@ export class PromptApiTextAdapter extends BaseTextAdapter<
    * thread gets a session of its own (`kept` undefined), closed after it.
    * Threads go by `promptCache.key`; retention "none" keeps no session.
    */
-  private async begin(options: TextOptions<PromptApiTextModelOptions>, signal: AbortSignal | undefined) {
+  private async begin(
+    options: TextOptions<PromptApiTextModelOptions>,
+    signal: AbortSignal | undefined
+  ) {
     const key = options.promptCache?.key ?? options.threadId
     const thinking = thinkingOf(options, this.model)
     const retain = options.promptCache?.retention !== "none"
@@ -442,17 +551,37 @@ export class PromptApiTextAdapter extends BaseTextAdapter<
     if (goesOn) kept = held
     else if (retain && !held?.busy) {
       this.drop(key)
-      kept = { session: this.session(options, system, signal, native && tools), settings, seen: [], busy: false }
+      kept = {
+        session: this.session(options, system, signal, native && tools),
+        settings,
+        seen: [],
+        busy: false
+      }
     }
     if (kept) {
       kept.busy = true
       this.keep(key, kept)
     }
-    const pending = kept?.session ?? this.session(options, system, signal, native && tools)
+    const pending =
+      kept?.session ?? this.session(options, system, signal, native && tools)
     try {
       const session = await pending
-      const input = await toLanguageModelMessages(options.messages, goesOn ? held.seen.length : 0, native)
-      return { key, session, kept, keys, input, tools, native: !!native, goesOn, thinking }
+      const input = await toLanguageModelMessages(
+        options.messages,
+        goesOn ? held.seen.length : 0,
+        native
+      )
+      return {
+        key,
+        session,
+        kept,
+        keys,
+        input,
+        tools,
+        native: !!native,
+        goesOn,
+        thinking
+      }
     } catch (error) {
       // A session that goes on still holds the thread; a new one is dropped.
       this.end(key, pending, kept, !goesOn)
@@ -461,7 +590,12 @@ export class PromptApiTextAdapter extends BaseTextAdapter<
   }
 
   /** Frees a step's session: a kept one stays for the thread unless the step failed (or left it stale: `failed` too). */
-  private end(key: string, session: Promise<LanguageModelSession>, kept: Kept | undefined, failed: boolean) {
+  private end(
+    key: string,
+    session: Promise<LanguageModelSession>,
+    kept: Kept | undefined,
+    failed: boolean
+  ) {
     if (!kept) return close(session)
     kept.busy = false
     if (failed && this.kept.get(key) === kept) this.drop(key)
@@ -491,22 +625,28 @@ export class PromptApiTextAdapter extends BaseTextAdapter<
     draft?: { input: LanguageModelInput; notes: string }
   ): Promise<TokenUsage | undefined> {
     try {
-      const [read, written, markers, draftRead, draftWritten] = await Promise.all([
-        input ? session.measureContextUsage(input, promptOptions) : 0,
-        session.measureContextUsage(reply),
-        session.measureContextUsage(""),
-        draft ? session.measureContextUsage(draft.input) : 0,
-        draft ? session.measureContextUsage(draft.notes) : 0
-      ])
+      const [read, written, markers, draftRead, draftWritten] =
+        await Promise.all([
+          input ? session.measureContextUsage(input, promptOptions) : 0,
+          session.measureContextUsage(reply),
+          session.measureContextUsage(""),
+          draft ? session.measureContextUsage(draft.input) : 0,
+          draft ? session.measureContextUsage(draft.notes) : 0
+        ])
       const counts = [held, read, written, markers, draftRead, draftWritten]
       if (!counts.every((count) => Number.isFinite(count))) return undefined
       const promptTokens = held + read + draftRead
       const reasoningTokens = draft ? Math.max(0, draftWritten - markers) : 0
       const completionTokens = Math.max(0, written - markers) + reasoningTokens
       return {
-        ...buildBaseUsage({ promptTokens, completionTokens, totalTokens: promptTokens + completionTokens }),
+        ...buildBaseUsage({
+          promptTokens,
+          completionTokens,
+          totalTokens: promptTokens + completionTokens
+        }),
         // What a kept session held, as TanStack reports cached tokens: left out for none (a new session read all of it).
-        ...(goesOn && held > 0 && { promptTokensDetails: { cachedTokens: held } }),
+        ...(goesOn &&
+          held > 0 && { promptTokensDetails: { cachedTokens: held } }),
         ...(draft && { completionTokensDetails: { reasoningTokens } })
       }
     } catch {
@@ -533,13 +673,18 @@ export class PromptApiTextAdapter extends BaseTextAdapter<
     max: number | undefined
   ): Promise<{ text: string; stopped?: "runaway" | "length" }> {
     const stop = new AbortController()
-    const generation = signal ? AbortSignal.any([signal, stop.signal]) : stop.signal
+    const generation = signal
+      ? AbortSignal.any([signal, stop.signal])
+      : stop.signal
     const whitespace = whitespaceRun()
     const cap = tokenCap(max)
     let text = ""
     let stopped: "runaway" | "length" | undefined
     try {
-      for await (const raw of session.promptStreaming(input, { ...constraint, signal: generation })) {
+      for await (const raw of session.promptStreaming(input, {
+        ...constraint,
+        signal: generation
+      })) {
         const piece = pieceText(raw)
         text += piece
         if (whitespace.push(piece) > RUNAWAY_WHITESPACE) stopped = "runaway"
@@ -580,7 +725,9 @@ export class PromptApiTextAdapter extends BaseTextAdapter<
     reader: ReturnType<typeof toolCallReader> | undefined
   ): AsyncGenerator<string, Drafted> {
     const stop = new AbortController()
-    const generation = signal ? AbortSignal.any([signal, stop.signal]) : stop.signal
+    const generation = signal
+      ? AbortSignal.any([signal, stop.signal])
+      : stop.signal
     const clone = await this.clone(session, signal)
     const cap = tokenCap(max)
     const budgeted = tokenCap(budget)
@@ -591,7 +738,9 @@ export class PromptApiTextAdapter extends BaseTextAdapter<
     // The budget stopped the notes: the model didn't end them.
     let spent = false
     try {
-      for await (const raw of clone.promptStreaming(input, { signal: generation })) {
+      for await (const raw of clone.promptStreaming(input, {
+        signal: generation
+      })) {
         pieces++
         if (typeof raw !== "string" && raw.type === "tool-call") {
           calls.push(stepCall(raw.value as LanguageModelToolCall))
@@ -631,15 +780,27 @@ export class PromptApiTextAdapter extends BaseTextAdapter<
    * that writes nothing. Returns what the draft ends with. The reasoning is
    * ended before a failure of the draft's is thrown on.
    */
-  private async *reasoned(draft: AsyncGenerator<string, Drafted>): AsyncGenerator<AdapterYieldChunk, Drafted> {
+  private async *reasoned(
+    draft: AsyncGenerator<string, Drafted>
+  ): AsyncGenerator<AdapterYieldChunk, Drafted> {
     const model = this.model
     const messageId = nextId("reasoning")
     let opened = false
     const closing = (): Array<AdapterYieldChunk> =>
       opened
         ? [
-            { type: EventType.REASONING_MESSAGE_END, messageId, model, timestamp: Date.now() },
-            { type: EventType.REASONING_END, messageId, model, timestamp: Date.now() }
+            {
+              type: EventType.REASONING_MESSAGE_END,
+              messageId,
+              model,
+              timestamp: Date.now()
+            },
+            {
+              type: EventType.REASONING_END,
+              messageId,
+              model,
+              timestamp: Date.now()
+            }
           ]
         : []
     let next: IteratorResult<string, Drafted>
@@ -647,10 +808,27 @@ export class PromptApiTextAdapter extends BaseTextAdapter<
       while (!(next = await draft.next()).done) {
         if (!opened) {
           opened = true
-          yield { type: EventType.REASONING_START, messageId, model, timestamp: Date.now() }
-          yield { type: EventType.REASONING_MESSAGE_START, messageId, role: "reasoning", model, timestamp: Date.now() }
+          yield {
+            type: EventType.REASONING_START,
+            messageId,
+            model,
+            timestamp: Date.now()
+          }
+          yield {
+            type: EventType.REASONING_MESSAGE_START,
+            messageId,
+            role: "reasoning",
+            model,
+            timestamp: Date.now()
+          }
         }
-        yield { type: EventType.REASONING_MESSAGE_CONTENT, messageId, delta: next.value, model, timestamp: Date.now() }
+        yield {
+          type: EventType.REASONING_MESSAGE_CONTENT,
+          messageId,
+          delta: next.value,
+          model,
+          timestamp: Date.now()
+        }
       }
     } catch (error) {
       yield* closing()
@@ -663,7 +841,9 @@ export class PromptApiTextAdapter extends BaseTextAdapter<
     return next.value
   }
 
-  async *chatStream(options: TextOptions<PromptApiTextModelOptions>): AsyncIterable<AdapterYieldChunk> {
+  async *chatStream(
+    options: TextOptions<PromptApiTextModelOptions>
+  ): AsyncIterable<AdapterYieldChunk> {
     const runId = options.runId ?? nextId("run")
     const { threadId } = options
     const messageId = nextId("msg")
@@ -709,22 +889,42 @@ export class PromptApiTextAdapter extends BaseTextAdapter<
         // read the step's messages themselves, and the next step sends them again.
         const appends = typeof session.append === "function"
         if (appends) {
-          if (step.input.length > 0) await session.append?.(step.input, signal ? { signal } : undefined)
+          if (step.input.length > 0)
+            await session.append?.(step.input, signal ? { signal } : undefined)
           if (kept) kept.seen = keys
         }
         const before = appends ? [] : step.input
         // A step that brings a tool's results goes on a turn: it reads the notes of the turn's earlier steps,
         // after its own messages. (Not their instructions: those were only ever a clone's.)
-        const earlier = options.messages.at(-1)?.role === "tool" ? (kept?.notes ?? []) : []
-        const draftInput = [...before, ...earlierNotes(earlier), draftInstruction(options.messages)]
-        const draftReader = tools.length > 0 && !native ? toolCallReader(tools) : undefined
-        const ended = yield* this.reasoned(this.draft(session, draftInput, signal, step.thinking.budget, max, draftReader))
+        const earlier =
+          options.messages.at(-1)?.role === "tool" ? (kept?.notes ?? []) : []
+        const draftInput = [
+          ...before,
+          ...earlierNotes(earlier),
+          draftInstruction(options.messages)
+        ]
+        const draftReader =
+          tools.length > 0 && !native ? toolCallReader(tools) : undefined
+        const ended = yield* this.reasoned(
+          this.draft(
+            session,
+            draftInput,
+            signal,
+            step.thinking.budget,
+            max,
+            draftReader
+          )
+        )
         draft = { input: draftInput, ...ended }
         const noted = draft.notes ? [...earlier, draft.notes] : earlier
         if (kept) kept.notes = noted
         input = withWorkingNotes(before, noted.join("\n\n"))
         const replied = !draft.capped && draft.calls.length === 0
-        read = appends ? [...step.input, ...(replied ? input : [])] : replied ? input : undefined
+        read = appends
+          ? [...step.input, ...(replied ? input : [])]
+          : replied
+            ? input
+            : undefined
         if (replied) replier = await this.clone(session, signal)
       } else if (!native && options.messages.at(-1)?.role === "tool") {
         // Tools by prompt, a step that brings a tool's results: the reply is
@@ -737,7 +937,8 @@ export class PromptApiTextAdapter extends BaseTextAdapter<
         // A session no thread keeps is the step's alone: asked itself, no clone.
         const appends = !!kept && typeof session.append === "function"
         if (appends) {
-          if (step.input.length > 0) await session.append?.(step.input, signal ? { signal } : undefined)
+          if (step.input.length > 0)
+            await session.append?.(step.input, signal ? { signal } : undefined)
           if (kept) kept.seen = keys
         }
         input = withWorkingNotes(appends ? [] : step.input, "")
@@ -755,36 +956,67 @@ export class PromptApiTextAdapter extends BaseTextAdapter<
       }
       // Tools by prompt: calls are read out of the text. Without tools, or with
       // the browser's own tool use, the text is all text.
-      const reader = tools.length > 0 && !native ? toolCallReader(tools) : undefined
+      const reader =
+        tools.length > 0 && !native ? toolCallReader(tools) : undefined
       // The browser's own calls, as they come.
       const nativeCalls: Array<LanguageModelToolCall> = []
       let text = ""
-      const textEvents = function* (delta: string): Generator<AdapterYieldChunk> {
+      const textEvents = function* (
+        delta: string
+      ): Generator<AdapterYieldChunk> {
         if (!delta) return
-        if (!text) yield { type: EventType.TEXT_MESSAGE_START, messageId, role: "assistant", model, timestamp: timestamp() }
+        if (!text)
+          yield {
+            type: EventType.TEXT_MESSAGE_START,
+            messageId,
+            role: "assistant",
+            model,
+            timestamp: timestamp()
+          }
         text += delta
-        yield { type: EventType.TEXT_MESSAGE_CONTENT, messageId, delta, content: text, model, timestamp: timestamp() }
+        yield {
+          type: EventType.TEXT_MESSAGE_CONTENT,
+          messageId,
+          delta,
+          content: text,
+          model,
+          timestamp: timestamp()
+        }
       }
-      const generation = signal ? AbortSignal.any([signal, stop.signal]) : stop.signal
+      const generation = signal
+        ? AbortSignal.any([signal, stop.signal])
+        : stop.signal
       // All the model writes in its reply (a tool call's text too).
       let written = ""
       // The cap covers the notes and the reply together: notes that reached it leave no reply.
-      const cap = tokenCap(max === undefined ? undefined : max - (draft?.pieces ?? 0))
+      const cap = tokenCap(
+        max === undefined ? undefined : max - (draft?.pieces ?? 0)
+      )
       let capped = !!draft?.capped
       // The draft's own tool call ends the step: no reply is asked for.
       const drafted = draft?.calls.length ? draft.calls : undefined
       // Not text, but written all the same: counted as its JSON.
-      if (drafted) written = drafted.map((call) => JSON.stringify({ name: call.name, arguments: call.arguments })).join("")
+      if (drafted)
+        written = drafted
+          .map((call) =>
+            JSON.stringify({ name: call.name, arguments: call.arguments })
+          )
+          .join("")
       // The reply ran to its own end: not stopped at a call or the cap, nor failed.
       let finished = false
       try {
-        for await (const raw of capped || drafted ? [] : replier.promptStreaming(input, { signal: generation })) {
+        for await (const raw of capped || drafted
+          ? []
+          : replier.promptStreaming(input, { signal: generation })) {
           // A native call: the turn goes on to its end, so the session holds the call.
           if (typeof raw !== "string" && raw.type === "tool-call") {
             const call = raw.value as LanguageModelToolCall
             nativeCalls.push(call)
             // Not text, but written all the same: counted as its JSON.
-            written += JSON.stringify({ name: call.name, arguments: call.arguments })
+            written += JSON.stringify({
+              name: call.name,
+              arguments: call.arguments
+            })
             continue
           }
           const piece = pieceText(raw)
@@ -825,16 +1057,40 @@ export class PromptApiTextAdapter extends BaseTextAdapter<
         // call, or one a clone wrote after notes or a tool's results, it's in
         // no session the thread keeps: the next step sends it. Nor once the
         // thread's session is gone (`destroy()` during the reply).
-        if (kept && this.kept.get(step.key) === kept && !(reader && calls.length > 0)) {
-          const toolCalls = calls.map((call) => ({ id: call.id, type: "function" as const, function: { name: call.name, arguments: JSON.stringify(call.arguments) } }))
+        if (
+          kept &&
+          this.kept.get(step.key) === kept &&
+          !(reader && calls.length > 0)
+        ) {
+          const toolCalls = calls.map((call) => ({
+            id: call.id,
+            type: "function" as const,
+            function: {
+              name: call.name,
+              arguments: JSON.stringify(call.arguments)
+            }
+          }))
           kept.session = Promise.resolve(replier)
-          kept.seen = [...keys, messageKey({ role: "assistant", content: text + ending.join(""), ...(toolCalls.length && { toolCalls }) })]
+          kept.seen = [
+            ...keys,
+            messageKey({
+              role: "assistant",
+              content: text + ending.join(""),
+              ...(toolCalls.length && { toolCalls })
+            })
+          ]
           session.destroy()
           thread = replier
         } else replier.destroy()
       }
       for (const delta of ending) yield* textEvents(delta)
-      if (text) yield { type: EventType.TEXT_MESSAGE_END, messageId, model, timestamp: timestamp() }
+      if (text)
+        yield {
+          type: EventType.TEXT_MESSAGE_END,
+          messageId,
+          model,
+          timestamp: timestamp()
+        }
       // A reply without a call ends the turn: its notes are no later turn's.
       if (kept && calls.length === 0) kept.notes = undefined
       for (const [index, call] of calls.entries()) {
@@ -849,7 +1105,14 @@ export class PromptApiTextAdapter extends BaseTextAdapter<
           model,
           timestamp: timestamp()
         }
-        yield { type: EventType.TOOL_CALL_ARGS, toolCallId, delta: args, args, model, timestamp: timestamp() }
+        yield {
+          type: EventType.TOOL_CALL_ARGS,
+          toolCallId,
+          delta: args,
+          args,
+          model,
+          timestamp: timestamp()
+        }
         yield {
           type: EventType.TOOL_CALL_END,
           toolCallId,
@@ -860,21 +1123,33 @@ export class PromptApiTextAdapter extends BaseTextAdapter<
           timestamp: timestamp()
         }
       }
-      const usage = await this.usage(thread, held, goesOn, read, written, undefined, draft)
+      const usage = await this.usage(
+        thread,
+        held,
+        goesOn,
+        read,
+        written,
+        undefined,
+        draft
+      )
       yield {
         type: EventType.RUN_FINISHED,
         runId,
         threadId,
         model,
         timestamp: timestamp(),
-        finishReason: calls.length > 0 ? "tool_calls" : capped ? "length" : "stop",
+        finishReason:
+          calls.length > 0 ? "tool_calls" : capped ? "length" : "stop",
         ...(usage && { usage })
       }
     } catch (error) {
       // An abort keeps the thread's session: the stopped reply was a clone's.
       const aborted = !!signal?.aborted
       failed = !aborted
-      options.logger.errors("prompt-api chatStream failed", { error, source: "prompt-api.chatStream" })
+      options.logger.errors("prompt-api chatStream failed", {
+        error,
+        source: "prompt-api.chatStream"
+      })
       const message = error instanceof Error ? error.message : String(error)
       yield {
         type: EventType.RUN_ERROR,
@@ -885,7 +1160,8 @@ export class PromptApiTextAdapter extends BaseTextAdapter<
         error: { message, ...(aborted && { code: "aborted" }) }
       }
     } finally {
-      if (step) this.end(step.key, Promise.resolve(step.session), step.kept, failed)
+      if (step)
+        this.end(step.key, Promise.resolve(step.session), step.kept, failed)
     }
   }
 
@@ -898,13 +1174,21 @@ export class PromptApiTextAdapter extends BaseTextAdapter<
    * ("structured-output-parse-failed"), so without this "runaway" and "length"
    * lost theirs.
    */
-  async *structuredOutputStream(options: StructuredOutputOptions<PromptApiTextModelOptions>): AsyncIterable<AdapterYieldChunk> {
+  async *structuredOutputStream(
+    options: StructuredOutputOptions<PromptApiTextModelOptions>
+  ): AsyncIterable<AdapterYieldChunk> {
     const { chatOptions } = options
     const runId = chatOptions.runId ?? nextId("run")
     const { threadId } = chatOptions
     const messageId = nextId("msg")
     const model = this.model
-    yield { type: EventType.RUN_STARTED, runId, threadId, model, timestamp: Date.now() }
+    yield {
+      type: EventType.RUN_STARTED,
+      runId,
+      threadId,
+      model,
+      timestamp: Date.now()
+    }
     let result: StructuredOutputResult<unknown>
     try {
       // With reasoning, the working notes come first, as reasoning events.
@@ -912,8 +1196,15 @@ export class PromptApiTextAdapter extends BaseTextAdapter<
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error)
       const own = (error as { code?: unknown } | undefined)?.code
-      const parseFailed = error instanceof SyntaxError || (error instanceof Error && error.cause instanceof SyntaxError)
-      const code = typeof own === "string" ? own : parseFailed ? "structured-output-parse-failed" : undefined
+      const parseFailed =
+        error instanceof SyntaxError ||
+        (error instanceof Error && error.cause instanceof SyntaxError)
+      const code =
+        typeof own === "string"
+          ? own
+          : parseFailed
+            ? "structured-output-parse-failed"
+            : undefined
       yield {
         type: EventType.RUN_ERROR,
         runId,
@@ -926,9 +1217,26 @@ export class PromptApiTextAdapter extends BaseTextAdapter<
       }
       return
     }
-    yield { type: EventType.TEXT_MESSAGE_START, messageId, role: "assistant", model, timestamp: Date.now() }
-    yield { type: EventType.TEXT_MESSAGE_CONTENT, messageId, delta: result.rawText, model, timestamp: Date.now() }
-    yield { type: EventType.TEXT_MESSAGE_END, messageId, model, timestamp: Date.now() }
+    yield {
+      type: EventType.TEXT_MESSAGE_START,
+      messageId,
+      role: "assistant",
+      model,
+      timestamp: Date.now()
+    }
+    yield {
+      type: EventType.TEXT_MESSAGE_CONTENT,
+      messageId,
+      delta: result.rawText,
+      model,
+      timestamp: Date.now()
+    }
+    yield {
+      type: EventType.TEXT_MESSAGE_END,
+      messageId,
+      model,
+      timestamp: Date.now()
+    }
     yield {
       type: EventType.CUSTOM,
       name: "structured-output.complete",
@@ -985,8 +1293,13 @@ export class PromptApiTextAdapter extends BaseTextAdapter<
       const max = this.capOf(chatOptions)
       // The schema, and whether Chrome leaves it out of the input: a per-prompt
       // option, so it never carries over to another call of a kept session.
-      const omit = chatOptions.modelOptions?.omitResponseConstraintInput ?? this.omitResponseConstraintInput
-      const constraint: LanguageModelPromptOptions = { responseConstraint: outputSchema, ...(omit && { omitResponseConstraintInput: true }) }
+      const omit =
+        chatOptions.modelOptions?.omitResponseConstraintInput ??
+        this.omitResponseConstraintInput
+      const constraint: LanguageModelPromptOptions = {
+        responseConstraint: outputSchema,
+        ...(omit && { omitResponseConstraintInput: true })
+      }
       let draft: ({ input: LanguageModelInput } & Drafted) | undefined
       let input: Array<LanguageModelMessage> = step.input
       // What the session itself reads in this step, for its token counts.
@@ -995,7 +1308,8 @@ export class PromptApiTextAdapter extends BaseTextAdapter<
       let answerer: LanguageModelSession | undefined
       // The instruction is about the user's message above it: an answer that follows anything else (a tool's
       // results, after chat()'s agent loop) is asked for without notes.
-      const thinking = chatOptions.messages.at(-1)?.role === "user" ? step.thinking : undefined
+      const thinking =
+        chatOptions.messages.at(-1)?.role === "user" ? step.thinking : undefined
       if (thinking) {
         // As a reply's thinking (see chatStream): the thread's session reads
         // the step's messages once and holds neither the instruction nor the
@@ -1003,17 +1317,32 @@ export class PromptApiTextAdapter extends BaseTextAdapter<
         // messages themselves.
         const appends = typeof session.append === "function"
         if (appends) {
-          if (step.input.length > 0) await session.append?.(step.input, signal ? { signal } : undefined)
+          if (step.input.length > 0)
+            await session.append?.(step.input, signal ? { signal } : undefined)
           if (kept) kept.seen = keys
         }
         const before = appends ? [] : step.input
         const draftInput = [...before, answerInstruction()]
         // No tool reader: a structured answer has no tools, so all the draft writes is notes.
-        const ended = yield* this.reasoned(this.draft(session, draftInput, signal, thinking.budget, max, undefined))
+        const ended = yield* this.reasoned(
+          this.draft(
+            session,
+            draftInput,
+            signal,
+            thinking.budget,
+            max,
+            undefined
+          )
+        )
         draft = { input: draftInput, ...ended }
         // The cap covers the notes and the answer together: notes that reached it leave no answer.
         if (draft.capped) {
-          throw Object.assign(new Error(`The working notes used up maxOutputTokens (${max}): none are left for the structured answer`), { code: "length" })
+          throw Object.assign(
+            new Error(
+              `The working notes used up maxOutputTokens (${max}): none are left for the structured answer`
+            ),
+            { code: "length" }
+          )
         }
         input = withWorkingNotes(before, draft.notes)
         read = appends ? [...step.input, ...input] : input
@@ -1027,18 +1356,38 @@ export class PromptApiTextAdapter extends BaseTextAdapter<
         // the prompt of a turn that's stopped, so a runaway (see runaway.ts),
         // asked again once, is asked of another clone.
         answerer = await this.clone(session, signal)
-        answer = await this.constrained(answerer, input, constraint, signal, left)
+        answer = await this.constrained(
+          answerer,
+          input,
+          constraint,
+          signal,
+          left
+        )
         if (answer.stopped === "runaway") {
           answerer.destroy()
           answerer = undefined
           answerer = await this.clone(session, signal)
-          answer = await this.constrained(answerer, input, constraint, signal, left)
+          answer = await this.constrained(
+            answerer,
+            input,
+            constraint,
+            signal,
+            left
+          )
         }
         // Not an answer after notes: its clone read them, and the next step sends the answer.
         // Nor once the thread's session is gone (`destroy()` during the answer).
-        if (kept && this.kept.get(step.key) === kept && !thinking && !answer.stopped) {
+        if (
+          kept &&
+          this.kept.get(step.key) === kept &&
+          !thinking &&
+          !answer.stopped
+        ) {
           kept.session = Promise.resolve(answerer)
-          kept.seen = [...keys, messageKey({ role: "assistant", content: answer.text })]
+          kept.seen = [
+            ...keys,
+            messageKey({ role: "assistant", content: answer.text })
+          ]
           adopted = true
         }
       } finally {
@@ -1048,22 +1397,38 @@ export class PromptApiTextAdapter extends BaseTextAdapter<
       }
       if (answer.stopped === "runaway") {
         throw Object.assign(
-          new Error(`The browser's model wrote whitespace without end (more than ${RUNAWAY_WHITESPACE} characters of it outside strings), twice: the schema likely forbids what it wanted to write next`),
+          new Error(
+            `The browser's model wrote whitespace without end (more than ${RUNAWAY_WHITESPACE} characters of it outside strings), twice: the schema likely forbids what it wanted to write next`
+          ),
           { code: "runaway" }
         )
       }
       if (answer.stopped === "length") {
-        throw Object.assign(new Error(`The structured answer was cut off at maxOutputTokens (${max}) before its JSON was complete`), { code: "length" })
+        throw Object.assign(
+          new Error(
+            `The structured answer was cut off at maxOutputTokens (${max}) before its JSON was complete`
+          ),
+          { code: "length" }
+        )
       }
       const rawText = answer.text
       const data = JSON.parse(rawText) as unknown
-      const usage = await this.usage(adopted && answerer ? answerer : session, held, goesOn, read, rawText, constraint, draft)
+      const usage = await this.usage(
+        adopted && answerer ? answerer : session,
+        held,
+        goesOn,
+        read,
+        rawText,
+        constraint,
+        draft
+      )
       return { data, rawText, model: this.model, ...(usage && { usage }) }
     } catch (error) {
       failed = true
       throw error
     } finally {
-      if (step) this.end(step.key, Promise.resolve(step.session), step.kept, failed)
+      if (step)
+        this.end(step.key, Promise.resolve(step.session), step.kept, failed)
     }
   }
 }
@@ -1082,7 +1447,10 @@ export class PromptApiTextAdapter extends BaseTextAdapter<
  * ```
  */
 export function promptApiText(config?: PromptApiConfig): PromptApiTextAdapter
-export function promptApiText(model: PromptApiChatModel, config?: PromptApiConfig): PromptApiTextAdapter
+export function promptApiText(
+  model: PromptApiChatModel,
+  config?: PromptApiConfig
+): PromptApiTextAdapter
 export function promptApiText(
   modelOrConfig?: PromptApiChatModel | PromptApiConfig,
   config: PromptApiConfig = {}
