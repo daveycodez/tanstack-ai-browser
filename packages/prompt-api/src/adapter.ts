@@ -1013,10 +1013,13 @@ export class PromptApiTextAdapter extends BaseTextAdapter<
       // The browser's own calls, as they come.
       const nativeCalls: Array<LanguageModelToolCall> = []
       let text = ""
+      // Every event from here is checked against the signal first: once `destroy()` (or the caller) has
+      // stopped the step, even with its events left unread, it emits nothing but its run error.
       const textEvents = function* (
         delta: string
       ): Generator<AdapterYieldChunk> {
         if (!delta) return
+        signal.throwIfAborted()
         if (!text)
           yield {
             type: EventType.TEXT_MESSAGE_START,
@@ -1026,6 +1029,7 @@ export class PromptApiTextAdapter extends BaseTextAdapter<
             timestamp: timestamp()
           }
         text += delta
+        signal.throwIfAborted()
         yield {
           type: EventType.TEXT_MESSAGE_CONTENT,
           messageId,
@@ -1137,6 +1141,7 @@ export class PromptApiTextAdapter extends BaseTextAdapter<
         } else destroySession(replier)
       }
       for (const delta of ending) yield* textEvents(delta)
+      signal.throwIfAborted()
       if (text)
         yield {
           type: EventType.TEXT_MESSAGE_END,
@@ -1147,7 +1152,6 @@ export class PromptApiTextAdapter extends BaseTextAdapter<
       // A reply without a call ends the turn: its notes are no later turn's.
       if (kept && calls.length === 0) kept.notes = undefined
       for (const [index, call] of calls.entries()) {
-        // Nor one `destroy()` stopped while these events were left unread.
         signal.throwIfAborted()
         const toolCallId = call.id
         const args = JSON.stringify(call.arguments)
@@ -1160,6 +1164,7 @@ export class PromptApiTextAdapter extends BaseTextAdapter<
           model,
           timestamp: timestamp()
         }
+        signal.throwIfAborted()
         yield {
           type: EventType.TOOL_CALL_ARGS,
           toolCallId,
@@ -1168,6 +1173,7 @@ export class PromptApiTextAdapter extends BaseTextAdapter<
           model,
           timestamp: timestamp()
         }
+        signal.throwIfAborted()
         yield {
           type: EventType.TOOL_CALL_END,
           toolCallId,
@@ -1187,6 +1193,7 @@ export class PromptApiTextAdapter extends BaseTextAdapter<
         undefined,
         draft
       )
+      signal.throwIfAborted()
       yield {
         type: EventType.RUN_FINISHED,
         runId,

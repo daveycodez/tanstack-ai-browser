@@ -619,8 +619,9 @@ test("an abort mid-reply ends with RUN_ERROR (code aborted): the reply's clone e
     })
     const controller = new AbortController()
     control.pieces = ["a", "b", "c"]
+    // At the third piece: the stream reads one ahead, so the first is out by then; nothing written after it is forwarded.
     control.beforePiece = (index) => {
-      if (index === 1) controller.abort(new Error("stop"))
+      if (index === 2) controller.abort(new Error("stop"))
     }
     const adapter = promptApiText("text")
     const asked = [{ role: "user", content: "Weather in Paris?" }]
@@ -1279,14 +1280,15 @@ test("contextUsage and contextWindow are the thread's session's own; undefined w
 
 test("destroy() during a reply or a structured answer stops it: a run error, its clone ends, and every session ends once", async () => {
   const adapter = promptApiText("text")
+  // Before the stream's third pull: the first piece is out, the second written (the stream reads one ahead) but not forwarded.
   control.beforePiece = (index) => {
-    if (index === 1) void adapter.destroy()
+    if (index === 2) void adapter.destroy()
   }
   const chunks: Array<Chunk> = []
   for await (const chunk of adapter.chatStream(chatOptions()))
     chunks.push(chunk as Chunk)
-  assert.equal(textIn(chunks), "Hello ", "nothing written after destroy()")
-  assert.equal(control.written, 1)
+  assert.equal(textIn(chunks), "Hello ", "nothing forwarded after destroy()")
+  assert.equal(control.written, 2)
   assert.equal(chunks.at(-1)?.type, "RUN_ERROR")
   assert.equal(await adapter.contextUsage("thread"), undefined)
   await Promise.resolve()
@@ -1434,6 +1436,37 @@ test("a stream closed at its first event, or mid-reply, leaves no step under way
     control.clones.every((clone) => control.ended.includes(clone)),
     true
   )
+})
+
+test("destroy() while a reply is paused at any of its events: resumed, nothing follows but a run error (code aborted)", async () => {
+  const fence =
+    '```tool_call\n{"name": "get_weather", "arguments": {"city": "Paris"}}\n```'
+  for (const [pieces, pause] of [
+    [["Checking. ", fence], "TEXT_MESSAGE_START"],
+    [["Checking. ", fence], "TEXT_MESSAGE_CONTENT"],
+    [["Checking. ", fence], "TEXT_MESSAGE_END"],
+    [["Checking. ", fence], "TOOL_CALL_START"],
+    [["Checking. ", fence], "TOOL_CALL_ARGS"],
+    [["Checking. ", fence], "TOOL_CALL_END"],
+    [["Hello ", "there"], "TEXT_MESSAGE_END"]
+  ] as const) {
+    control.pieces = [...pieces]
+    const adapter = promptApiText("text")
+    const stream = adapter
+      .chatStream(chatOptions({ tools: [weather] }))
+      [Symbol.asyncIterator]()
+    for (;;) {
+      const next = await stream.next()
+      assert.equal(next.done, false, `${pause} never came`)
+      if ((next.value as Chunk).type === pause) break
+    }
+    await adapter.destroy()
+    const rest: Array<Chunk> = []
+    for (let next = await stream.next(); !next.done; next = await stream.next())
+      rest.push(next.value as Chunk)
+    assert.deepEqual(typesOf(rest), ["RUN_ERROR"], pause)
+    assert.equal((rest[0].error as { code?: string }).code, "aborted", pause)
+  }
 })
 
 test("destroy() while a reply's events are left unread: no tool call follows, only a run error", async () => {
