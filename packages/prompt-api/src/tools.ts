@@ -28,7 +28,12 @@ const isObject = (value: unknown): value is Record<string, unknown> =>
   !!value && typeof value === "object" && !Array.isArray(value)
 
 /** A tool's input schema, as far as a Python call's positional arguments and a copy of the schema's own keywords need it. */
-type Schema = { properties?: Record<string, unknown>; required?: Array<string>; additionalProperties?: unknown; patternProperties?: Record<string, unknown> }
+type Schema = {
+  properties?: Record<string, unknown>
+  required?: Array<string>
+  additionalProperties?: unknown
+  patternProperties?: Record<string, unknown>
+}
 
 /**
  * A call's arguments without keys that copy its tool's schema: a key the
@@ -42,29 +47,54 @@ type Schema = { properties?: Record<string, unknown>; required?: Array<string>; 
  * optional argument dropped would be a valid call that does something else.
  * `dropped` says whether a key went.
  */
-export function declaredArguments(tool: Pick<Tool, "inputSchema"> | undefined, args: unknown): { args: unknown; dropped: boolean } {
+export function declaredArguments(
+  tool: Pick<Tool, "inputSchema"> | undefined,
+  args: unknown
+): { args: unknown; dropped: boolean } {
   const schema = (tool?.inputSchema ?? {}) as Schema & Record<string, unknown>
-  if (schema.additionalProperties !== false || !isObject(args)) return { args, dropped: false }
-  const patterns = Object.keys(schema.patternProperties ?? {}).flatMap((pattern) => {
-    try {
-      return [new RegExp(pattern, "u")]
-    } catch {
-      return []
+  if (schema.additionalProperties !== false || !isObject(args))
+    return { args, dropped: false }
+  const patterns = Object.keys(schema.patternProperties ?? {}).flatMap(
+    (pattern) => {
+      try {
+        return [new RegExp(pattern, "u")]
+      } catch {
+        return []
+      }
     }
-  })
-  const declared = (key: string) => Object.hasOwn(schema.properties ?? {}, key) || patterns.some((pattern) => pattern.test(key))
-  const copied = (key: string, value: unknown) => Object.hasOwn(schema, key) && sameJson(schema[key], value)
-  const kept = Object.fromEntries(Object.entries(args).filter(([key, value]) => declared(key) || !copied(key, value)))
-  return { args: kept, dropped: Object.keys(kept).length !== Object.keys(args).length }
+  )
+  const declared = (key: string) =>
+    Object.hasOwn(schema.properties ?? {}, key) ||
+    patterns.some((pattern) => pattern.test(key))
+  const copied = (key: string, value: unknown) =>
+    Object.hasOwn(schema, key) && sameJson(schema[key], value)
+  const kept = Object.fromEntries(
+    Object.entries(args).filter(
+      ([key, value]) => declared(key) || !copied(key, value)
+    )
+  )
+  return {
+    args: kept,
+    dropped: Object.keys(kept).length !== Object.keys(args).length
+  }
 }
 
 /** Whether two JSON values are equal: objects whatever their keys' order, arrays in order. */
 function sameJson(a: unknown, b: unknown): boolean {
-  if (Array.isArray(a) || Array.isArray(b)) return Array.isArray(a) && Array.isArray(b) && a.length === b.length && a.every((item, i) => sameJson(item, b[i]))
+  if (Array.isArray(a) || Array.isArray(b))
+    return (
+      Array.isArray(a) &&
+      Array.isArray(b) &&
+      a.length === b.length &&
+      a.every((item, i) => sameJson(item, b[i]))
+    )
   if (isObject(a) || isObject(b)) {
     if (!isObject(a) || !isObject(b)) return false
     const keys = Object.keys(a)
-    return keys.length === Object.keys(b).length && keys.every((key) => Object.hasOwn(b, key) && sameJson(a[key], b[key]))
+    return (
+      keys.length === Object.keys(b).length &&
+      keys.every((key) => Object.hasOwn(b, key) && sameJson(a[key], b[key]))
+    )
   }
   return a === b
 }
@@ -73,13 +103,15 @@ function sameJson(a: unknown, b: unknown): boolean {
 function parametersOf(tool: Pick<Tool, "inputSchema">): Array<string> {
   const schema = (tool.inputSchema ?? {}) as Schema
   const required = new Set(schema.required ?? [])
-  return Object.keys(schema.properties ?? {}).sort((a, b) => Number(required.has(b)) - Number(required.has(a)))
+  return Object.keys(schema.properties ?? {}).sort(
+    (a, b) => Number(required.has(b)) - Number(required.has(a))
+  )
 }
 
 /**
  * The tools and their format, and nothing else: the tools as JSON, one a
  * line (name, description and schema, as given), how a call is written (one a reply:
- * the adapter reads the first) and how results come back. When to call a
+ * the adapter reads the first) and that its result comes back. When to call a
  * tool, and how to answer, are the caller's system prompt's to say, as with
  * a model whose chat template lists its tools.
  *
@@ -88,31 +120,73 @@ function parametersOf(tool: Pick<Tool, "inputSchema">): Array<string> {
  * inputs, which failed the tool's schema. Its arguments are `{}`, valid JSON
  * as a copied call must be (`{...}` would be read as text), and the words
  * before it say `{}` is for a tool with no parameters.
+ *
+ * Results get a sentence and no example. Shown a sample ```tool_result fence
+ * after the call's, Gemini Nano (Chrome 158) wrote that fence itself, with a
+ * result it made up, in place of the call: 16 replies of 20 to a question a
+ * tool answers, asked after a greeting (17 of 20 with the sample above the
+ * call's format, so not for being read last). With the sentence, none of 20
+ * was that fence and 19 were the call. The sentence is worded for two things
+ * the sample also did:
+ *
+ * - It says a result comes back, a call at a time. Told nothing of results,
+ *   Gemini Nano stopped chaining calls: asked for the weather where the user
+ *   is, it called the weather tool with "my location" as the city (8 runs of
+ *   10), where it otherwise asks for the location first (17 of 20 with the
+ *   sample, 16 of 20 with the sentence). Told only "The tool’s result comes
+ *   back in the next message.", it got the location and then made up the
+ *   weather (14 of 20).
+ * - It spells the fence as the example opens, ```tool_call, as the sample's
+ *   sentence spelled its own. With the fence only named (`tool_call`), Aion
+ *   (Edge 159) wrote its calls in a ```json fence, as `{"tool_call": {…}}`,
+ *   which isn't a call as the reader reads one (10 of 10).
+ *
+ * The call comes first in its reply. Told only to write the call in a fence,
+ * Gemini Nano often wrote a sentence or the whole answer before it, from
+ * memory; that text then sits in the conversation before the tool's result,
+ * and in the three-turn chats above, a follow-up after such a turn went
+ * right in 1 run of 7, against 18 of 22 after a call alone. Told the call
+ * starts the reply, it called the lookup with nothing before it in 30 of 30
+ * (18 of 23 without), and answered a greeting in words as often (36 of 40,
+ * against 36). "Start your reply with" the call instead had it call a tool to
+ * answer a greeting (9 of 40 on Gemini Nano, and Aion every time).
  */
 function toolInstructions(tools: ReadonlyArray<Tool>) {
-  const definitions = tools.map((tool) => ({ name: tool.name, description: tool.description, parameters: tool.inputSchema ?? { type: "object", properties: {} } }))
+  const definitions = tools.map((tool) => ({
+    name: tool.name,
+    description: tool.description,
+    parameters: tool.inputSchema ?? { type: "object", properties: {} }
+  }))
   // A tool a line, without indentation: the same list in about a fifth fewer characters.
   return `# Tools
 ${definitions.map((definition) => JSON.stringify(definition)).join("\n")}
 
-To call a tool, write one JSON object in a \`tool_call\` fence. Use the tool’s name and supply the arguments its schema requires. For a tool with no parameters, use an empty object:
+When a reply calls a tool, it starts with the call: one JSON object in a \`tool_call\` fence. Use the tool’s name and supply the arguments its schema requires. For a tool with no parameters, use an empty object:
 
 \`\`\`tool_call
 {"name": "tool_name", "arguments": {}}
 \`\`\`
 
-Tool results come back in a \`\`\`tool_result fence, a line of JSON each:
-
-\`\`\`tool_result
-{"name": "tool_name", "result": {...}, "error": false}
-\`\`\``
+Call one tool at a time, in a \`\`\`tool_call fence: each tool’s result comes back in the next message.`
 }
 
-/** The system prompt: the caller's, then the tools and their format; unchanged without tools. */
-export function toolSystemPrompt(system: string, tools: ReadonlyArray<Tool>): string {
+/**
+ * The system prompt: the tools and their format, then the caller's; unchanged
+ * without tools. The caller's prompt is the last thing read before the
+ * conversation. With it first, Gemini Nano (Chrome 158) read a follow-up
+ * that leaves its subject to the conversation ("can you add one?", after it
+ * looked a card up) on its own and asked which one, against the caller's
+ * prompt telling it never to ask and what the subject is: of 30 three-turn
+ * chats (a greeting, a question it looked up, the follow-up), 2 went right
+ * through, against 19 with the tools first.
+ */
+export function toolSystemPrompt(
+  system: string,
+  tools: ReadonlyArray<Tool>
+): string {
   if (tools.length === 0) return system
   const instructions = toolInstructions(tools)
-  return system.trim() ? `${system.trim()}\n\n${instructions}` : instructions
+  return system.trim() ? `${instructions}\n\n${system.trim()}` : instructions
 }
 
 /**
@@ -123,7 +197,9 @@ export function toolSystemPrompt(system: string, tools: ReadonlyArray<Tool>): st
  * calls one tool more than once in a message, its result lines name the
  * call's arguments (`toolResultLine`).
  */
-export function toolCallFence(calls: NonNullable<ModelMessage["toolCalls"]>): string {
+export function toolCallFence(
+  calls: NonNullable<ModelMessage["toolCalls"]>
+): string {
   const lines = calls.map((call) => {
     let args: unknown
     try {
@@ -142,7 +218,13 @@ export function toolCallFence(calls: NonNullable<ModelMessage["toolCalls"]>): st
  * more than once in a message: without ids, they tell its result from the
  * others'), with its `position` in the message where another call has the same arguments.
  */
-export function toolResultLine(name: string, content: string, error?: string, args?: unknown, position?: number): string {
+export function toolResultLine(
+  name: string,
+  content: string,
+  error?: string,
+  args?: unknown,
+  position?: number
+): string {
   let result: unknown = error ?? content
   if (error === undefined) {
     try {
@@ -151,11 +233,18 @@ export function toolResultLine(name: string, content: string, error?: string, ar
       // Plain text.
     }
   }
-  return JSON.stringify({ name, ...(position !== undefined && { call: position }), ...(args !== undefined && { arguments: args }), result: result ?? null, error: error !== undefined })
+  return JSON.stringify({
+    name,
+    ...(position !== undefined && { call: position }),
+    ...(args !== undefined && { arguments: args }),
+    result: result ?? null,
+    error: error !== undefined
+  })
 }
 
 /** A step's tool results: a line each in one ```tool_result fence. */
-export const toolResultFence = (lines: ReadonlyArray<string>) => `\`\`\`tool_result\n${lines.join("\n")}\n\`\`\``
+export const toolResultFence = (lines: ReadonlyArray<string>) =>
+  `\`\`\`tool_result\n${lines.join("\n")}\n\`\`\``
 
 /** Each tool's parameter names in signature order, for a Python call's positional arguments. */
 type ParameterNames = (tool: string) => ReadonlyArray<string> | undefined
@@ -209,7 +298,10 @@ function jsonLines(text: string): Array<unknown> | undefined {
  * Nothing but closers is added: text that ends in a comma, a key or a string
  * was going on, and isn't repaired.
  */
-function parseJson(text: string, repair: boolean): { ok: true; value: unknown } | { ok: false } {
+function parseJson(
+  text: string,
+  repair: boolean
+): { ok: true; value: unknown } | { ok: false } {
   try {
     return { ok: true, value: JSON.parse(text) as unknown }
   } catch {
@@ -235,11 +327,18 @@ function parseJson(text: string, repair: boolean): { ok: true; value: unknown } 
  * the tool's parameters in the order its method lists them), or
  * `call:name{key:value}`.
  */
-export function parseToolCall(body: string, parameterNames?: ParameterNames, repair = true): ParsedToolCall | undefined {
+export function parseToolCall(
+  body: string,
+  parameterNames?: ParameterNames,
+  repair = true
+): ParsedToolCall | undefined {
   const text = body.trim()
   const candidates: Array<unknown> = []
   const whole = parseJson(text, repair)
-  if (whole.ok) candidates.push(...(Array.isArray(whole.value) ? whole.value : [whole.value]))
+  if (whole.ok)
+    candidates.push(
+      ...(Array.isArray(whole.value) ? whole.value : [whole.value])
+    )
   else candidates.push(...(jsonLines(text) ?? []))
   for (const call of candidates) {
     if (!isObject(call) || typeof call.name !== "string" || !call.name) continue
@@ -271,7 +370,15 @@ function parseColonArguments(text: string): Record<string, unknown> {
     const raw = pair.slice(at + 1).trim()
     const number = Number(raw)
     args[key] =
-      raw === "true" ? true : raw === "false" ? false : raw === "null" ? null : raw !== "" && !Number.isNaN(number) ? number : raw
+      raw === "true"
+        ? true
+        : raw === "false"
+          ? false
+          : raw === "null"
+            ? null
+            : raw !== "" && !Number.isNaN(number)
+              ? number
+              : raw
   }
   return args
 }
@@ -325,9 +432,12 @@ function pythonValue(raw: string): unknown {
   if (text === "True") return true
   if (text === "False") return false
   if (text === "None") return null
-  if (/^(["']).*\1$/s.test(text)) return text.slice(1, -1).replace(/\\(["'\\])/g, "$1")
+  if (/^(["']).*\1$/s.test(text))
+    return text.slice(1, -1).replace(/\\(["'\\])/g, "$1")
   const json = text
-    .replace(/'((?:[^'\\]|\\.)*)'/g, (_, inner: string) => JSON.stringify(inner.replace(/\\'/g, "'")))
+    .replace(/'((?:[^'\\]|\\.)*)'/g, (_, inner: string) =>
+      JSON.stringify(inner.replace(/\\'/g, "'"))
+    )
     .replace(/\bTrue\b/g, "true")
     .replace(/\bFalse\b/g, "false")
     .replace(/\bNone\b/g, "null")
@@ -339,26 +449,38 @@ function pythonValue(raw: string): unknown {
 }
 
 /** `text` as one Python-style call: `name(key=value, …)`, maybe in brackets. */
-function parsePythonCall(text: string, parameterNames?: ParameterNames): ParsedToolCall | undefined {
+function parsePythonCall(
+  text: string,
+  parameterNames?: ParameterNames
+): ParsedToolCall | undefined {
   const match = /^(\[?\s*)(\w+)\(/.exec(text)
   if (!match) return undefined
   const open = match[0].length - 1
   const close = closing(text, open)
-  if (close === -1 || text.slice(close + 1).trim() !== (match[1] ? "]" : "")) return undefined
+  if (close === -1 || text.slice(close + 1).trim() !== (match[1] ? "]" : ""))
+    return undefined
   const args: Record<string, unknown> = {}
   const positional = parameterNames?.(match[2]) ?? []
   let index = 0
   for (const part of splitTopLevel(text.slice(open + 1, close))) {
     const keyword = /^(\w+)\s*=(?!=)/.exec(part)
     if (keyword) args[keyword[1]] = pythonValue(part.slice(keyword[0].length))
-    else if (index < positional.length) args[positional[index++]] = pythonValue(part)
+    else if (index < positional.length)
+      args[positional[index++]] = pythonValue(part)
   }
   return { name: match[2], arguments: args }
 }
 
 /** Characters at the end of `text` that could start a fence. */
 function partialFenceStart(text: string) {
-  for (let size = Math.min(text.length, Math.max(...DELIMITERS.map((d) => d.start.length)) - 1); size > 0; size--) {
+  for (
+    let size = Math.min(
+      text.length,
+      Math.max(...DELIMITERS.map((d) => d.start.length)) - 1
+    );
+    size > 0;
+    size--
+  ) {
     const end = text.slice(-size)
     if (DELIMITERS.some((d) => d.start.startsWith(end))) return size
   }
@@ -377,7 +499,9 @@ function partialFenceStart(text: string) {
  * the call if it holds a whole one (the model ended its reply there, so
  * nothing more was coming), else text.
  */
-export function toolCallReader(tools?: ReadonlyArray<Pick<Tool, "name" | "inputSchema">>) {
+export function toolCallReader(
+  tools?: ReadonlyArray<Pick<Tool, "name" | "inputSchema">>
+) {
   const names = tools?.map((tool) => tool.name)
   const parameterNames: ParameterNames = (name) => {
     const tool = tools?.find((t) => t.name === name)
@@ -393,9 +517,14 @@ export function toolCallReader(tools?: ReadonlyArray<Pick<Tool, "name" | "inputS
   let repaired = false
 
   /** A call to one of `tools` (any, when not given), without keys that copy its schema's own keywords. */
-  const known = (parsed: ParsedToolCall | undefined): ParsedToolCall | undefined => {
+  const known = (
+    parsed: ParsedToolCall | undefined
+  ): ParsedToolCall | undefined => {
     if (!parsed || (names && !names.includes(parsed.name))) return undefined
-    const { args, dropped } = declaredArguments(tools?.find((t) => t.name === parsed.name), parsed.arguments)
+    const { args, dropped } = declaredArguments(
+      tools?.find((t) => t.name === parsed.name),
+      parsed.arguments
+    )
     if (dropped) repaired = true
     return dropped ? { ...parsed, arguments: args } : parsed
   }
@@ -407,7 +536,14 @@ export function toolCallReader(tools?: ReadonlyArray<Pick<Tool, "name" | "inputS
         const python = PYTHON_CALL.exec(buffer)
         const found = [
           ...DELIMITERS.map((d) => ({ d, at: buffer.indexOf(d.start) })),
-          ...(python ? [{ d: { start: python[0], end: ")]", python: true }, at: python.index }] : [])
+          ...(python
+            ? [
+                {
+                  d: { start: python[0], end: ")]", python: true },
+                  at: python.index
+                }
+              ]
+            : [])
         ]
           .filter((f) => f.at !== -1)
           .sort((a, b) => a.at - b.at)[0]
@@ -424,7 +560,12 @@ export function toolCallReader(tools?: ReadonlyArray<Pick<Tool, "name" | "inputS
       const close = buffer.indexOf(start.end, start.start.length)
       if (close === -1) return shown
       const fence = buffer.slice(0, close + start.end.length)
-      call = known(parseToolCall(start.python ? fence : fence.slice(start.start.length, close), parameterNames))
+      call = known(
+        parseToolCall(
+          start.python ? fence : fence.slice(start.start.length, close),
+          parameterNames
+        )
+      )
       buffer = buffer.slice(fence.length)
       start = undefined
       if (call) trailing = buffer
@@ -463,7 +604,8 @@ export function toolCallReader(tools?: ReadonlyArray<Pick<Tool, "name" | "inputS
       if (start && !start.python) {
         const body = buffer.slice(start.start.length)
         const whole = known(parseToolCall(body, parameterNames, false))
-        const closed = whole || cut ? undefined : known(parseToolCall(body, parameterNames))
+        const closed =
+          whole || cut ? undefined : known(parseToolCall(body, parameterNames))
         if (whole || closed) {
           call = whole ?? closed
           repaired ||= !!closed

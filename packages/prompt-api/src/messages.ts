@@ -10,16 +10,25 @@ import type { ContentPart, ModelMessage } from "@tanstack/ai"
 
 import type { MediaInput } from "./model.js"
 import { toolCallFence, toolResultFence, toolResultLine } from "./tools.js"
-import type { LanguageModelContent, LanguageModelMessage, LanguageModelToolClasses, LanguageModelToolResultContent } from "./types.js"
+import type {
+  LanguageModelContent,
+  LanguageModelMessage,
+  LanguageModelToolClasses,
+  LanguageModelToolResultContent
+} from "./types.js"
 
 /** The text of a message's content, without its images or audio. */
 export function contentText(content: ModelMessage["content"]) {
   if (typeof content === "string") return content
-  return (content ?? []).map((part) => (part.type === "text" ? part.content : "")).join("")
+  return (content ?? [])
+    .map((part) => (part.type === "text" ? part.content : ""))
+    .join("")
 }
 
 /** The kinds of media in a conversation, which its session must expect. */
-export function mediaIn(messages: ReadonlyArray<ModelMessage>): Array<MediaInput> {
+export function mediaIn(
+  messages: ReadonlyArray<ModelMessage>
+): Array<MediaInput> {
   const kinds = new Set<MediaInput>()
   for (const m of messages) {
     if (m.role !== "user" || typeof m.content === "string") continue
@@ -31,31 +40,46 @@ export function mediaIn(messages: ReadonlyArray<ModelMessage>): Array<MediaInput
 }
 
 function base64Blob(value: string, mimeType: string | undefined) {
-  const data = value.startsWith("data:") ? value.slice(value.indexOf(",") + 1) : value
+  const data = value.startsWith("data:")
+    ? value.slice(value.indexOf(",") + 1)
+    : value
   const bytes = Uint8Array.from(atob(data), (c) => c.charCodeAt(0))
   return new Blob([bytes], { type: mimeType ?? "" })
 }
 
-async function loadMedia(type: MediaInput, source: { type: string; value: string; mimeType?: string }) {
+async function loadMedia(
+  type: MediaInput,
+  source: { type: string; value: string; mimeType?: string }
+) {
   if (source.type === "data") return base64Blob(source.value, source.mimeType)
   if (source.type !== "url") {
-    throw new Error(`The Prompt API takes ${type} as data or a URL, not a ${source.type} source.`)
+    throw new Error(
+      `The Prompt API takes ${type} as data or a URL, not a ${source.type} source.`
+    )
   }
   const response = await fetch(source.value)
-  if (!response.ok) throw new Error(`${source.value.slice(0, 120)}: HTTP ${response.status}`)
+  if (!response.ok)
+    throw new Error(`${source.value.slice(0, 120)}: HTTP ${response.status}`)
   return response.blob()
 }
 
-async function userContent(content: ModelMessage["content"]): Promise<LanguageModelMessage["content"]> {
+async function userContent(
+  content: ModelMessage["content"]
+): Promise<LanguageModelMessage["content"]> {
   if (typeof content === "string" || !content) return content ?? ""
   if (content.every((part) => part.type === "text")) return contentText(content)
   return Promise.all(
     content.map(async (part: ContentPart): Promise<LanguageModelContent> => {
       if (part.type === "text") return { type: "text", value: part.content }
       if (part.type === "image" || part.type === "audio") {
-        return { type: part.type, value: await loadMedia(part.type, part.source) }
+        return {
+          type: part.type,
+          value: await loadMedia(part.type, part.source)
+        }
       }
-      throw new Error(`The Prompt API takes text, images and audio, not ${part.type}.`)
+      throw new Error(
+        `The Prompt API takes text, images and audio, not ${part.type}.`
+      )
     })
   )
 }
@@ -63,7 +87,8 @@ async function userContent(content: ModelMessage["content"]): Promise<LanguageMo
 /** Whether a value holds a null anywhere, which a `tool-response`'s `object` can't. */
 function holdsNull(value: unknown): boolean {
   if (value === null) return true
-  if (value && typeof value === "object") return Object.values(value).some(holdsNull)
+  if (value && typeof value === "object")
+    return Object.values(value).some(holdsNull)
   return false
 }
 
@@ -75,7 +100,8 @@ function holdsNull(value: unknown): boolean {
 function toolResult(content: string): Array<LanguageModelToolResultContent> {
   try {
     const value = JSON.parse(content) as unknown
-    if (value && typeof value === "object" && !holdsNull(value)) return [{ type: "object", value }]
+    if (value && typeof value === "object" && !holdsNull(value))
+      return [{ type: "object", value }]
   } catch {
     // Text.
   }
@@ -87,7 +113,9 @@ function toolResult(content: string): Array<LanguageModelToolResultContent> {
 function canonical(value: unknown): string {
   if (Array.isArray(value)) return `[${value.map(canonical).join(",")}]`
   if (value && typeof value === "object") {
-    const entries = Object.entries(value as Record<string, unknown>).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
+    const entries = Object.entries(value as Record<string, unknown>).sort(
+      ([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)
+    )
     return `{${entries.map(([key, item]) => `${JSON.stringify(key)}:${canonical(item)}`).join(",")}}`
   }
   return JSON.stringify(value) ?? "null"
@@ -96,7 +124,9 @@ function canonical(value: unknown): string {
 function argumentsOf(json: string): Record<string, unknown> {
   try {
     const value = JSON.parse(json || "{}") as unknown
-    return value && typeof value === "object" && !Array.isArray(value) ? (value as Record<string, unknown>) : {}
+    return value && typeof value === "object" && !Array.isArray(value)
+      ? (value as Record<string, unknown>)
+      : {}
   } catch {
     return {}
   }
@@ -125,15 +155,28 @@ export async function toLanguageModelMessages(
     if (calls.length < 2) continue
     // Each call's name and arguments counted once: how many calls share the name, and the name and arguments.
     const named = new Map<string, number>()
-    for (const call of calls) named.set(call.function.name, (named.get(call.function.name) ?? 0) + 1)
-    const parsed = calls.map((call) => ((named.get(call.function.name) ?? 0) > 1 ? argumentsOf(call.function.arguments) : undefined))
-    const keys = calls.map((call, index) => (parsed[index] === undefined ? undefined : `${call.function.name}\u0000${canonical(parsed[index])}`))
+    for (const call of calls)
+      named.set(call.function.name, (named.get(call.function.name) ?? 0) + 1)
+    const parsed = calls.map((call) =>
+      (named.get(call.function.name) ?? 0) > 1
+        ? argumentsOf(call.function.arguments)
+        : undefined
+    )
+    const keys = calls.map((call, index) =>
+      parsed[index] === undefined
+        ? undefined
+        : `${call.function.name}\u0000${canonical(parsed[index])}`
+    )
     const same = new Map<string, number>()
-    for (const key of keys) if (key !== undefined) same.set(key, (same.get(key) ?? 0) + 1)
+    for (const key of keys)
+      if (key !== undefined) same.set(key, (same.get(key) ?? 0) + 1)
     for (const [index, call] of calls.entries()) {
       const key = keys[index]
       if (key === undefined) continue
-      repeated.set(call.id, { args: parsed[index], ...((same.get(key) ?? 0) > 1 && { position: index + 1 }) })
+      repeated.set(call.id, {
+        args: parsed[index],
+        ...((same.get(key) ?? 0) > 1 && { position: index + 1 })
+      })
     }
   }
   let results: Array<string> | Array<LanguageModelContent> | undefined
@@ -144,8 +187,18 @@ export async function toLanguageModelMessages(
         const name = toolNames.get(callId) ?? "tool"
         const value =
           m.error !== undefined
-            ? new tools.LanguageModelToolError({ callId, callID: callId, name, errorMessage: m.error })
-            : new tools.LanguageModelToolSuccess({ callId, callID: callId, name, result: toolResult(contentText(m.content)) })
+            ? new tools.LanguageModelToolError({
+                callId,
+                callID: callId,
+                name,
+                errorMessage: m.error
+              })
+            : new tools.LanguageModelToolSuccess({
+                callId,
+                callID: callId,
+                name,
+                result: toolResult(contentText(m.content))
+              })
         const part: LanguageModelContent = { type: "tool-response", value }
         if (results) {
           ;(results as Array<LanguageModelContent>).push(part)
@@ -156,10 +209,19 @@ export async function toLanguageModelMessages(
         continue
       }
       const link = repeated.get(callId)
-      const line = toolResultLine(toolNames.get(callId) ?? "tool", contentText(m.content), m.error, link?.args, link?.position)
+      const line = toolResultLine(
+        toolNames.get(callId) ?? "tool",
+        contentText(m.content),
+        m.error,
+        link?.args,
+        link?.position
+      )
       if (results) {
         ;(results as Array<string>).push(line)
-        out[out.length - 1] = { role: "user", content: toolResultFence(results as Array<string>) }
+        out[out.length - 1] = {
+          role: "user",
+          content: toolResultFence(results as Array<string>)
+        }
       } else {
         results = [line]
         out.push({ role: "user", content: toolResultFence(results) })
@@ -176,16 +238,25 @@ export async function toLanguageModelMessages(
             ...(text ? [{ type: "text" as const, value: text }] : []),
             ...m.toolCalls.map((call) => ({
               type: "tool-call" as const,
-              value: new tools.LanguageModelToolCall({ callId: call.id, callID: call.id, name: call.function.name, arguments: argumentsOf(call.function.arguments) })
+              value: new tools.LanguageModelToolCall({
+                callId: call.id,
+                callID: call.id,
+                name: call.function.name,
+                arguments: argumentsOf(call.function.arguments)
+              })
             }))
           ]
         })
         continue
       }
-      const content = [text, ...(m.toolCalls?.length ? [toolCallFence(m.toolCalls)] : [])]
-        .filter(Boolean)
-        .join("\n")
-      if (content) out.push({ role: "assistant", content })
+      // Text written before a call is a message of its own, and the call another. Joined in one message,
+      // even "Certainly!" before the call cost the next request its call: Gemini Nano (Chrome 158), asked
+      // "can you add one?" after a card's lookup, added that card in 0 or 1 of 10 runs with the text joined,
+      // in 9 or 10 of 10 with it apart (and 9 of 10 with no text). Call first, then the text: 16 of 20.
+      // Through the adapter, after a lookup with text before it, 4 of 7 chats added the card, against 0 of 6.
+      if (text) out.push({ role: "assistant", content: text })
+      if (m.toolCalls?.length)
+        out.push({ role: "assistant", content: toolCallFence(m.toolCalls) })
     } else {
       const content = await userContent(m.content)
       if (content.length > 0) out.push({ role: "user", content })

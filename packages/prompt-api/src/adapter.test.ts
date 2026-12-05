@@ -7,21 +7,37 @@ import type { TextOptions } from "@tanstack/ai"
 import { promptApiText } from "./adapter.js"
 import type { PromptApiConfig } from "./adapter.js"
 import { PROMPT_API_MODEL_REASONING } from "./model-meta.js"
-import { answerInstruction, draftInstruction, withWorkingNotes } from "./reasoning.js"
+import {
+  answerInstruction,
+  draftInstruction,
+  withWorkingNotes
+} from "./reasoning.js"
 import { PromptApiVariant } from "./variant.js"
 
 type Chunk = { type: string; [key: string]: unknown }
-type Prompt = { kind: "prompt" | "stream"; input: unknown; options: Record<string, unknown>; session: EventTarget }
+type Prompt = {
+  kind: "prompt" | "stream"
+  input: unknown
+  options: Record<string, unknown>
+  session: EventTarget
+}
 
 const noop = () => undefined
-const logger = { request: noop, provider: noop, errors: noop, warn: noop } as unknown as TextOptions["logger"]
+const logger = {
+  request: noop,
+  provider: noop,
+  errors: noop,
+  warn: noop
+} as unknown as TextOptions["logger"]
 
 /** What the fake browser does, per test. */
 const control = {
   creates: [] as Array<Record<string, unknown>>,
   prompts: [] as Array<Prompt>,
   /** The streamed reply, in these pieces (text, or content such as a native tool call). */
-  pieces: ["Hello ", "there"] as Array<string | { type: string; value: unknown }>,
+  pieces: ["Hello ", "there"] as Array<
+    string | { type: string; value: unknown }
+  >,
   /** A structured answer (a prompt under responseConstraint). */
   answer: '{"city":"Tokyo"}',
   /** Structured answers in pieces, one list per prompt, before `answer`. */
@@ -36,16 +52,24 @@ const control = {
   /** Pieces written before the stream stopped. */
   written: 0,
   destroyed: 0,
+  /** The sessions destroyed, clones too, in order: one entry per destroy(). */
+  ended: [] as Array<EventTarget>,
   /** Download progress the browser reports on create. */
   progress: [0, 1] as Array<number>,
   /** Sessions made, in order. */
   sessions: [] as Array<EventTarget>,
   /** Sessions cloned from another, in order. */
   clones: [] as Array<EventTarget>,
+  /** The session each clone was cloned from. */
+  parents: new Map<EventTarget, EventTarget>(),
   /** append()'s calls: the messages, and the session they were added to. */
   appends: [] as Array<{ input: unknown; session: EventTarget }>,
-  /** measureContextUsage()'s calls: the input and the options. */
-  measures: [] as Array<{ input: unknown; options?: Record<string, unknown> }>
+  /** measureContextUsage()'s calls: the input, the options, and the session asked. */
+  measures: [] as Array<{
+    input: unknown
+    options?: Record<string, unknown>
+    session: EventTarget
+  }>
 }
 
 class FakeSession extends EventTarget {
@@ -57,6 +81,7 @@ class FakeSession extends EventTarget {
   readonly contextWindow = 9216
   destroy() {
     control.destroyed++
+    control.ended.push(this)
   }
   async clone(options: { signal?: AbortSignal } = {}) {
     options.signal?.throwIfAborted()
@@ -64,6 +89,7 @@ class FakeSession extends EventTarget {
     // A clone isn't a session the page made.
     control.sessions.pop()
     control.clones.push(clone)
+    control.parents.set(clone, this)
     return clone
   }
   async append(input: unknown, options: { signal?: AbortSignal } = {}) {
@@ -71,7 +97,7 @@ class FakeSession extends EventTarget {
     control.appends.push({ input, session: this })
   }
   async measureContextUsage(input: unknown, options?: Record<string, unknown>) {
-    control.measures.push({ input, ...(options && { options }) })
+    control.measures.push({ input, ...(options && { options }), session: this })
     return JSON.stringify(input).length
   }
   async prompt(input: unknown, options: Record<string, unknown> = {}) {
@@ -85,16 +111,21 @@ class FakeSession extends EventTarget {
     const signal = options.signal as AbortSignal | undefined
     let index = 0
     // Under a schema, the structured answer; asked for working notes, the draft's pieces; else the reply's.
-    const last = Array.isArray(input) ? (input.at(-1) as { content?: unknown } | undefined)?.content : input
-    const drafting = typeof last === "string" && last.startsWith("Instructions:\n")
+    const last = Array.isArray(input)
+      ? (input.at(-1) as { content?: unknown } | undefined)?.content
+      : input
+    const drafting =
+      typeof last === "string" && last.startsWith("Instructions:\n")
     const pieces = options.responseConstraint
       ? (control.answers.shift() ?? [control.answer])
       : ((drafting ? control.drafts.shift() : undefined) ?? control.pieces)
     return new ReadableStream<string | { type: string; value: unknown }>({
       pull(controller) {
         // An aborted signal first, as prompt() rejects: then the browser's own failure.
-        if (signal?.aborted && index === 0) return controller.error(signal.reason)
-        if (control.promptFailure) return controller.error(control.promptFailure)
+        if (signal?.aborted && index === 0)
+          return controller.error(signal.reason)
+        if (control.promptFailure)
+          return controller.error(control.promptFailure)
         control.beforePiece(index)
         if (signal?.aborted) return controller.error(signal.reason)
         if (index >= pieces.length) return controller.close()
@@ -112,7 +143,10 @@ class FakeSession extends EventTarget {
     if (control.createFailure) throw control.createFailure
     const monitor = new EventTarget()
     ;(options.monitor as ((m: EventTarget) => void) | undefined)?.(monitor)
-    for (const loaded of control.progress) monitor.dispatchEvent(Object.assign(new Event("downloadprogress"), { loaded }))
+    for (const loaded of control.progress)
+      monitor.dispatchEvent(
+        Object.assign(new Event("downloadprogress"), { loaded })
+      )
     return new FakeSession()
   }
 }
@@ -130,9 +164,11 @@ beforeEach(() => {
     beforePiece: noop,
     written: 0,
     destroyed: 0,
+    ended: [],
     progress: [0, 1],
     sessions: [],
     clones: [],
+    parents: new Map(),
     appends: [],
     measures: []
   })
@@ -147,18 +183,34 @@ const chatOptions = (extra: Record<string, unknown> = {}) =>
     ...extra
   }) as unknown as TextOptions
 
-async function run(extra: Record<string, unknown> = {}, config: PromptApiConfig = {}) {
+async function run(
+  extra: Record<string, unknown> = {},
+  config: PromptApiConfig = {}
+) {
   const chunks: Array<Chunk> = []
-  for await (const chunk of promptApiText("text", config).chatStream(chatOptions(extra))) chunks.push(chunk as Chunk)
+  for await (const chunk of promptApiText("text", config).chatStream(
+    chatOptions(extra)
+  ))
+    chunks.push(chunk as Chunk)
   return chunks
 }
 const typesOf = (chunks: Array<Chunk>) => chunks.map((c) => c.type)
 const textIn = (chunks: Array<Chunk>) =>
-  chunks.filter((c) => c.type === "TEXT_MESSAGE_CONTENT").map((c) => c.delta).join("")
-const weather = { name: "get_weather", description: "Weather for a city", inputSchema: { type: "object", properties: { city: { type: "string" } } } }
+  chunks
+    .filter((c) => c.type === "TEXT_MESSAGE_CONTENT")
+    .map((c) => c.delta)
+    .join("")
+const weather = {
+  name: "get_weather",
+  description: "Weather for a city",
+  inputSchema: { type: "object", properties: { city: { type: "string" } } }
+}
 
-test("a reply streams as text, on a session the thread keeps", async () => {
-  const chunks = await run({ systemPrompts: ["Be brief."], modelOptions: { topK: 3 } })
+test("a reply streams as text, from a clone that goes on as the thread's session", async () => {
+  const chunks = await run({
+    systemPrompts: ["Be brief."],
+    modelOptions: { topK: 3 }
+  })
   assert.deepEqual(typesOf(chunks), [
     "RUN_STARTED",
     "TEXT_MESSAGE_START",
@@ -171,18 +223,47 @@ test("a reply streams as text, on a session the thread keeps", async () => {
   const finished = chunks.at(-1)
   assert.equal(finished?.finishReason, "stop")
   const [create] = control.creates
-  assert.deepEqual(create.initialPrompts, [{ role: "system", content: "Be brief." }])
+  assert.deepEqual(create.initialPrompts, [
+    { role: "system", content: "Be brief." }
+  ])
   assert.equal(create.topK, 3)
   assert.equal("tools" in create, false)
-  assert.deepEqual(control.prompts[0].input, [{ role: "user", content: "Weather in Paris?" }])
-  assert.equal(control.destroyed, 0, "kept for the thread's next step")
+  assert.deepEqual(control.prompts[0].input, [
+    { role: "user", content: "Weather in Paris?" }
+  ])
+  // The thread's session isn't asked itself: a clone of it is, and the finished reply's clone is the thread's from here.
+  assert.equal(control.prompts.length, 1)
+  assert.equal(control.clones.length, 1)
+  assert.equal(control.prompts[0].session, control.clones[0])
+  assert.equal(control.parents.get(control.clones[0]), control.sessions[0])
+  assert.deepEqual(
+    control.ended,
+    [control.sessions[0]],
+    "the session it was cloned from ends; the clone is kept for the thread's next step"
+  )
 })
 
 test("tools go in the system prompt; a fenced call ends the step with TOOL_CALL events and tool_calls", async () => {
-  control.pieces = ["Checking. ", "```tool_call\n", '{"name": "get_weather", ', '"arguments": {"city": "Paris"}}\n', "```", "never read", "never read"]
+  control.pieces = [
+    "Checking. ",
+    "```tool_call\n",
+    '{"name": "get_weather", ',
+    '"arguments": {"city": "Paris"}}\n',
+    "```",
+    "never read",
+    "never read"
+  ]
   const chunks = await run({ tools: [weather], systemPrompts: ["Be brief."] })
-  const system = String((control.creates[0].initialPrompts as Array<{ content: string }>)[0].content)
-  assert.match(system, /^Be brief\.\n\n# Tools\n\{"name":"get_weather"/)
+  const system = String(
+    (control.creates[0].initialPrompts as Array<{ content: string }>)[0].content
+  )
+  assert.match(system, /^# Tools\n\{"name":"get_weather"/)
+  // The session reads how a call is written and that its result comes back, with no result fence to copy, then the caller's prompt.
+  assert.match(
+    system,
+    /```tool_call\n\{"name": "tool_name", "arguments": \{\}\}\n```\n\nCall one tool at a time, in a ```tool_call fence: each tool’s result comes back in the next message\.\n\nBe brief\.$/
+  )
+  assert.doesNotMatch(system, /tool_result/)
   assert.deepEqual(typesOf(chunks), [
     "RUN_STARTED",
     "TEXT_MESSAGE_START",
@@ -204,14 +285,28 @@ test("tools go in the system prompt; a fenced call ends the step with TOOL_CALL 
 })
 
 test("a call with no text before it sends no text message", async () => {
-  control.pieces = ['```tool_call\n{"name":"get_weather","arguments":{"city":"Paris"}}\n```']
+  control.pieces = [
+    '```tool_call\n{"name":"get_weather","arguments":{"city":"Paris"}}\n```'
+  ]
   const chunks = await run({ tools: [weather] })
-  assert.deepEqual(typesOf(chunks), ["RUN_STARTED", "TOOL_CALL_START", "TOOL_CALL_ARGS", "TOOL_CALL_END", "RUN_FINISHED"])
+  assert.deepEqual(typesOf(chunks), [
+    "RUN_STARTED",
+    "TOOL_CALL_START",
+    "TOOL_CALL_ARGS",
+    "TOOL_CALL_END",
+    "RUN_FINISHED"
+  ])
 })
 
 test("toolChoice none leaves the tools out of the prompt", async () => {
-  await run({ tools: [weather], toolChoice: "none", systemPrompts: ["Be brief."] })
-  assert.deepEqual(control.creates[0].initialPrompts, [{ role: "system", content: "Be brief." }])
+  await run({
+    tools: [weather],
+    toolChoice: "none",
+    systemPrompts: ["Be brief."]
+  })
+  assert.deepEqual(control.creates[0].initialPrompts, [
+    { role: "system", content: "Be brief." }
+  ])
 })
 
 test("earlier calls are a tool_call fence and their results one tool_result message", async () => {
@@ -223,8 +318,16 @@ test("earlier calls are a tool_call fence and their results one tool_result mess
         role: "assistant",
         content: "Checking.",
         toolCalls: [
-          { id: "c1", type: "function", function: { name: "get_weather", arguments: '{"city":"Paris"}' } },
-          { id: "c2", type: "function", function: { name: "get_weather", arguments: '{"city":"Rome"}' } }
+          {
+            id: "c1",
+            type: "function",
+            function: { name: "get_weather", arguments: '{"city":"Paris"}' }
+          },
+          {
+            id: "c2",
+            type: "function",
+            function: { name: "get_weather", arguments: '{"city":"Rome"}' }
+          }
         ]
       },
       { role: "tool", toolCallId: "c1", content: '{"temp":12}' },
@@ -234,13 +337,17 @@ test("earlier calls are a tool_call fence and their results one tool_result mess
   // The thread's session reads the conversation; the reply is asked of a clone (see below).
   assert.deepEqual(control.appends[0].input, [
     { role: "user", content: "Weather in Paris and Rome?" },
+    // Text before the calls is a message of its own (messages.ts).
+    { role: "assistant", content: "Checking." },
     {
       role: "assistant",
-      content: 'Checking.\n```tool_call\n{"name":"get_weather","arguments":{"city":"Paris"}}\n{"name":"get_weather","arguments":{"city":"Rome"}}\n```'
+      content:
+        '```tool_call\n{"name":"get_weather","arguments":{"city":"Paris"}}\n{"name":"get_weather","arguments":{"city":"Rome"}}\n```'
     },
     {
       role: "user",
-      content: '```tool_result\n{"name":"get_weather","arguments":{"city":"Paris"},"result":{"temp":12},"error":false}\n{"name":"get_weather","arguments":{"city":"Rome"},"result":"offline","error":true}\n```'
+      content:
+        '```tool_result\n{"name":"get_weather","arguments":{"city":"Paris"},"result":{"temp":12},"error":false}\n{"name":"get_weather","arguments":{"city":"Rome"},"result":"offline","error":true}\n```'
     }
   ])
 })
@@ -268,7 +375,11 @@ class FakeToolError {
 /** Runs `body` in a browser with its own tool use. */
 async function withToolUse(body: () => Promise<void>) {
   const g = globalThis as Record<string, unknown>
-  Object.assign(g, { LanguageModelToolCall: FakeToolCall, LanguageModelToolSuccess: FakeToolSuccess, LanguageModelToolError: FakeToolError })
+  Object.assign(g, {
+    LanguageModelToolCall: FakeToolCall,
+    LanguageModelToolSuccess: FakeToolSuccess,
+    LanguageModelToolError: FakeToolError
+  })
   try {
     await body()
   } finally {
@@ -280,13 +391,40 @@ async function withToolUse(body: () => Promise<void>) {
 
 test("with the browser's own tool use, the session declares the tools and the system prompt is the caller's alone", async () => {
   await withToolUse(async () => {
-    control.pieces = ["Checking. ", { type: "tool-call", value: new FakeToolCall({ callId: "", name: "get_weather", arguments: { city: "Paris" } }) }]
+    control.pieces = [
+      "Checking. ",
+      {
+        type: "tool-call",
+        value: new FakeToolCall({
+          callId: "",
+          name: "get_weather",
+          arguments: { city: "Paris" }
+        })
+      }
+    ]
     const chunks = await run({ tools: [weather], systemPrompts: ["Be brief."] })
     const [create] = control.creates
-    assert.deepEqual(create.tools, [{ name: "get_weather", description: "Weather for a city", inputSchema: weather.inputSchema }])
-    assert.deepEqual(create.initialPrompts, [{ role: "system", content: "Be brief." }], "no tool_code prompt")
-    assert.deepEqual(create.expectedInputs, [{ type: "text", languages: ["en"] }, { type: "tool-call" }, { type: "tool-response" }])
-    assert.deepEqual(create.expectedOutputs, [{ type: "text", languages: ["en"] }, { type: "tool-call" }])
+    assert.deepEqual(create.tools, [
+      {
+        name: "get_weather",
+        description: "Weather for a city",
+        inputSchema: weather.inputSchema
+      }
+    ])
+    assert.deepEqual(
+      create.initialPrompts,
+      [{ role: "system", content: "Be brief." }],
+      "no tool_code prompt"
+    )
+    assert.deepEqual(create.expectedInputs, [
+      { type: "text", languages: ["en"] },
+      { type: "tool-call" },
+      { type: "tool-response" }
+    ])
+    assert.deepEqual(create.expectedOutputs, [
+      { type: "text", languages: ["en"] },
+      { type: "tool-call" }
+    ])
     assert.deepEqual(typesOf(chunks), [
       "RUN_STARTED",
       "TEXT_MESSAGE_START",
@@ -301,21 +439,51 @@ test("with the browser's own tool use, the session declares the tools and the sy
     const end = chunks.find((c) => c.type === "TOOL_CALL_END")
     assert.equal(end?.toolCallName, "get_weather")
     assert.deepEqual(end?.input, { city: "Paris" })
-    assert.ok(String(end?.toolCallId).length > 0, "an id where the browser gave none")
+    assert.ok(
+      String(end?.toolCallId).length > 0,
+      "an id where the browser gave none"
+    )
     assert.equal(chunks.at(-1)?.finishReason, "tool_calls")
-    assert.equal((control.prompts[0].options.signal as AbortSignal).aborted, false, "the turn runs to its end, so the session holds the call")
+    assert.equal(
+      (control.prompts[0].options.signal as AbortSignal).aborted,
+      false,
+      "the turn runs to its end, so the reply's clone holds the call"
+    )
+    // A finished reply with the browser's own call goes on as the thread's session, as a text reply does.
+    assert.equal(control.prompts[0].session, control.clones[0])
+    assert.deepEqual(control.ended, [control.sessions[0]])
   })
 })
 
 test("the browser's own calls in one turn are each a tool call, with its id when it gives one", async () => {
   await withToolUse(async () => {
     control.pieces = [
-      { type: "tool-call", value: new FakeToolCall({ callId: "b1", name: "get_weather", arguments: { city: "Paris" } }) },
-      { type: "tool-call", value: new FakeToolCall({ callId: "b2", name: "get_weather", arguments: { city: "Rome" } }) }
+      {
+        type: "tool-call",
+        value: new FakeToolCall({
+          callId: "b1",
+          name: "get_weather",
+          arguments: { city: "Paris" }
+        })
+      },
+      {
+        type: "tool-call",
+        value: new FakeToolCall({
+          callId: "b2",
+          name: "get_weather",
+          arguments: { city: "Rome" }
+        })
+      }
     ]
     const chunks = await run({ tools: [weather] })
     const starts = chunks.filter((c) => c.type === "TOOL_CALL_START")
-    assert.deepEqual(starts.map((c) => [c.toolCallId, c.index]), [["b1", 0], ["b2", 1]])
+    assert.deepEqual(
+      starts.map((c) => [c.toolCallId, c.index]),
+      [
+        ["b1", 0],
+        ["b2", 1]
+      ]
+    )
   })
 })
 
@@ -329,35 +497,72 @@ test("with the browser's own tool use, earlier calls are tool-call content and r
           role: "assistant",
           content: "Checking.",
           toolCalls: [
-            { id: "c1", type: "function", function: { name: "get_weather", arguments: '{"city":"Paris"}' } },
-            { id: "c2", type: "function", function: { name: "get_weather", arguments: '{"city":"Rome"}' } }
+            {
+              id: "c1",
+              type: "function",
+              function: { name: "get_weather", arguments: '{"city":"Paris"}' }
+            },
+            {
+              id: "c2",
+              type: "function",
+              function: { name: "get_weather", arguments: '{"city":"Rome"}' }
+            }
           ]
         },
         { role: "tool", toolCallId: "c1", content: '{"temp":12,"wind":null}' },
         { role: "tool", toolCallId: "c2", content: "", error: "offline" }
       ]
     })
-    const [question, call, results] = control.prompts[0].input as Array<{ role: string; content: Array<{ type: string; value: { init: Record<string, unknown> } }> }>
-    assert.deepEqual(question, { role: "user", content: "Weather in Paris and Rome?" })
+    const [question, call, results] = control.prompts[0].input as Array<{
+      role: string
+      content: Array<{ type: string; value: { init: Record<string, unknown> } }>
+    }>
+    assert.deepEqual(question, {
+      role: "user",
+      content: "Weather in Paris and Rome?"
+    })
     assert.equal(call.role, "assistant")
     assert.deepEqual(call.content[0], { type: "text", value: "Checking." })
     assert.ok(call.content[1].value instanceof FakeToolCall)
-    assert.deepEqual(call.content[1].value.init, { callId: "c1", callID: "c1", name: "get_weather", arguments: { city: "Paris" } })
+    assert.deepEqual(call.content[1].value.init, {
+      callId: "c1",
+      callID: "c1",
+      name: "get_weather",
+      arguments: { city: "Paris" }
+    })
     assert.equal(results.role, "user")
-    assert.deepEqual(results.content.map((part) => part.type), ["tool-response", "tool-response"])
+    assert.deepEqual(
+      results.content.map((part) => part.type),
+      ["tool-response", "tool-response"]
+    )
     assert.ok(results.content[0].value instanceof FakeToolSuccess)
     // JSON with a null goes as its text, as written: an object can't hold the null, and dropping it would lose it.
-    assert.deepEqual(results.content[0].value.init, { callId: "c1", callID: "c1", name: "get_weather", result: [{ type: "text", value: '{"temp":12,"wind":null}' }] })
+    assert.deepEqual(results.content[0].value.init, {
+      callId: "c1",
+      callID: "c1",
+      name: "get_weather",
+      result: [{ type: "text", value: '{"temp":12,"wind":null}' }]
+    })
     assert.ok(results.content[1].value instanceof FakeToolError)
-    assert.deepEqual(results.content[1].value.init, { callId: "c2", callID: "c2", name: "get_weather", errorMessage: "offline" })
+    assert.deepEqual(results.content[1].value.init, {
+      callId: "c2",
+      callID: "c2",
+      name: "get_weather",
+      errorMessage: "offline"
+    })
   })
 })
 
 test("without the browser's own tool use, tools go by prompt", async () => {
-  control.pieces = ['```tool_call\n{"name":"get_weather","arguments":{"city":"Paris"}}\n```']
+  control.pieces = [
+    '```tool_call\n{"name":"get_weather","arguments":{"city":"Paris"}}\n```'
+  ]
   const chunks = await run({ tools: [weather] })
   assert.equal("tools" in control.creates[0], false)
-  assert.equal(chunks.find((c) => c.type === "TOOL_CALL_END")?.toolCallName, "get_weather")
+  assert.equal(
+    chunks.find((c) => c.type === "TOOL_CALL_END")?.toolCallName,
+    "get_weather"
+  )
 })
 
 test("images are loaded as Blobs, and the session expects them", async () => {
@@ -367,57 +572,111 @@ test("images are loaded as Blobs, and the session expects them", async () => {
         role: "user",
         content: [
           { type: "text", content: "What's this?" },
-          { type: "image", source: { type: "data", value: btoa("png"), mimeType: "image/png" } }
+          {
+            type: "image",
+            source: { type: "data", value: btoa("png"), mimeType: "image/png" }
+          }
         ]
       }
     ]
   })
-  assert.deepEqual(control.creates[0].expectedInputs, [{ type: "text", languages: ["en"] }, { type: "image" }])
-  const [message] = control.prompts[0].input as Array<{ content: Array<{ type: string; value: unknown }> }>
+  assert.deepEqual(control.creates[0].expectedInputs, [
+    { type: "text", languages: ["en"] },
+    { type: "image" }
+  ])
+  const [message] = control.prompts[0].input as Array<{
+    content: Array<{ type: string; value: unknown }>
+  }>
   assert.equal(message.content[1].type, "image")
   assert.ok(message.content[1].value instanceof Blob)
 })
 
-test("a failure ends with RUN_ERROR, with the error's own message, and frees the session", async () => {
+test("a failure ends with RUN_ERROR, with the error's own message, and frees the session and the reply's clone", async () => {
   control.promptFailure = new DOMException("too long", "QuotaExceededError")
   const chunks = await run()
   assert.deepEqual(typesOf(chunks), ["RUN_STARTED", "RUN_ERROR"])
   assert.equal(chunks[1].message, "too long")
-  assert.equal(control.destroyed, 1)
+  assert.equal(control.prompts[0].session, control.clones[0])
+  assert.deepEqual(
+    control.ended,
+    [control.clones[0], control.sessions[0]],
+    "the clone that failed, then the thread's session"
+  )
 
   control.promptFailure = undefined
   control.createFailure = new DOMException("click first", "NotAllowedError")
   assert.equal((await run()).at(-1)?.message, "click first")
 })
 
-test("an abort mid-reply ends with RUN_ERROR (code aborted) and keeps the thread's session", async () => {
+test("an abort mid-reply ends with RUN_ERROR (code aborted): the reply's clone ends, and the thread's session goes on", async () => {
   for (const key of ["abortController", "request"] as const) {
-    control.written = 0
-    control.destroyed = 0
+    Object.assign(control, {
+      written: 0,
+      prompts: [],
+      sessions: [],
+      clones: [],
+      ended: []
+    })
     const controller = new AbortController()
     control.pieces = ["a", "b", "c"]
+    // At the third piece: the stream reads one ahead, so the first is out by then; nothing written after it is forwarded.
     control.beforePiece = (index) => {
-      if (index === 1) controller.abort(new Error("stop"))
+      if (index === 2) controller.abort(new Error("stop"))
     }
-    const chunks = await run(key === "abortController" ? { abortController: controller } : { request: { signal: controller.signal } })
+    const adapter = promptApiText("text")
+    const asked = [{ role: "user", content: "Weather in Paris?" }]
+    const chunks = await step(
+      adapter,
+      asked,
+      key === "abortController"
+        ? { abortController: controller }
+        : { request: { signal: controller.signal } }
+    )
     assert.equal(textIn(chunks), "a")
     assert.ok(!chunks.some((c) => c.type === "RUN_FINISHED"))
-    assert.equal((chunks.at(-1)?.error as { code?: string } | undefined)?.code, "aborted")
-    // Chrome drops a stopped turn whole, so the session is still good.
-    assert.equal(control.destroyed, 0)
+    assert.equal(
+      (chunks.at(-1)?.error as { code?: string } | undefined)?.code,
+      "aborted"
+    )
+    // The stopped reply was a clone's, which ends with it: the thread's session read nothing of the step.
+    assert.equal(control.prompts[0].session, control.clones[0])
+    assert.deepEqual(control.ended, [control.clones[0]])
+
+    // The thread's session is still good: the next step asks another clone of it, with the message again.
+    control.beforePiece = noop
+    await step(adapter, asked)
+    assert.equal(control.sessions.length, 1, "the same session")
+    assert.equal(control.prompts[1].session, control.clones[1])
+    assert.equal(control.parents.get(control.clones[1]), control.sessions[0])
+    assert.deepEqual(control.prompts[1].input, asked)
   }
 })
 
-const schema = { type: "object", properties: { city: { type: "string" } }, required: ["city"], additionalProperties: false }
-const structured = (extra: Record<string, unknown> = {}) => ({ chatOptions: chatOptions(extra), outputSchema: schema })
+const schema = {
+  type: "object",
+  properties: { city: { type: "string" } },
+  required: ["city"],
+  additionalProperties: false
+}
+const structured = (extra: Record<string, unknown> = {}) => ({
+  chatOptions: chatOptions(extra),
+  outputSchema: schema
+})
 
-test("structured output: one prompt on the thread's session under responseConstraint, with the schema as given", async () => {
+test("structured output: one prompt under responseConstraint, with the schema as given, of a clone that goes on as the thread's session", async () => {
   const result = await promptApiText("text").structuredOutput(structured())
   assert.deepEqual(result.data, { city: "Tokyo" })
   assert.equal(result.rawText, '{"city":"Tokyo"}')
   assert.equal(control.prompts.length, 1)
   assert.equal(control.prompts[0].options.responseConstraint, schema)
-  assert.equal(control.destroyed, 0, "the thread keeps its session")
+  assert.equal(control.clones.length, 1)
+  assert.equal(control.prompts[0].session, control.clones[0])
+  assert.equal(control.parents.get(control.clones[0]), control.sessions[0])
+  assert.deepEqual(
+    control.ended,
+    [control.sessions[0]],
+    "the session it was cloned from ends; the thread keeps the clone"
+  )
 
   const value = await chat({
     adapter: promptApiText("text"),
@@ -430,37 +689,86 @@ test("structured output: one prompt on the thread's session under responseConstr
 
 test("structured output fails on an answer that isn't JSON, the browser's error, and an abort", async () => {
   control.answer = "Tokyo"
-  await assert.rejects(promptApiText("text").structuredOutput(structured()), SyntaxError)
-  control.promptFailure = new DOMException("unsupported schema", "NotSupportedError")
-  await assert.rejects(promptApiText("text").structuredOutput(structured()), /unsupported schema/)
+  await assert.rejects(
+    promptApiText("text").structuredOutput(structured()),
+    SyntaxError
+  )
+  control.promptFailure = new DOMException(
+    "unsupported schema",
+    "NotSupportedError"
+  )
+  await assert.rejects(
+    promptApiText("text").structuredOutput(structured()),
+    /unsupported schema/
+  )
   const controller = new AbortController()
   controller.abort(new Error("stopped"))
-  await assert.rejects(promptApiText("text").structuredOutput(structured({ abortController: controller })), /stopped/)
-  assert.equal(control.destroyed, 3, "each failed session is freed")
+  await assert.rejects(
+    promptApiText("text").structuredOutput(
+      structured({ abortController: controller })
+    ),
+    /stopped/
+  )
+  // An answer that isn't JSON was its clone's, by then the thread's session; the browser's error left a clone
+  // and its session; the abort came before any clone.
+  assert.equal(control.sessions.length, 3)
+  assert.equal(control.clones.length, 2)
+  assert.equal(control.ended.length, 5)
+  assert.deepEqual(
+    new Set(control.ended),
+    new Set([...control.sessions, ...control.clones]),
+    "each failed session is freed, and each answer's clone, once"
+  )
 })
 
 test("availability is the browser's answer for the adapter's languages and inputs", async () => {
   let asked: unknown
-  const api = (globalThis as unknown as { LanguageModel: { availability: (o: unknown) => Promise<string> } }).LanguageModel
+  const api = (
+    globalThis as unknown as {
+      LanguageModel: { availability: (o: unknown) => Promise<string> }
+    }
+  ).LanguageModel
   const original = api.availability
   api.availability = async (options) => {
     asked = options
     return "downloadable"
   }
   try {
-    assert.equal(await promptApiText("text", { languages: ["ja"], inputs: ["audio"] }).availability(), "downloadable")
-    assert.deepEqual(asked, { expectedInputs: [{ type: "text", languages: ["ja"] }, { type: "audio" }], expectedOutputs: [{ type: "text", languages: ["ja"] }] })
+    assert.equal(
+      await promptApiText("text", {
+        languages: ["ja"],
+        inputs: ["audio"]
+      }).availability(),
+      "downloadable"
+    )
+    assert.deepEqual(asked, {
+      expectedInputs: [{ type: "text", languages: ["ja"] }, { type: "audio" }],
+      expectedOutputs: [{ type: "text", languages: ["ja"] }]
+    })
   } finally {
     api.availability = original
   }
 })
 
 test("variant guesses the model from the browser and Chrome's tool-use classes, without making a session", async () => {
-  const g = globalThis as unknown as { navigator?: unknown; LanguageModelToolCall?: unknown }
+  const g = globalThis as unknown as {
+    navigator?: unknown
+    LanguageModelToolCall?: unknown
+  }
   const original = Object.getOwnPropertyDescriptor(globalThis, "navigator")
   const browser = (brands: Array<string>, userAgent = "Mozilla/5.0") =>
-    Object.defineProperty(globalThis, "navigator", { value: { userAgent, userAgentData: { brands: brands.map((brand) => ({ brand })) } }, configurable: true })
-  const api = (globalThis as unknown as { LanguageModel: { availability: () => Promise<string> } }).LanguageModel
+    Object.defineProperty(globalThis, "navigator", {
+      value: {
+        userAgent,
+        userAgentData: { brands: brands.map((brand) => ({ brand })) }
+      },
+      configurable: true
+    })
+  const api = (
+    globalThis as unknown as {
+      LanguageModel: { availability: () => Promise<string> }
+    }
+  ).LanguageModel
   const availability = api.availability
   const creates = control.creates.length
   try {
@@ -470,14 +778,29 @@ test("variant guesses the model from the browser and Chrome's tool-use classes, 
     assert.equal((await promptApiText().variant())?.displayName, "Gemini Nano")
     g.LanguageModelToolCall = class {}
     assert.equal(await promptApiText().variant(), PromptApiVariant.gemma4)
-    browser([], "Mozilla/5.0 (Macintosh) AppleWebKit/537.36 Chrome/157.0.0.0 Safari/537.36 Edg/159.0.0.0")
-    assert.equal(await promptApiText().variant(), PromptApiVariant.aion1_1, "the user agent, without client hints")
+    browser(
+      [],
+      "Mozilla/5.0 (Macintosh) AppleWebKit/537.36 Chrome/157.0.0.0 Safari/537.36 Edg/159.0.0.0"
+    )
+    assert.equal(
+      await promptApiText().variant(),
+      PromptApiVariant.aion1_1,
+      "the user agent, without client hints"
+    )
     delete g.LanguageModelToolCall
     browser(["Chromium"])
-    assert.equal(await promptApiText().variant(), undefined, "a browser it can't tell")
+    assert.equal(
+      await promptApiText().variant(),
+      undefined,
+      "a browser it can't tell"
+    )
     browser(["Google Chrome"])
     api.availability = async () => "unavailable"
-    assert.equal(await promptApiText().variant(), undefined, "the Prompt API can't run here")
+    assert.equal(
+      await promptApiText().variant(),
+      undefined,
+      "the Prompt API can't run here"
+    )
     assert.equal(control.creates.length, creates, "no session")
   } finally {
     api.availability = availability
@@ -489,17 +812,30 @@ test("variant guesses the model from the browser and Chrome's tool-use classes, 
 
 test("availableInputModalities asks the browser about each kind of input: what it doesn't make unavailable", async () => {
   const asked: Array<unknown> = []
-  const api = (globalThis as unknown as { LanguageModel: { availability: (o: { expectedInputs: Array<{ type: string }> }) => Promise<string> } }).LanguageModel
+  const api = (
+    globalThis as unknown as {
+      LanguageModel: {
+        availability: (o: {
+          expectedInputs: Array<{ type: string }>
+        }) => Promise<string>
+      }
+    }
+  ).LanguageModel
   const original = api.availability
   // Images on the device, audio not on this one (it needs a GPU).
   api.availability = async (options) => {
     asked.push(options.expectedInputs)
-    return options.expectedInputs.some((input) => input.type === "audio") ? "unavailable" : "available"
+    return options.expectedInputs.some((input) => input.type === "audio")
+      ? "unavailable"
+      : "available"
   }
   try {
     // As an app makes it: no inputs given.
     const adapter = promptApiText({ languages: ["ja"] })
-    assert.deepEqual(await adapter.availableInputModalities(), ["text", "image"])
+    assert.deepEqual(await adapter.availableInputModalities(), [
+      "text",
+      "image"
+    ])
     assert.deepEqual(asked, [
       [{ type: "text", languages: ["ja"] }],
       [{ type: "text", languages: ["ja"] }, { type: "image" }],
@@ -517,8 +853,13 @@ test("create reports the download between 0 and 1, then 1, to both listeners, an
   control.progress = [0, 0.5, 1]
   const own: Array<number> = []
   const call: Array<number> = []
-  const adapter = promptApiText("text", { onDownloadProgress: (p) => own.push(p) })
-  assert.equal(await adapter.create({ onDownloadProgress: (p) => call.push(p) }), adapter)
+  const adapter = promptApiText("text", {
+    onDownloadProgress: (p) => own.push(p)
+  })
+  assert.equal(
+    await adapter.create({ onDownloadProgress: (p) => call.push(p) }),
+    adapter
+  )
   assert.deepEqual(own, [0.5, 1])
   assert.deepEqual(call, [0.5, 1])
   assert.equal(control.destroyed, 1)
@@ -528,20 +869,86 @@ test("create reports the download between 0 and 1, then 1, to both listeners, an
 })
 
 /** A step on `adapter`, with these messages. */
-async function step(adapter: ReturnType<typeof promptApiText>, messages: Array<unknown>, extra: Record<string, unknown> = {}) {
+async function step(
+  adapter: ReturnType<typeof promptApiText>,
+  messages: Array<unknown>,
+  extra: Record<string, unknown> = {}
+) {
   const chunks: Array<Chunk> = []
-  for await (const chunk of adapter.chatStream(chatOptions({ messages, ...extra }))) chunks.push(chunk as Chunk)
+  for await (const chunk of adapter.chatStream(
+    chatOptions({ messages, ...extra })
+  ))
+    chunks.push(chunk as Chunk)
   return chunks
 }
 
-test("a thread's next step prompts its kept session with only the new messages", async () => {
+test("a thread's next step prompts a clone of its kept session with only the new messages", async () => {
   const adapter = promptApiText("text")
   const first = [{ role: "user", content: "Weather in Paris?" }]
   await step(adapter, first)
-  await step(adapter, [...first, { role: "assistant", content: "Hello there" }, { role: "user", content: "And tomorrow?" }])
+  await step(adapter, [
+    ...first,
+    { role: "assistant", content: "Hello there" },
+    { role: "user", content: "And tomorrow?" }
+  ])
   assert.equal(control.creates.length, 1, "one session for the thread")
-  assert.deepEqual(control.prompts[1].input, [{ role: "user", content: "And tomorrow?" }])
-  assert.equal(control.destroyed, 0)
+  assert.deepEqual(control.prompts[1].input, [
+    { role: "user", content: "And tomorrow?" }
+  ])
+  assert.equal(control.prompts[1].session, control.clones[1])
+  // Each finished reply's clone took the thread over from the session it was cloned from.
+  assert.deepEqual(control.ended, [control.sessions[0], control.clones[0]])
+})
+
+test("a finished reply's clone goes on as the thread's session: the next step asks a clone of that clone", async () => {
+  const adapter = promptApiText("text")
+  const first = [{ role: "user", content: "Weather in Paris?" }]
+  await step(adapter, first)
+  const [made] = control.sessions
+  const [replied] = control.clones
+  assert.equal(control.prompts[0].session, replied)
+  assert.equal(control.parents.get(replied), made)
+  assert.deepEqual(control.ended, [made], "the first session ends")
+  // The adapter reads the clone as the thread's session.
+  Object.assign(replied, { contextUsage: 300 })
+  assert.equal(await adapter.contextUsage("thread"), 300)
+
+  const second = [
+    ...first,
+    { role: "assistant", content: "Hello there" },
+    { role: "user", content: "And tomorrow?" }
+  ]
+  await step(adapter, second)
+  assert.equal(control.creates.length, 1, "no new session")
+  assert.equal(control.clones.length, 2)
+  assert.equal(control.prompts[1].session, control.clones[1])
+  assert.equal(
+    control.parents.get(control.clones[1]),
+    replied,
+    "a clone of the first reply's clone, which holds the conversation so far"
+  )
+  assert.deepEqual(control.prompts[1].input, [
+    { role: "user", content: "And tomorrow?" }
+  ])
+  assert.equal(control.appends.length, 0)
+  // The second reply's clone is the thread's now, and the first reply's ends in turn.
+  assert.deepEqual(control.ended, [made, replied])
+  assert.equal(
+    control.ended.filter((session) => session === made).length,
+    1,
+    "the first session was destroyed once"
+  )
+
+  await step(adapter, [
+    ...second,
+    { role: "assistant", content: "Hello there" },
+    { role: "user", content: "Thanks" }
+  ])
+  assert.equal(control.parents.get(control.clones[2]), control.clones[1])
+  assert.deepEqual(control.prompts[2].input, [
+    { role: "user", content: "Thanks" }
+  ])
+  assert.deepEqual(control.ended, [made, replied, control.clones[1]])
 })
 
 test("an edited conversation or new settings start the thread's session over", async () => {
@@ -549,18 +956,47 @@ test("an edited conversation or new settings start the thread's session over", a
   await step(adapter, [{ role: "user", content: "Weather in Paris?" }])
   await step(adapter, [{ role: "user", content: "Weather in Rome?" }])
   assert.equal(control.creates.length, 2)
-  assert.equal(control.destroyed, 1)
-  assert.deepEqual(control.prompts[1].input, [{ role: "user", content: "Weather in Rome?" }])
+  // The thread's session was the first reply's clone: it ends, and a clone of the new session answers.
+  assert.deepEqual(control.ended, [
+    control.sessions[0],
+    control.clones[0],
+    control.sessions[1]
+  ])
+  assert.equal(control.prompts[1].session, control.clones[1])
+  assert.equal(control.parents.get(control.clones[1]), control.sessions[1])
+  assert.deepEqual(control.prompts[1].input, [
+    { role: "user", content: "Weather in Rome?" }
+  ])
 
-  const rome = [{ role: "user", content: "Weather in Rome?" }, { role: "assistant", content: "Hello there" }, { role: "user", content: "And tomorrow?" }]
+  const rome = [
+    { role: "user", content: "Weather in Rome?" },
+    { role: "assistant", content: "Hello there" },
+    { role: "user", content: "And tomorrow?" }
+  ]
   await step(adapter, rome, { systemPrompts: ["Be brief."] })
-  assert.equal(control.creates.length, 3, "a new system prompt is a new session")
-  assert.equal((control.prompts[2].input as Array<unknown>).length, 3, "the whole conversation")
+  assert.equal(
+    control.creates.length,
+    3,
+    "a new system prompt is a new session"
+  )
+  assert.equal(control.parents.get(control.clones[2]), control.sessions[2])
+  assert.ok(
+    control.ended.includes(control.clones[1]),
+    "the thread's session before it ends"
+  )
+  assert.equal(
+    (control.prompts[2].input as Array<unknown>).length,
+    3,
+    "the whole conversation"
+  )
 })
 
 test("a step stopped at a tool call isn't in the session, so the next step sends it", async () => {
   const adapter = promptApiText("text")
-  control.pieces = ['```tool_call\n{"name": "get_weather", "arguments": {"city": "Paris"}}\n```', " and more"]
+  control.pieces = [
+    '```tool_call\n{"name": "get_weather", "arguments": {"city": "Paris"}}\n```',
+    " and more"
+  ]
   const asked = [{ role: "user", content: "Weather in Paris?" }]
   const chunks = await step(adapter, asked, { tools: [weather] })
   assert.equal(chunks.at(-1)?.finishReason, "tool_calls")
@@ -569,16 +1005,99 @@ test("a step stopped at a tool call isn't in the session, so the next step sends
     adapter,
     [
       ...asked,
-      { role: "assistant", content: "", toolCalls: [{ id: "c1", type: "function", function: { name: "get_weather", arguments: '{"city":"Paris"}' } }] },
+      {
+        role: "assistant",
+        content: "",
+        toolCalls: [
+          {
+            id: "c1",
+            type: "function",
+            function: { name: "get_weather", arguments: '{"city":"Paris"}' }
+          }
+        ]
+      },
       { role: "tool", toolCallId: "c1", content: '{"temperature":20}' }
     ],
     { tools: [weather] }
   )
   assert.equal(control.creates.length, 1, "the same session")
-  const input = control.appends[0].input as Array<{ role: string; content: string }>
+  const input = control.appends[0].input as Array<{
+    role: string
+    content: string
+  }>
   assert.equal(control.appends[0].session, control.sessions[0])
-  assert.deepEqual(input.map((m) => m.role), ["user", "assistant", "user"], "the question, the call and its result")
+  assert.deepEqual(
+    input.map((m) => m.role),
+    ["user", "assistant", "user"],
+    "the question, the call and its result"
+  )
   assert.match(input[2].content, /```tool_result/)
+})
+
+test("tools by prompt: a reply stopped at its call is a clone's, which ends there; the thread's session reads the step with the call's result", async () => {
+  const adapter = promptApiText("text")
+  control.pieces = [
+    "Checking. ",
+    '```tool_call\n{"name": "get_weather", "arguments": {"city": "Paris"}}\n```',
+    "never read",
+    "never read"
+  ]
+  const asked = { role: "user", content: "Weather in Paris?" }
+  const chunks = await step(adapter, [asked], { tools: [weather] })
+  assert.equal(chunks.at(-1)?.finishReason, "tool_calls")
+  const [made] = control.sessions
+  const [stopped] = control.clones
+  assert.equal(control.prompts.length, 1)
+  assert.equal(control.prompts[0].session, stopped, "a clone is asked")
+  assert.equal(control.parents.get(stopped), made)
+  assert.equal((control.prompts[0].options.signal as AbortSignal).aborted, true)
+  // The stopped turn is nowhere the thread keeps: the clone that holds its prompt ends, and the session read nothing.
+  assert.deepEqual(control.ended, [stopped])
+  assert.equal(control.appends.length, 0)
+
+  control.pieces = ["Sunny."]
+  const id = String(chunks.find((c) => c.type === "TOOL_CALL_END")?.toolCallId)
+  await step(
+    adapter,
+    [
+      asked,
+      {
+        role: "assistant",
+        content: "Checking. ",
+        toolCalls: [
+          {
+            id,
+            type: "function",
+            function: { name: "get_weather", arguments: '{"city":"Paris"}' }
+          }
+        ]
+      },
+      { role: "tool", toolCallId: id, content: '{"temperature":20}' }
+    ],
+    { tools: [weather] }
+  )
+  assert.equal(control.creates.length, 1, "the same session")
+  // The session reads the question once, with the call as read and its result.
+  assert.equal(control.appends.length, 1)
+  assert.equal(control.appends[0].session, made)
+  assert.deepEqual(control.appends[0].input, [
+    asked,
+    { role: "assistant", content: "Checking. " },
+    {
+      role: "assistant",
+      content:
+        '```tool_call\n{"name":"get_weather","arguments":{"city":"Paris"}}\n```'
+    },
+    {
+      role: "user",
+      content:
+        '```tool_result\n{"name":"get_weather","result":{"temperature":20},"error":false}\n```'
+    }
+  ])
+  // The reply after the results is another clone's, of the same session, which was never asked itself.
+  assert.equal(control.parents.get(control.clones[1]), made)
+  assert.ok(control.prompts.every((p) => p.session !== made))
+  assert.ok(!control.ended.includes(made), "the thread's session goes on")
 })
 
 test("tools by prompt: a step after a tool's results asks for the reply, on a clone, so the thread's session holds no ask", async () => {
@@ -586,34 +1105,72 @@ test("tools by prompt: a step after a tool's results asks for the reply, on a cl
   const asked = { role: "user", content: "Weather in Paris?" }
   const conversation = [
     asked,
-    { role: "assistant", content: "", toolCalls: [{ id: "c1", type: "function", function: { name: "get_weather", arguments: '{"city":"Paris"}' } }] },
+    {
+      role: "assistant",
+      content: "",
+      toolCalls: [
+        {
+          id: "c1",
+          type: "function",
+          function: { name: "get_weather", arguments: '{"city":"Paris"}' }
+        }
+      ]
+    },
     { role: "tool", toolCallId: "c1", content: '{"temperature":20}' }
   ]
   control.pieces = ["Sunny, 20 degrees."]
   const chunks = await step(adapter, conversation, { tools: [weather] })
   assert.equal(textIn(chunks), "Sunny, 20 degrees.")
   // The thread's session reads the step's messages, and a clone of it is asked for the reply, as a thinking step's is.
-  assert.deepEqual(control.appends.map((a) => a.session), [control.sessions[0]])
-  assert.match((control.appends[0].input as Array<{ content: string }>)[2].content, /```tool_result/)
+  assert.deepEqual(
+    control.appends.map((a) => a.session),
+    [control.sessions[0]]
+  )
+  assert.match(
+    (control.appends[0].input as Array<{ content: string }>)[2].content,
+    /```tool_result/
+  )
   assert.deepEqual(control.prompts[0].input, withWorkingNotes([], ""))
-  assert.deepEqual(control.prompts[0].input, [{ role: "user", content: "Now reply." }])
+  assert.deepEqual(control.prompts[0].input, [
+    { role: "user", content: "Now reply." }
+  ])
   assert.equal(control.prompts[0].session, control.clones[0])
-  assert.ok(control.destroyed >= 1, "the clone ends with the reply")
-  for (const { input } of control.appends) assert.doesNotMatch(JSON.stringify(input), /Now reply/)
+  assert.deepEqual(
+    control.ended,
+    [control.clones[0]],
+    "the clone ends with the reply, and the thread's session goes on"
+  )
+  for (const { input } of control.appends)
+    assert.doesNotMatch(JSON.stringify(input), /Now reply/)
 
-  // The next step goes on from the thread's session: it reads the reply (a clone's) and the new message, and no ask.
+  // The next step goes on from the thread's session: a clone of it reads the reply (the ended clone's) and the
+  // new message, and no ask.
   control.pieces = ["Rain tomorrow."]
-  const next = [...conversation, { role: "assistant", content: "Sunny, 20 degrees." }, { role: "user", content: "And tomorrow?" }]
+  const next = [
+    ...conversation,
+    { role: "assistant", content: "Sunny, 20 degrees." },
+    { role: "user", content: "And tomorrow?" }
+  ]
   await step(adapter, next, { tools: [weather] })
   assert.equal(control.creates.length, 1, "the same session")
-  assert.equal(control.prompts[1].session, control.sessions[0])
-  assert.deepEqual(control.prompts[1].input, [{ role: "assistant", content: "Sunny, 20 degrees." }, { role: "user", content: "And tomorrow?" }])
+  assert.equal(control.prompts[1].session, control.clones[1])
+  assert.equal(control.parents.get(control.clones[1]), control.sessions[0])
+  assert.deepEqual(control.prompts[1].input, [
+    { role: "assistant", content: "Sunny, 20 degrees." },
+    { role: "user", content: "And tomorrow?" }
+  ])
+  // That reply finished, so its clone is the thread's session from here.
+  assert.deepEqual(control.ended, [control.clones[0], control.sessions[0]])
 })
 
 test("tools by prompt: a step after a user's message asks for nothing more", async () => {
   await run({ tools: [weather] })
-  assert.deepEqual(control.prompts[0].input, [{ role: "user", content: "Weather in Paris?" }])
-  assert.equal(control.clones.length, 0)
+  assert.equal(control.prompts.length, 1)
+  assert.deepEqual(control.prompts[0].input, [
+    { role: "user", content: "Weather in Paris?" }
+  ])
+  assert.equal(control.clones.length, 1, "the reply's clone only")
+  assert.equal(control.prompts[0].session, control.clones[0])
   assert.equal(control.appends.length, 0)
 })
 
@@ -623,17 +1180,41 @@ test("tools by prompt, where the browser has no append: the clone reads the step
   try {
     const conversation = [
       { role: "user", content: "Weather in Paris?" },
-      { role: "assistant", content: "", toolCalls: [{ id: "c1", type: "function", function: { name: "get_weather", arguments: '{"city":"Paris"}' } }] },
+      {
+        role: "assistant",
+        content: "",
+        toolCalls: [
+          {
+            id: "c1",
+            type: "function",
+            function: { name: "get_weather", arguments: '{"city":"Paris"}' }
+          }
+        ]
+      },
       { role: "tool", toolCallId: "c1", content: '{"temperature":20}' }
     ]
     const adapter = promptApiText("text")
     await step(adapter, conversation, { tools: [weather] })
-    const input = control.prompts[0].input as Array<{ role: string; content: string }>
+    const input = control.prompts[0].input as Array<{
+      role: string
+      content: string
+    }>
     assert.equal(control.prompts[0].session, control.clones[0])
-    assert.deepEqual(input.map((m) => m.role), ["user", "assistant", "user", "user"])
+    assert.deepEqual(
+      input.map((m) => m.role),
+      ["user", "assistant", "user", "user"]
+    )
     assert.deepEqual(input.at(-1), { role: "user", content: "Now reply." })
     // The thread's session holds nothing of it: the next step sends the whole conversation again.
-    await step(adapter, [...conversation, { role: "assistant", content: "Hello there" }, { role: "user", content: "Thanks" }], { tools: [weather] })
+    await step(
+      adapter,
+      [
+        ...conversation,
+        { role: "assistant", content: "Hello there" },
+        { role: "user", content: "Thanks" }
+      ],
+      { tools: [weather] }
+    )
     assert.equal(control.creates.length, 1)
     assert.equal((control.prompts[1].input as Array<unknown>).length, 5)
   } finally {
@@ -647,19 +1228,36 @@ test("with the browser's own tool use, a step after a tool's results is prompted
       tools: [weather],
       messages: [
         { role: "user", content: "Weather in Paris?" },
-        { role: "assistant", content: "", toolCalls: [{ id: "c1", type: "function", function: { name: "get_weather", arguments: '{"city":"Paris"}' } }] },
+        {
+          role: "assistant",
+          content: "",
+          toolCalls: [
+            {
+              id: "c1",
+              type: "function",
+              function: { name: "get_weather", arguments: '{"city":"Paris"}' }
+            }
+          ]
+        },
         { role: "tool", toolCallId: "c1", content: '{"temperature":20}' }
       ]
     })
-    assert.equal(control.clones.length, 0)
+    // No session reads the results apart from the reply: a clone of the thread's is prompted with them, as any
+    // reply's is, and goes on as the thread's session.
+    assert.equal(control.appends.length, 0)
+    assert.equal(control.prompts.length, 1)
+    assert.equal(control.clones.length, 1)
+    assert.equal(control.prompts[0].session, control.clones[0])
     assert.equal((control.prompts[0].input as Array<unknown>).length, 3)
+    assert.deepEqual(control.ended, [control.sessions[0]])
   })
 })
 
 test("a thread's session reports an overflow to onContextOverflow", async () => {
   const overflows: Array<string> = []
   await run({}, { onContextOverflow: (event) => overflows.push(event.type) })
-  control.sessions.at(-1)?.dispatchEvent(new Event("contextoverflow"))
+  // The thread's session is its finished reply's clone.
+  control.clones.at(-1)?.dispatchEvent(new Event("contextoverflow"))
   assert.deepEqual(overflows, ["contextoverflow"])
 })
 
@@ -669,7 +1267,9 @@ test("contextUsage and contextWindow are the thread's session's own; undefined w
   assert.equal(await adapter.contextWindow("a"), undefined)
   await step(adapter, [{ role: "user", content: "Hi" }], { threadId: "a" })
   await step(adapter, [{ role: "user", content: "Hi" }], { threadId: "b" })
-  Object.assign(control.sessions[0], { contextUsage: 300 })
+  // Thread a's session is its reply's clone: the session it was cloned from has ended.
+  Object.assign(control.sessions[0], { contextUsage: 500 })
+  Object.assign(control.clones[0], { contextUsage: 300 })
   assert.equal(await adapter.contextUsage("a"), 300)
   assert.equal(await adapter.contextUsage(), 120, "the thread used last")
   assert.equal(await adapter.contextWindow("a"), 9216)
@@ -678,16 +1278,247 @@ test("contextUsage and contextWindow are the thread's session's own; undefined w
   assert.equal(await adapter.contextUsage("a"), undefined)
 })
 
+test("destroy() during a reply or a structured answer stops it: a run error, its clone ends, and every session ends once", async () => {
+  const adapter = promptApiText("text")
+  // Before the stream's third pull: the first piece is out, the second written (the stream reads one ahead) but not forwarded.
+  control.beforePiece = (index) => {
+    if (index === 2) void adapter.destroy()
+  }
+  const chunks: Array<Chunk> = []
+  for await (const chunk of adapter.chatStream(chatOptions()))
+    chunks.push(chunk as Chunk)
+  assert.equal(textIn(chunks), "Hello ", "nothing forwarded after destroy()")
+  assert.equal(control.written, 2)
+  assert.equal(chunks.at(-1)?.type, "RUN_ERROR")
+  assert.equal(await adapter.contextUsage("thread"), undefined)
+  await Promise.resolve()
+  assert.deepEqual(control.ended, [control.clones[0], control.sessions[0]])
+
+  Object.assign(control, {
+    sessions: [],
+    clones: [],
+    ended: [],
+    answers: [['{"city":', '"Tokyo"}']]
+  })
+  await assert.rejects(
+    adapter.structuredOutput(structured()),
+    (e: Error) => e.name === "AbortError"
+  )
+  assert.equal(await adapter.contextUsage("thread"), undefined)
+  await Promise.resolve()
+  assert.deepEqual(control.ended, [control.clones[0], control.sessions[0]])
+  await adapter.destroy()
+  assert.equal(
+    control.ended.length,
+    2,
+    "nothing is left for destroy() to close"
+  )
+})
+
+test("destroy() while a stream is paused at RUN_STARTED: resumed, it makes no session and ends in a run error", async () => {
+  const adapter = promptApiText("text")
+  const stream = adapter.chatStream(chatOptions())[Symbol.asyncIterator]()
+  const first = await stream.next()
+  assert.equal((first.value as Chunk).type, "RUN_STARTED")
+  await adapter.destroy()
+  const rest: Array<Chunk> = []
+  for (let next = await stream.next(); !next.done; next = await stream.next())
+    rest.push(next.value as Chunk)
+  assert.deepEqual(typesOf(rest), ["RUN_ERROR"])
+  assert.equal((rest[0].error as { code?: string }).code, "aborted")
+  assert.equal(control.creates.length, 0)
+  assert.equal(control.clones.length, 0)
+  assert.equal(await adapter.contextUsage("thread"), undefined)
+  assert.equal((adapter as unknown as { live: Set<unknown> }).live.size, 0)
+})
+
+test("destroy() while a structured stream is paused, at RUN_STARTED, in its reasoning or before its answer's events: resumed, it writes nothing more and ends in a run error (code aborted)", async () => {
+  const live = (adapter: ReturnType<typeof promptApiText>) =>
+    (adapter as unknown as { live: Set<unknown> }).live.size
+  for (const [pause, extra, after] of [
+    ["RUN_STARTED", {}, []],
+    ["TEXT_MESSAGE_START", {}, []],
+    [
+      "REASONING_START",
+      high,
+      ["REASONING_MESSAGE_START", "REASONING_MESSAGE_END", "REASONING_END"]
+    ],
+    [
+      "REASONING_MESSAGE_START",
+      high,
+      ["REASONING_MESSAGE_END", "REASONING_END"]
+    ],
+    [
+      "REASONING_MESSAGE_CONTENT",
+      high,
+      ["REASONING_MESSAGE_END", "REASONING_END"]
+    ]
+  ] as const) {
+    Object.assign(control, { creates: [], clones: [], drafts: [NOTES] })
+    const adapter = promptApiText("text")
+    const stream = adapter
+      .structuredOutputStream(structured(extra))
+      [Symbol.asyncIterator]()
+    const seen: Array<Chunk> = []
+    for (;;) {
+      const next = await stream.next()
+      seen.push(next.value as Chunk)
+      if (next.done || (next.value as Chunk).type === pause) break
+    }
+    await adapter.destroy()
+    const rest: Array<Chunk> = []
+    for (let next = await stream.next(); !next.done; next = await stream.next())
+      rest.push(next.value as Chunk)
+    // The reasoning, if open, ends: no more of it, and no answer.
+    assert.deepEqual(typesOf(rest), [...after, "RUN_ERROR"], pause)
+    assert.deepEqual(errorCode(rest.at(-1)), ["aborted", "aborted"], pause)
+    assert.equal(
+      [...seen, ...rest].some((c) => c.name === "structured-output.complete"),
+      false
+    )
+    assert.equal(await adapter.contextUsage("thread"), undefined)
+    assert.equal(live(adapter), 0)
+    if (pause === "RUN_STARTED") {
+      assert.equal(control.creates.length, 0, "no session made")
+      assert.equal(control.clones.length, 0)
+    }
+  }
+
+  // A reply's reasoning too.
+  control.drafts = [NOTES]
+  const thinking = promptApiText("text")
+  const stream = thinking.chatStream(chatOptions(high))[Symbol.asyncIterator]()
+  for (;;) {
+    const next = await stream.next()
+    if (next.done || (next.value as Chunk).type === "REASONING_MESSAGE_START")
+      break
+  }
+  await thinking.destroy()
+  const rest: Array<Chunk> = []
+  for (let next = await stream.next(); !next.done; next = await stream.next())
+    rest.push(next.value as Chunk)
+  assert.deepEqual(typesOf(rest), [
+    "REASONING_MESSAGE_END",
+    "REASONING_END",
+    "RUN_ERROR"
+  ])
+
+  // Closed at RUN_STARTED: nothing is made, and nothing stays registered.
+  Object.assign(control, { creates: [] })
+  const adapter = promptApiText("text")
+  for (let i = 0; i < 8; i++) {
+    const stream = adapter
+      .structuredOutputStream(structured())
+      [Symbol.asyncIterator]()
+    await stream.next()
+    await stream.return?.()
+  }
+  assert.equal(control.creates.length, 0)
+  assert.equal(live(adapter), 0)
+})
+
+test("a stream closed at its first event, or mid-reply, leaves no step under way", async () => {
+  const adapter = promptApiText("text")
+  const live = () => (adapter as unknown as { live: Set<unknown> }).live.size
+  for (const after of ["RUN_STARTED", "TEXT_MESSAGE_CONTENT"]) {
+    for (let i = 0; i < 8; i++) {
+      const stream = adapter.chatStream(chatOptions())[Symbol.asyncIterator]()
+      for (;;) {
+        const next = await stream.next()
+        if (next.done || (next.value as Chunk).type === after) break
+      }
+      await stream.return?.()
+    }
+    assert.equal(live(), 0, after)
+  }
+  // Once the stream is closed, its clone ends too.
+  assert.equal(
+    control.clones.every((clone) => control.ended.includes(clone)),
+    true
+  )
+})
+
+test("destroy() while a reply is paused at any of its events: resumed, nothing follows but a run error (code aborted)", async () => {
+  const fence =
+    '```tool_call\n{"name": "get_weather", "arguments": {"city": "Paris"}}\n```'
+  for (const [pieces, pause] of [
+    [["Checking. ", fence], "TEXT_MESSAGE_START"],
+    [["Checking. ", fence], "TEXT_MESSAGE_CONTENT"],
+    [["Checking. ", fence], "TEXT_MESSAGE_END"],
+    [["Checking. ", fence], "TOOL_CALL_START"],
+    [["Checking. ", fence], "TOOL_CALL_ARGS"],
+    [["Checking. ", fence], "TOOL_CALL_END"],
+    [["Hello ", "there"], "TEXT_MESSAGE_END"]
+  ] as const) {
+    control.pieces = [...pieces]
+    const adapter = promptApiText("text")
+    const stream = adapter
+      .chatStream(chatOptions({ tools: [weather] }))
+      [Symbol.asyncIterator]()
+    for (;;) {
+      const next = await stream.next()
+      assert.equal(next.done, false, `${pause} never came`)
+      if ((next.value as Chunk).type === pause) break
+    }
+    await adapter.destroy()
+    const rest: Array<Chunk> = []
+    for (let next = await stream.next(); !next.done; next = await stream.next())
+      rest.push(next.value as Chunk)
+    assert.deepEqual(typesOf(rest), ["RUN_ERROR"], pause)
+    assert.equal((rest[0].error as { code?: string }).code, "aborted", pause)
+  }
+})
+
+test("destroy() while a reply's events are left unread: no tool call follows, only a run error", async () => {
+  const fence =
+    '```tool_call\n{"name": "get_weather", "arguments": {"city": "Paris"}}\n```'
+  // The call's text in the reply's first piece, or in its second.
+  for (const pieces of [["Checking. ", fence], [`Checking. ${fence}`]]) {
+    control.pieces = pieces
+    const adapter = promptApiText("text")
+    const chunks: Array<Chunk> = []
+    for await (const chunk of adapter.chatStream(
+      chatOptions({ tools: [weather] })
+    )) {
+      chunks.push(chunk as Chunk)
+      if (chunk.type === "TEXT_MESSAGE_CONTENT" && chunks.length < 4)
+        await adapter.destroy()
+    }
+    assert.equal(
+      chunks.some((c) => c.type.startsWith("TOOL_CALL")),
+      false,
+      JSON.stringify(pieces)
+    )
+    assert.equal(chunks.at(-1)?.type, "RUN_ERROR")
+    assert.equal(
+      new Set(control.ended).size,
+      control.ended.length,
+      "every session ends once"
+    )
+  }
+})
+
 test("past four threads the least recently used session closes, and destroy() closes the rest", async () => {
   const adapter = promptApiText("text")
-  for (const thread of ["a", "b", "c", "d", "e"]) await step(adapter, [{ role: "user", content: "Hi" }], { threadId: thread })
-  assert.equal(control.destroyed, 1, "thread a's")
+  for (const thread of ["a", "b", "c", "d", "e"])
+    await step(adapter, [{ role: "user", content: "Hi" }], { threadId: thread })
+  // Each thread's session is its reply's clone, the session it was cloned from ended.
+  const closed = () =>
+    control.ended.filter((session) => control.clones.includes(session))
+  assert.deepEqual(closed(), [control.clones[0]], "thread a's")
   await adapter.destroy()
-  assert.equal(control.destroyed, 5)
+  assert.deepEqual(new Set(closed()), new Set(control.clones))
+  assert.equal(
+    control.ended.length,
+    10,
+    "the five sessions made and their five clones, once each"
+  )
 })
 
 test("a call is emitted as it parses: chat() checks its arguments", async () => {
-  control.pieces = ['```tool_call\n{"name": "get_weather", "arguments": {"town": "Paris"}}\n```']
+  control.pieces = [
+    '```tool_call\n{"name": "get_weather", "arguments": {"town": "Paris"}}\n```'
+  ]
   const chunks = await run({ tools: [weather] })
   const end = chunks.find((c) => c.type === "TOOL_CALL_END")
   assert.equal(end?.toolCallName, "get_weather")
@@ -698,7 +1529,9 @@ test("a call is emitted as it parses: chat() checks its arguments", async () => 
 test("toolChoice none runs no tool, even when the model writes a call", async () => {
   let runs = 0
   const tool = { ...weather, execute: async () => ++runs }
-  control.pieces = ['```tool_call\n{"name": "get_weather", "arguments": {"city": "Paris"}}\n```']
+  control.pieces = [
+    '```tool_call\n{"name": "get_weather", "arguments": {"city": "Paris"}}\n```'
+  ]
   const result = await chat({
     adapter: promptApiText("text"),
     threadId: "none",
@@ -712,14 +1545,24 @@ test("toolChoice none runs no tool, even when the model writes a call", async ()
 })
 
 test("a call to a tool the step doesn't offer is text, not a call", async () => {
-  control.pieces = ['```tool_call\n{"name": "delete_files", "arguments": {}}\n```']
+  control.pieces = [
+    '```tool_call\n{"name": "delete_files", "arguments": {}}\n```'
+  ]
   const chunks = await run({ tools: [weather] })
   assert.ok(!chunks.some((c) => c.type.startsWith("TOOL_CALL")))
   assert.equal(chunks.at(-1)?.finishReason, "stop")
 
-  control.pieces = ['```tool_call\n{"name": "get_weather", "arguments": {}}\n```']
-  const forced = await run({ tools: [weather, { ...weather, name: "clock" }], toolChoice: { type: "tool", name: "clock" } })
-  assert.ok(!forced.some((c) => c.type.startsWith("TOOL_CALL")), "only the chosen tool")
+  control.pieces = [
+    '```tool_call\n{"name": "get_weather", "arguments": {}}\n```'
+  ]
+  const forced = await run({
+    tools: [weather, { ...weather, name: "clock" }],
+    toolChoice: { type: "tool", name: "clock" }
+  })
+  assert.ok(
+    !forced.some((c) => c.type.startsWith("TOOL_CALL")),
+    "only the chosen tool"
+  )
 })
 
 /** Every chunk of these steps, run at the same time. */
@@ -736,31 +1579,81 @@ test("overlapping steps on a warm thread get sessions of their own", async () =>
   const adapter = promptApiText("text")
   const first = [{ role: "user", content: "Weather in Paris?" }]
   await step(adapter, first)
-  const next = [...first, { role: "assistant", content: "Hello there" }, { role: "user", content: "And tomorrow?" }]
-  await together(adapter.chatStream(chatOptions({ messages: next })), adapter.chatStream(chatOptions({ messages: next })))
-  assert.notEqual(control.prompts[1].session, control.prompts[2].session, "never the same session at once")
+  const next = [
+    ...first,
+    { role: "assistant", content: "Hello there" },
+    { role: "user", content: "And tomorrow?" }
+  ]
+  await together(
+    adapter.chatStream(chatOptions({ messages: next })),
+    adapter.chatStream(chatOptions({ messages: next }))
+  )
+  assert.notEqual(
+    control.prompts[1].session,
+    control.prompts[2].session,
+    "never the same session at once"
+  )
+  // One step has the thread's session, and asks a clone of it; the other's session is its own, asked itself.
+  assert.equal(control.creates.length, 2)
+  assert.equal(control.clones.length, 2)
+  assert.equal(control.parents.get(control.clones[1]), control.clones[0])
+  assert.deepEqual(
+    new Set(control.prompts.slice(1).map((p) => p.session)),
+    new Set([control.clones[1], control.sessions[1]])
+  )
   await adapter.destroy()
-  assert.equal(control.destroyed, control.creates.length, "every session closed")
+  assert.equal(control.ended.length, 4)
+  assert.deepEqual(
+    new Set(control.ended),
+    new Set([...control.sessions, ...control.clones]),
+    "every session and clone closed, once"
+  )
 })
 
 test("overlapping steps on a cold thread: destroy() closes every session", async () => {
   const adapter = promptApiText("text")
-  await together(adapter.chatStream(chatOptions()), adapter.chatStream(chatOptions()))
-  await adapter.destroy()
+  await together(
+    adapter.chatStream(chatOptions()),
+    adapter.chatStream(chatOptions())
+  )
+  // The thread's step asked a clone, which is the thread's session now; the other step asked its own session.
   assert.equal(control.creates.length, 2)
-  assert.equal(control.destroyed, 2)
+  assert.equal(control.clones.length, 1)
+  assert.deepEqual(
+    new Set(control.ended),
+    new Set(control.sessions),
+    "the session the clone took over from, and the step's own"
+  )
+  await adapter.destroy()
+  assert.equal(control.ended.length, 3)
+  assert.equal(control.ended.at(-1), control.clones[0])
 })
 
 test("promptCache retention none closes the session after the step; a key names the session to keep", async () => {
   await run({ promptCache: { retention: "none" } })
-  assert.equal(control.destroyed, 1)
+  // A session no thread keeps is asked itself: no clone.
+  assert.equal(control.clones.length, 0)
+  assert.equal(control.prompts[0].session, control.sessions[0])
+  assert.deepEqual(control.ended, [control.sessions[0]])
 
   const adapter = promptApiText("text")
   const first = [{ role: "user", content: "Weather in Paris?" }]
   const promptCache = { retention: "short", key: "shared" }
   await step(adapter, first, { threadId: "a", promptCache })
-  await step(adapter, [...first, { role: "assistant", content: "Hello there" }, { role: "user", content: "And tomorrow?" }], { threadId: "b", promptCache })
-  assert.equal(control.creates.length, 2, "thread b goes on from the keyed session")
+  await step(
+    adapter,
+    [
+      ...first,
+      { role: "assistant", content: "Hello there" },
+      { role: "user", content: "And tomorrow?" }
+    ],
+    { threadId: "b", promptCache }
+  )
+  assert.equal(
+    control.creates.length,
+    2,
+    "thread b goes on from the keyed session"
+  )
 })
 
 test("a fence without a call is text, and the reply goes on", async () => {
@@ -779,13 +1672,25 @@ test("the model is optional: promptApiText() and promptApiText(config) are the b
 /** The fake session's count of an input: `measureContextUsage`. */
 const measured = (input: unknown) => JSON.stringify(input).length
 const usageOf = (chunk: Chunk | undefined) =>
-  (chunk as { usage?: { promptTokens: number; completionTokens: number; totalTokens: number; promptTokensDetails?: { cachedTokens?: number } } } | undefined)?.usage
+  (
+    chunk as
+      | {
+          usage?: {
+            promptTokens: number
+            completionTokens: number
+            totalTokens: number
+            promptTokensDetails?: { cachedTokens?: number }
+          }
+        }
+      | undefined
+  )?.usage
 
 test("a reply reports its tokens: what the session held, and the prompt and the reply as the session measures them", async () => {
   const adapter = promptApiText("text")
   const step = async (messages: Array<Record<string, unknown>>) => {
     const chunks: Array<Chunk> = []
-    for await (const chunk of adapter.chatStream(chatOptions({ messages }))) chunks.push(chunk as Chunk)
+    for await (const chunk of adapter.chatStream(chatOptions({ messages })))
+      chunks.push(chunk as Chunk)
     return usageOf(chunks.at(-1))
   }
   const first = [{ role: "user", content: "Weather in Paris?" }]
@@ -793,28 +1698,54 @@ test("a reply reports its tokens: what the session held, and the prompt and the 
   // Less an empty message's count: the turn markers a session counts around any message.
   const reply = measured("Hello there") - measured("")
   // A new session read what it holds in this step: nothing cached, so no cached count (as TanStack reports it).
-  assert.deepEqual(await step(first), { promptTokens: prompt, completionTokens: reply, totalTokens: prompt + reply })
+  assert.deepEqual(await step(first), {
+    promptTokens: prompt,
+    completionTokens: reply,
+    totalTokens: prompt + reply
+  })
+  // The reply's clone, the thread's session now, measures them: the session it was cloned from has ended.
+  assert.equal(control.measures.length, 3)
+  assert.ok(control.measures.every((m) => m.session === control.clones[0]))
 
-  // The thread's kept session doesn't read what it holds again: only the new message.
-  Object.assign(control.sessions[0], { contextUsage: 300 })
-  const next = [...first, { role: "assistant", content: "Hello there" }, { role: "user", content: "And tomorrow?" }]
+  // The thread's kept session (that clone) doesn't read what it holds again: only the new message.
+  Object.assign(control.clones[0], { contextUsage: 300 })
+  const next = [
+    ...first,
+    { role: "assistant", content: "Hello there" },
+    { role: "user", content: "And tomorrow?" }
+  ]
   const usage = await step(next)
   assert.equal(control.creates.length, 1, "the same session")
-  assert.equal(usage?.promptTokens, 300 + measured([{ role: "user", content: "And tomorrow?" }]))
+  assert.equal(
+    usage?.promptTokens,
+    300 + measured([{ role: "user", content: "And tomorrow?" }])
+  )
   assert.deepEqual(usage?.promptTokensDetails, { cachedTokens: 300 })
 })
 
 test("a step stopped at a tool call counts everything the model wrote, the call included", async () => {
-  control.pieces = ["Checking. ", '```tool_call\n{"name":"get_weather","arguments":{"city":"Paris"}}\n```']
+  control.pieces = [
+    "Checking. ",
+    '```tool_call\n{"name":"get_weather","arguments":{"city":"Paris"}}\n```'
+  ]
   const chunks = await run({ tools: [weather] })
   assert.equal(chunks.at(-1)?.finishReason, "tool_calls")
-  assert.equal(usageOf(chunks.at(-1))?.completionTokens, measured(control.pieces.join("")) - measured(""))
+  assert.equal(
+    usageOf(chunks.at(-1))?.completionTokens,
+    measured(control.pieces.join("")) - measured("")
+  )
 })
 
 test("structured output reports its tokens too", async () => {
   const result = await promptApiText("text").structuredOutput(structured())
-  assert.equal(result.usage?.completionTokens, measured('{"city":"Tokyo"}') - measured(""))
-  assert.equal(result.usage?.promptTokens, 120 + measured([{ role: "user", content: "Weather in Paris?" }]))
+  assert.equal(
+    result.usage?.completionTokens,
+    measured('{"city":"Tokyo"}') - measured("")
+  )
+  assert.equal(
+    result.usage?.promptTokens,
+    120 + measured([{ role: "user", content: "Weather in Paris?" }])
+  )
 })
 
 test("a browser that can't measure reports no usage, and the reply still ends", async () => {
@@ -840,18 +1771,40 @@ test("omitResponseConstraintInput: off by default, so the prompt gets the schema
 })
 
 test("omitResponseConstraintInput: a request's option, or the adapter's, goes to the prompt next to the schema; a request's false wins", async () => {
-  await promptApiText("text").structuredOutput(structured({ threadId: "a", modelOptions: { omitResponseConstraintInput: true } }))
-  assert.equal(control.prompts.at(-1)?.options.omitResponseConstraintInput, true)
+  await promptApiText("text").structuredOutput(
+    structured({
+      threadId: "a",
+      modelOptions: { omitResponseConstraintInput: true }
+    })
+  )
+  assert.equal(
+    control.prompts.at(-1)?.options.omitResponseConstraintInput,
+    true
+  )
   const omitting = promptApiText("text", { omitResponseConstraintInput: true })
   await omitting.structuredOutput(structured({ threadId: "b" }))
-  assert.equal(control.prompts.at(-1)?.options.omitResponseConstraintInput, true)
-  await omitting.structuredOutput(structured({ threadId: "c", modelOptions: { omitResponseConstraintInput: false } }))
-  assert.equal("omitResponseConstraintInput" in (control.prompts.at(-1)?.options ?? {}), false)
+  assert.equal(
+    control.prompts.at(-1)?.options.omitResponseConstraintInput,
+    true
+  )
+  await omitting.structuredOutput(
+    structured({
+      threadId: "c",
+      modelOptions: { omitResponseConstraintInput: false }
+    })
+  )
+  assert.equal(
+    "omitResponseConstraintInput" in (control.prompts.at(-1)?.options ?? {}),
+    false
+  )
 })
 
 test("omitResponseConstraintInput is never sent without a schema", async () => {
   const adapter = promptApiText("text", { omitResponseConstraintInput: true })
-  for await (const _ of adapter.chatStream(chatOptions({ modelOptions: { omitResponseConstraintInput: true } }))) void _
+  for await (const _ of adapter.chatStream(
+    chatOptions({ modelOptions: { omitResponseConstraintInput: true } })
+  ))
+    void _
   const stream = control.prompts.find((p) => p.kind === "stream")
   assert.ok(stream)
   assert.equal("omitResponseConstraintInput" in stream.options, false)
@@ -867,7 +1820,8 @@ test("omitResponseConstraintInput: streaming structured output sends it like the
     outputSchema: schema,
     stream: true,
     modelOptions: { omitResponseConstraintInput: true }
-  } as never) as unknown as AsyncIterable<Chunk>) chunks.push(chunk)
+  } as never) as unknown as AsyncIterable<Chunk>)
+    chunks.push(chunk)
   const constrained = control.prompts.find((p) => p.options.responseConstraint)
   assert.equal(constrained?.options.omitResponseConstraintInput, true)
   assert.ok(chunks.some((c) => c.type === "CUSTOM"))
@@ -875,41 +1829,190 @@ test("omitResponseConstraintInput: streaming structured output sends it like the
 
 test("omitResponseConstraintInput is a prompt's, not the session's: it doesn't carry over to the thread's next prompt", async () => {
   const adapter = promptApiText("text")
-  await adapter.structuredOutput(structured({ threadId: "kept", modelOptions: { omitResponseConstraintInput: true } }))
   await adapter.structuredOutput(
     structured({
       threadId: "kept",
-      messages: [{ role: "user", content: "Weather in Paris?" }, { role: "assistant", content: '{"city":"Tokyo"}' }, { role: "user", content: "And tomorrow?" }]
+      modelOptions: { omitResponseConstraintInput: true }
+    })
+  )
+  await adapter.structuredOutput(
+    structured({
+      threadId: "kept",
+      messages: [
+        { role: "user", content: "Weather in Paris?" },
+        { role: "assistant", content: '{"city":"Tokyo"}' },
+        { role: "user", content: "And tomorrow?" }
+      ]
     })
   )
   assert.equal(control.prompts.length, 2)
-  assert.equal(control.prompts[0].session, control.prompts[1].session, "the thread keeps its session")
+  assert.equal(control.creates.length, 1)
+  assert.equal(
+    control.parents.get(control.prompts[1].session),
+    control.prompts[0].session,
+    "the thread keeps the first answer's clone as its session: the second answer's is a clone of it"
+  )
+  assert.deepEqual(
+    control.prompts[1].input,
+    [{ role: "user", content: "And tomorrow?" }],
+    "which holds the first answer"
+  )
   assert.equal(control.prompts[0].options.omitResponseConstraintInput, true)
-  assert.equal("omitResponseConstraintInput" in control.prompts[1].options, false)
+  assert.equal(
+    "omitResponseConstraintInput" in control.prompts[1].options,
+    false
+  )
 })
 
 test("usage measures the input with the prompt's options: a schema Chrome writes into the input counts", async () => {
-  await promptApiText("text").structuredOutput(structured({ modelOptions: { omitResponseConstraintInput: true } }))
+  await promptApiText("text").structuredOutput(
+    structured({ modelOptions: { omitResponseConstraintInput: true } })
+  )
   const measured = control.measures.find((m) => m.options?.responseConstraint)
   assert.ok(measured, "the input is measured with the schema")
   assert.equal(measured.options?.omitResponseConstraintInput, true)
 })
 
 test("a structured answer that runs away in whitespace is stopped, and asked again once", async () => {
-  const runaway = ['{"cards":[{"name":"a"}', ...Array.from({ length: 20 }, () => "    \n"), "never read"]
+  const runaway = [
+    '{"cards":[{"name":"a"}',
+    ...Array.from({ length: 20 }, () => "    \n"),
+    "never read"
+  ]
   control.answers = [runaway, ['{"city":', ' "Tokyo"}']]
   const result = await promptApiText("text").structuredOutput(structured())
   assert.deepEqual(result.data, { city: "Tokyo" })
   assert.equal(control.prompts.length, 2, "asked again once")
-  assert.equal((control.prompts[0].options.signal as AbortSignal).aborted, true, "the runaway was stopped")
+  assert.equal(
+    (control.prompts[0].options.signal as AbortSignal).aborted,
+    true,
+    "the runaway was stopped"
+  )
   // Twice: a clear error, with code "runaway".
   control.answers = [runaway, runaway]
-  await assert.rejects(promptApiText("text").structuredOutput(structured({ threadId: "again" })), (e: Error & { code?: string }) => e.code === "runaway" && /whitespace without end/.test(e.message))
+  await assert.rejects(
+    promptApiText("text").structuredOutput(structured({ threadId: "again" })),
+    (e: Error & { code?: string }) =>
+      e.code === "runaway" && /whitespace without end/.test(e.message)
+  )
+})
+
+test("a runaway structured answer is asked again of another clone: the runaway's clone ends first", async () => {
+  const runaway = [
+    '{"cards":[{"name":"a"}',
+    ...Array.from({ length: 20 }, () => "    \n"),
+    "never read"
+  ]
+  control.answers = [runaway, ['{"city":', ' "Tokyo"}']]
+  // What had ended when the second answer began.
+  let endedBefore: Array<EventTarget> | undefined
+  control.beforePiece = (index) => {
+    if (control.prompts.length === 2 && index === 0)
+      endedBefore = [...control.ended]
+  }
+  const adapter = promptApiText("text")
+  const result = await adapter.structuredOutput(structured())
+  assert.deepEqual(result.data, { city: "Tokyo" })
+  const [made] = control.sessions
+  const [first, second] = control.clones
+  assert.equal(control.prompts.length, 2)
+  assert.equal(control.clones.length, 2, "a clone for each ask")
+  assert.equal(control.prompts[0].session, first)
+  assert.equal(control.prompts[1].session, second)
+  assert.equal(control.parents.get(first), made)
+  assert.equal(
+    control.parents.get(second),
+    made,
+    "a clone of the thread's session again, not of the runaway's"
+  )
+  assert.deepEqual(control.prompts[1].input, control.prompts[0].input)
+  assert.deepEqual(
+    endedBefore,
+    [first],
+    "the runaway's clone, which holds its stopped turn, ended before the second ask"
+  )
+  // The second answer finished: its clone is the thread's session, and the next step goes on from it.
+  assert.deepEqual(control.ended, [first, made])
+  control.beforePiece = noop
+  await adapter.structuredOutput(
+    structured({
+      messages: [
+        { role: "user", content: "Weather in Paris?" },
+        { role: "assistant", content: '{"city": "Tokyo"}' },
+        { role: "user", content: "And tomorrow?" }
+      ]
+    })
+  )
+  assert.equal(control.creates.length, 1)
+  assert.equal(control.parents.get(control.clones[2]), second)
+  assert.deepEqual(control.prompts[2].input, [
+    { role: "user", content: "And tomorrow?" }
+  ])
+
+  // Twice: neither clone goes on, and the failed step frees the thread's session too.
+  Object.assign(control, {
+    sessions: [],
+    clones: [],
+    ended: [],
+    answers: [runaway, runaway]
+  })
+  await assert.rejects(
+    adapter.structuredOutput(structured({ threadId: "again" })),
+    (e: Error & { code?: string }) => e.code === "runaway"
+  )
+  assert.equal(control.clones.length, 2)
+  assert.deepEqual(control.ended, [...control.clones, control.sessions[0]])
+})
+
+test("promptCache retention none: the step's own session answers under the schema, with no clone; a runaway is asked again of a new session", async () => {
+  const promptCache = { retention: "none" }
+  const result = await promptApiText("text").structuredOutput(
+    structured({ promptCache })
+  )
+  assert.deepEqual(result.data, { city: "Tokyo" })
+  assert.equal(control.clones.length, 0)
+  assert.equal(control.prompts[0].session, control.sessions[0])
+  assert.deepEqual(
+    control.ended,
+    [control.sessions[0]],
+    "closed after the step"
+  )
+
+  const runaway = [
+    '{"cards":[{"name":"a"}',
+    ...Array.from({ length: 20 }, () => "    \n"),
+    "never read"
+  ]
+  Object.assign(control, {
+    creates: [],
+    prompts: [],
+    sessions: [],
+    ended: [],
+    answers: [runaway, ['{"city":', ' "Tokyo"}']]
+  })
+  const again = await promptApiText("text").structuredOutput(
+    structured({ promptCache })
+  )
+  assert.deepEqual(again.data, { city: "Tokyo" })
+  const [made, fresh] = control.sessions
+  assert.equal(control.clones.length, 0)
+  assert.equal(control.creates.length, 2, "a new session for the second ask")
+  assert.equal(control.prompts[0].session, made)
+  assert.equal(
+    control.prompts[1].session,
+    fresh,
+    "not the session holding the runaway's stopped turn"
+  )
+  assert.deepEqual(control.prompts[1].input, control.prompts[0].input)
+  assert.deepEqual(control.ended, [fresh, made], "each ends once")
 })
 
 test("whitespace inside a string, and JSON's ordinary spacing, aren't a runaway", async () => {
   control.answers = [['{"city": "', " ".repeat(200), '",', "\n  ", '"x": 1}']]
-  const result = await promptApiText("text").structuredOutput({ chatOptions: chatOptions(), outputSchema: { type: "object" } } as never)
+  const result = await promptApiText("text").structuredOutput({
+    chatOptions: chatOptions(),
+    outputSchema: { type: "object" }
+  } as never)
   assert.deepEqual(result.data, { city: " ".repeat(200), x: 1 })
   assert.equal(control.prompts.length, 1)
 })
@@ -917,24 +2020,50 @@ test("whitespace inside a string, and JSON's ordinary spacing, aren't a runaway"
 test("maxOutputTokens stops a reply at that many streamed pieces (a token each), finishing with length", async () => {
   control.pieces = Array.from({ length: 40 }, () => "word ")
   const events: Array<Chunk> = []
-  for await (const event of promptApiText("text").chatStream(chatOptions({ modelOptions: { maxOutputTokens: 30 } }))) events.push(event as Chunk)
-  const finished = events.find((e) => e.type === "RUN_FINISHED") as Chunk & { finishReason?: string }
+  for await (const event of promptApiText("text").chatStream(
+    chatOptions({ modelOptions: { maxOutputTokens: 30 } })
+  ))
+    events.push(event as Chunk)
+  const finished = events.find((e) => e.type === "RUN_FINISHED") as Chunk & {
+    finishReason?: string
+  }
   assert.equal(finished.finishReason, "length")
   assert.ok(control.written < 40, `${control.written} pieces read`)
-  assert.equal(events.filter((e) => e.type === "TEXT_MESSAGE_CONTENT").length, 30, "stopped at the 30th piece")
+  assert.equal(
+    events.filter((e) => e.type === "TEXT_MESSAGE_CONTENT").length,
+    30,
+    "stopped at the 30th piece"
+  )
   // The cap never measures mid-reply (Chrome would wait for the reply to end): only the usage's own measures.
   control.measures = []
   control.written = 0
   control.pieces = Array.from({ length: 40 }, () => "word ")
-  for await (const _ of promptApiText("text", { maxOutputTokens: 30 }).chatStream(chatOptions({ threadId: "short" }))) void _
-  assert.equal(control.measures.length, 3, "the usage's three measures, after the reply")
+  for await (const _ of promptApiText("text", {
+    maxOutputTokens: 30
+  }).chatStream(chatOptions({ threadId: "short" })))
+    void _
+  assert.equal(
+    control.measures.length,
+    3,
+    "the usage's three measures, after the reply"
+  )
 })
 
 test("maxOutputTokens cuts a structured answer off with code length; the adapter's applies to every call", async () => {
-  control.answers = [['{"cities":[', ...Array.from({ length: 30 }, (_, i) => `"city${i}",`), '"last"]}']]
+  control.answers = [
+    [
+      '{"cities":[',
+      ...Array.from({ length: 30 }, (_, i) => `"city${i}",`),
+      '"last"]}'
+    ]
+  ]
   await assert.rejects(
-    promptApiText("text", { maxOutputTokens: 20 }).structuredOutput({ chatOptions: chatOptions(), outputSchema: { type: "object" } } as never),
-    (e: Error & { code?: string }) => e.code === "length" && /maxOutputTokens \(20\)/.test(e.message)
+    promptApiText("text", { maxOutputTokens: 20 }).structuredOutput({
+      chatOptions: chatOptions(),
+      outputSchema: { type: "object" }
+    } as never),
+    (e: Error & { code?: string }) =>
+      e.code === "length" && /maxOutputTokens \(20\)/.test(e.message)
   )
 })
 
@@ -942,18 +2071,66 @@ test("the browser's own call stays the thread's history only as it was made: an 
   await withToolUse(async () => {
     const adapter = promptApiText("text")
     const first = [{ role: "user", content: "Weather in Paris?" }]
-    control.pieces = [{ type: "tool-call", value: new FakeToolCall({ callId: "b1", name: "get_weather", arguments: { city: "Paris" } }) }]
+    control.pieces = [
+      {
+        type: "tool-call",
+        value: new FakeToolCall({
+          callId: "b1",
+          name: "get_weather",
+          arguments: { city: "Paris" }
+        })
+      }
+    ]
     await step(adapter, first, { tools: [weather] })
     control.pieces = ["Sunny."]
-    const call = (city: string) => ({ role: "assistant", content: "", toolCalls: [{ id: "b1", type: "function", function: { name: "get_weather", arguments: JSON.stringify({ city }) } }] })
+    const call = (city: string) => ({
+      role: "assistant",
+      content: "",
+      toolCalls: [
+        {
+          id: "b1",
+          type: "function",
+          function: { name: "get_weather", arguments: JSON.stringify({ city }) }
+        }
+      ]
+    })
     // The call as made: the kept session goes on, with only the result.
-    await step(adapter, [...first, call("Paris"), { role: "tool", toolCallId: "b1", content: "18C" }], { tools: [weather] })
+    await step(
+      adapter,
+      [
+        ...first,
+        call("Paris"),
+        { role: "tool", toolCallId: "b1", content: "18C" }
+      ],
+      { tools: [weather] }
+    )
     assert.equal(control.creates.length, 1, "the same session")
-    assert.equal((control.prompts[1].input as Array<unknown>).length, 1, "only the result")
+    assert.equal(
+      control.parents.get(control.prompts[1].session),
+      control.prompts[0].session,
+      "a clone of the clone that made the call, the thread's session since"
+    )
+    assert.equal(
+      (control.prompts[1].input as Array<unknown>).length,
+      1,
+      "only the result"
+    )
     // The call edited (Rome): what the session holds isn't the conversation, so it starts over.
-    await step(adapter, [...first, call("Rome"), { role: "tool", toolCallId: "b1", content: "21C" }], { tools: [weather] })
+    await step(
+      adapter,
+      [
+        ...first,
+        call("Rome"),
+        { role: "tool", toolCallId: "b1", content: "21C" }
+      ],
+      { tools: [weather] }
+    )
     assert.equal(control.creates.length, 2, "a new session")
-    assert.equal((control.prompts[2].input as Array<unknown>).length, 3, "the whole conversation")
+    assert.equal(
+      (control.prompts[2].input as Array<unknown>).length,
+      3,
+      "the whole conversation"
+    )
   })
 })
 
@@ -961,9 +2138,13 @@ test("the browser's own call stays the thread's history only as it was made: an 
 const NOTES = ["Needs ", "the ", "weather."]
 const high = { reasoning: { level: "high", summary: true } }
 const reasoningIn = (chunks: Array<Chunk>) =>
-  chunks.filter((c) => c.type === "REASONING_MESSAGE_CONTENT").map((c) => c.delta).join("")
+  chunks
+    .filter((c) => c.type === "REASONING_MESSAGE_CONTENT")
+    .map((c) => c.delta)
+    .join("")
 /** The draft's instruction for the conversation, and the notes as the reply's prompt gets them. */
-const instruction = (messages: Array<unknown>) => draftInstruction(messages as never)
+const instruction = (messages: Array<unknown>) =>
+  draftInstruction(messages as never)
 const notesMessage = (notes: string) => withWorkingNotes([], notes)[0]
 const asked = { role: "user", content: "Weather in Paris?" }
 
@@ -971,19 +2152,37 @@ test("the draft's instruction repeats nothing of the conversation, and asks abou
   assert.deepEqual(instruction([asked]), {
     role: "user",
     content:
-      "Instructions:\nThe message above is from the user. Write notes for yourself, not to the user, before replying to it: what they're asking, and whether you can answer directly or need a tool. Don't call tools or write the reply yet."
+      "Instructions:\nThe message above is from the user. Write notes for yourself, not to the user, before replying to it: what they're asking, naming from the conversation anything it refers to without naming, what your instructions say to do about it, and whether you can answer directly or need a tool. Don't call tools or write the reply yet."
   })
-  assert.deepEqual(instruction([asked, { role: "assistant", content: "" }, { role: "tool", toolCallId: "c1", content: "20C" }]), {
-    role: "user",
-    content:
-      "Instructions:\nNow write notes for yourself, not to the user, before replying to the user's latest message, what the tool results above tell you, and what to do next. Don't call tools or write the reply yet."
-  })
-  assert.deepEqual(instruction([]), instruction([asked]), "the same for any conversation that doesn't end in a tool's result")
+  assert.deepEqual(
+    instruction([
+      asked,
+      { role: "assistant", content: "" },
+      { role: "tool", toolCallId: "c1", content: "20C" }
+    ]),
+    {
+      role: "user",
+      content:
+        "Instructions:\nNow write notes for yourself, not to the user, before replying to the user's latest message: what the tool results above tell you, and whether the message asks for anything not yet done. Don't call tools or write the reply yet."
+    }
+  )
+  assert.deepEqual(
+    instruction([]),
+    instruction([asked]),
+    "the same for any conversation that doesn't end in a tool's result"
+  )
   assert.deepEqual(notesMessage("Check it."), {
     role: "user",
     content: "Notes:\nCheck it.\nNow reply."
   })
-  assert.deepEqual(withWorkingNotes([{ role: "user", content: "Hi" }], ""), [{ role: "user", content: "Hi" }, { role: "user", content: "Now reply." }], "without notes, just the ask")
+  assert.deepEqual(
+    withWorkingNotes([{ role: "user", content: "Hi" }], ""),
+    [
+      { role: "user", content: "Hi" },
+      { role: "user", content: "Now reply." }
+    ],
+    "without notes, just the ask"
+  )
 })
 
 test("reasoning high: the thread's session reads the message once, and a clone each drafts working notes and replies with them", async () => {
@@ -1005,17 +2204,38 @@ test("reasoning high: the thread's session reads the message once, and a clone e
     "TEXT_MESSAGE_END",
     "RUN_FINISHED"
   ])
-  assert.deepEqual(chunks.filter((c) => c.type === "REASONING_MESSAGE_CONTENT").map((c) => c.delta), NOTES, "as they're written")
+  assert.deepEqual(
+    chunks
+      .filter((c) => c.type === "REASONING_MESSAGE_CONTENT")
+      .map((c) => c.delta),
+    NOTES,
+    "as they're written"
+  )
   assert.equal(textIn(chunks), "Hello there")
-  const reasoningIds = new Set(chunks.filter((c) => c.type.startsWith("REASONING")).map((c) => c.messageId))
+  const reasoningIds = new Set(
+    chunks.filter((c) => c.type.startsWith("REASONING")).map((c) => c.messageId)
+  )
   assert.equal(reasoningIds.size, 1)
-  assert.ok(!reasoningIds.has(chunks.find((c) => c.type === "TEXT_MESSAGE_START")?.messageId), "not the reply's message")
+  assert.ok(
+    !reasoningIds.has(
+      chunks.find((c) => c.type === "TEXT_MESSAGE_START")?.messageId
+    ),
+    "not the reply's message"
+  )
 
-  assert.deepEqual(control.appends, [{ input: [asked], session: control.sessions[0] }], "the message is the thread's session's, read once")
+  assert.deepEqual(
+    control.appends,
+    [{ input: [asked], session: control.sessions[0] }],
+    "the message is the thread's session's, read once"
+  )
   const [draft, reply] = control.prompts
   assert.equal(control.prompts.length, 2)
   assert.equal(draft.session, control.clones[0], "the draft is a clone's")
-  assert.deepEqual(draft.input, [instruction([asked])], "the instruction alone: the clone holds the message")
+  assert.deepEqual(
+    draft.input,
+    [instruction([asked])],
+    "the instruction alone: the clone holds the message"
+  )
   assert.equal("responseConstraint" in draft.options, false)
   assert.equal(reply.session, control.clones[1], "the reply is another clone's")
   assert.deepEqual(reply.input, [notesMessage("Needs the weather.")])
@@ -1029,20 +2249,52 @@ test("every step thinks on the thread's kept session, which reads only what's ne
   const adapter = promptApiText("text")
   control.drafts = [NOTES, ["Tomorrow now."]]
   await step(adapter, [asked], high)
-  const second = [asked, { role: "assistant", content: "Hello there" }, { role: "user", content: "And tomorrow?" }]
+  const second = [
+    asked,
+    { role: "assistant", content: "Hello there" },
+    { role: "user", content: "And tomorrow?" }
+  ]
   const chunks = await step(adapter, second, high)
   assert.equal(reasoningIn(chunks), "Tomorrow now.")
   assert.equal(control.creates.length, 1, "one session for the thread")
   // The first step's reply was a clone's: the session reads it now, with the new message.
-  assert.deepEqual(control.appends[1], { input: [{ role: "assistant", content: "Hello there" }, { role: "user", content: "And tomorrow?" }], session: control.sessions[0] })
+  assert.deepEqual(control.appends[1], {
+    input: [
+      { role: "assistant", content: "Hello there" },
+      { role: "user", content: "And tomorrow?" }
+    ],
+    session: control.sessions[0]
+  })
   assert.deepEqual(control.prompts[2].input, [instruction(second)])
   assert.deepEqual(control.prompts[3].input, [notesMessage("Tomorrow now.")])
-  assert.deepEqual(control.prompts.map((p) => p.session), control.clones, "every prompt is a clone's")
+  assert.deepEqual(
+    control.prompts.map((p) => p.session),
+    control.clones,
+    "every prompt is a clone's"
+  )
 
-  await step(adapter, [...second, { role: "assistant", content: "Hello there" }, { role: "user", content: "Thanks" }])
+  await step(adapter, [
+    ...second,
+    { role: "assistant", content: "Hello there" },
+    { role: "user", content: "Thanks" }
+  ])
   assert.equal(control.creates.length, 1, "the same session without reasoning")
-  assert.equal(control.prompts[4].session, control.sessions[0])
-  assert.deepEqual(control.prompts[4].input, [{ role: "assistant", content: "Hello there" }, { role: "user", content: "Thanks" }], "what it hasn't read")
+  // Without reasoning the reply's clone reads the messages itself, and goes on as the thread's session.
+  assert.equal(control.appends.length, 2, "nothing more is appended")
+  assert.equal(control.prompts[4].session, control.clones[4])
+  assert.equal(control.parents.get(control.clones[4]), control.sessions[0])
+  assert.deepEqual(
+    control.prompts[4].input,
+    [
+      { role: "assistant", content: "Hello there" },
+      { role: "user", content: "Thanks" }
+    ],
+    "what it hasn't read"
+  )
+  assert.deepEqual(control.ended, [
+    ...control.clones.slice(0, 4),
+    control.sessions[0]
+  ])
 })
 
 test("where the browser has no append, the clones read the step's messages themselves, and the next step sends them again", async () => {
@@ -1055,85 +2307,170 @@ test("where the browser has no append, the clones read the step's messages thems
     assert.equal(reasoningIn(chunks), "Needs the weather.")
     assert.equal(textIn(chunks), "Hello there")
     assert.deepEqual(control.prompts[0].input, [asked, instruction([asked])])
-    assert.deepEqual(control.prompts[1].input, [asked, notesMessage("Needs the weather.")])
-    const second = [asked, { role: "assistant", content: "Hello there" }, { role: "user", content: "And tomorrow?" }]
+    assert.deepEqual(control.prompts[1].input, [
+      asked,
+      notesMessage("Needs the weather.")
+    ])
+    const second = [
+      asked,
+      { role: "assistant", content: "Hello there" },
+      { role: "user", content: "And tomorrow?" }
+    ]
     await step(adapter, second, high)
-    assert.equal(control.creates.length, 1, "the same session, which still holds nothing of the conversation")
-    assert.equal((control.prompts[2].input as Array<unknown>).length, 4, "the whole conversation, then the instruction")
+    assert.equal(
+      control.creates.length,
+      1,
+      "the same session, which still holds nothing of the conversation"
+    )
+    assert.equal(
+      (control.prompts[2].input as Array<unknown>).length,
+      4,
+      "the whole conversation, then the instruction"
+    )
   } finally {
     FakeSession.prototype.append = append
   }
 })
 
-test("reasoning off, or none: one prompt and no clone", async () => {
+test("reasoning off, or none: one prompt, of the reply's clone, and no draft", async () => {
   for (const extra of [{}, { reasoning: { level: "off", summary: true } }]) {
-    control.prompts = []
+    Object.assign(control, { prompts: [], clones: [] })
     const chunks = await run({ ...extra, threadId: JSON.stringify(extra) })
     assert.ok(!chunks.some((c) => c.type.startsWith("REASONING")))
     assert.equal(control.prompts.length, 1)
-    assert.equal(control.clones.length, 0)
+    assert.equal(control.clones.length, 1, "the reply's clone only")
+    assert.equal(control.prompts[0].session, control.clones[0])
+    assert.deepEqual(control.prompts[0].input, [asked])
     assert.equal(control.appends.length, 0)
   }
 })
 
 test("a level the model doesn't have is the nearest it has: any thinking is high", async () => {
   control.drafts = [NOTES]
-  assert.equal(reasoningIn(await run({ reasoning: { level: "low", summary: true } })), "Needs the weather.")
-  assert.deepEqual(supportedReasoningLevels(PROMPT_API_MODEL_REASONING.text), ["off", "high"])
+  assert.equal(
+    reasoningIn(await run({ reasoning: { level: "low", summary: true } })),
+    "Needs the weather."
+  )
+  assert.deepEqual(supportedReasoningLevels(PROMPT_API_MODEL_REASONING.text), [
+    "off",
+    "high"
+  ])
 })
 
 test("notes, a tool call, then notes about its result, on the one session", async () => {
   const adapter = promptApiText("text")
   control.drafts = [["I need the weather tool."], ["It is 20 degrees."]]
-  control.pieces = ['```tool_call\n{"name": "get_weather", "arguments": {"city": "Paris"}}\n```']
+  control.pieces = [
+    '```tool_call\n{"name": "get_weather", "arguments": {"city": "Paris"}}\n```'
+  ]
   const called = await step(adapter, [asked], { ...high, tools: [weather] })
   assert.equal(reasoningIn(called), "I need the weather tool.")
   assert.equal(called.at(-1)?.finishReason, "tool_calls")
-  assert.ok(typesOf(called).indexOf("REASONING_END") < typesOf(called).indexOf("TOOL_CALL_START"))
+  assert.ok(
+    typesOf(called).indexOf("REASONING_END") <
+      typesOf(called).indexOf("TOOL_CALL_START")
+  )
 
   control.pieces = ["Sunny, 20 degrees."]
   const conversation = [
     asked,
-    { role: "assistant", content: "", toolCalls: [{ id: "c1", type: "function", function: { name: "get_weather", arguments: '{"city":"Paris"}' } }] },
+    {
+      role: "assistant",
+      content: "",
+      toolCalls: [
+        {
+          id: "c1",
+          type: "function",
+          function: { name: "get_weather", arguments: '{"city":"Paris"}' }
+        }
+      ]
+    },
     { role: "tool", toolCallId: "c1", content: '{"temperature":20}' }
   ]
-  const answered = await step(adapter, conversation, { ...high, tools: [weather] })
+  const answered = await step(adapter, conversation, {
+    ...high,
+    tools: [weather]
+  })
   assert.equal(reasoningIn(answered), "It is 20 degrees.")
   assert.equal(textIn(answered), "Sunny, 20 degrees.")
   assert.equal(control.creates.length, 1, "the same session")
   // The session reads the call and its result, the clone's of the step before; the draft is then asked about the result.
-  const added = control.appends[1].input as Array<{ role: string; content: string }>
-  assert.deepEqual(added.map((m) => m.role), ["assistant", "user"])
+  const added = control.appends[1].input as Array<{
+    role: string
+    content: string
+  }>
+  assert.deepEqual(
+    added.map((m) => m.role),
+    ["assistant", "user"]
+  )
   assert.match(added[0].content, /```tool_call/)
   assert.match(added[1].content, /```tool_result/)
   // The turn's earlier notes come with it, and no earlier instruction.
-  const draft = control.prompts[2].input as Array<{ role: string; content: string }>
+  const draft = control.prompts[2].input as Array<{
+    role: string
+    content: string
+  }>
   assert.equal(draft.length, 2)
-  assert.deepEqual(draft[0], { role: "user", content: "Notes:\nI need the weather tool." })
-  assert.match(draft[1].content, /what the tool results above tell you, and what to do next\. Don't call tools/)
+  assert.deepEqual(draft[0], {
+    role: "user",
+    content: "Notes:\nI need the weather tool."
+  })
+  assert.match(
+    draft[1].content,
+    /what the tool results above tell you, and whether the message asks for anything not yet done\. Don't call tools/
+  )
   assert.doesNotMatch(draft[1].content, /what they're asking/)
   // The reply reads both steps' notes.
-  assert.deepEqual(control.prompts[3].input, [notesMessage("I need the weather tool.\n\nIt is 20 degrees.")])
+  assert.deepEqual(control.prompts[3].input, [
+    notesMessage("I need the weather tool.\n\nIt is 20 degrees.")
+  ])
   // Nothing the thread's own session read was notes or an instruction.
-  for (const { input } of control.appends) assert.doesNotMatch(JSON.stringify(input), /Notes:|Instructions:|write notes/)
+  for (const { input } of control.appends)
+    assert.doesNotMatch(
+      JSON.stringify(input),
+      /Notes:|Instructions:|write notes/
+    )
 
   // The next turn reads none of that turn's notes.
   control.drafts = [["A new question."]]
   control.pieces = ["Rain tomorrow."]
-  await step(adapter, [...conversation, { role: "assistant", content: "Sunny, 20 degrees." }, { role: "user", content: "And tomorrow?" }], { ...high, tools: [weather] })
-  const later = control.prompts[4].input as Array<{ role: string; content: string }>
+  await step(
+    adapter,
+    [
+      ...conversation,
+      { role: "assistant", content: "Sunny, 20 degrees." },
+      { role: "user", content: "And tomorrow?" }
+    ],
+    { ...high, tools: [weather] }
+  )
+  const later = control.prompts[4].input as Array<{
+    role: string
+    content: string
+  }>
   assert.equal(later.length, 1, "the instruction alone")
   assert.match(later[0].content, /what they're asking/)
   assert.deepEqual(control.prompts[5].input, [notesMessage("A new question.")])
 })
 
 test("a tool call the draft writes is the step's call: the notes end before it, and no reply is asked for", async () => {
-  control.drafts = [["I should check ", "the weather.\n", '```tool_call\n{"name": "get_weather", "arguments": {"city": "Paris"}}\n```', " and more"]]
+  control.drafts = [
+    [
+      "I should check ",
+      "the weather.\n",
+      '```tool_call\n{"name": "get_weather", "arguments": {"city": "Paris"}}\n```',
+      " and more"
+    ]
+  ]
   const chunks = await run({ ...high, tools: [weather] })
   assert.equal(reasoningIn(chunks), "I should check the weather.\n")
   assert.equal(textIn(chunks), "")
   const types = typesOf(chunks)
-  assert.deepEqual(types.slice(types.indexOf("REASONING_END") + 1), ["TOOL_CALL_START", "TOOL_CALL_ARGS", "TOOL_CALL_END", "RUN_FINISHED"])
+  assert.deepEqual(types.slice(types.indexOf("REASONING_END") + 1), [
+    "TOOL_CALL_START",
+    "TOOL_CALL_ARGS",
+    "TOOL_CALL_END",
+    "RUN_FINISHED"
+  ])
   const call = chunks.find((c) => c.type === "TOOL_CALL_END")
   assert.equal(call?.toolCallName, "get_weather")
   assert.deepEqual(call?.input, { city: "Paris" })
@@ -1141,18 +2478,40 @@ test("a tool call the draft writes is the step's call: the notes end before it, 
   assert.equal(control.prompts.length, 1, "the draft's prompt only")
   assert.equal(control.clones.length, 1, "no clone for a reply")
   // The notes are the reasoning tokens, the call is written too, and no reply prompt was read.
-  const usage = usageOf(chunks.at(-1)) as ReturnType<typeof usageOf> & { completionTokensDetails?: { reasoningTokens?: number } }
+  const usage = usageOf(chunks.at(-1)) as ReturnType<typeof usageOf> & {
+    completionTokensDetails?: { reasoningTokens?: number }
+  }
   const reasoning = measured("I should check the weather.\n") - measured("")
-  assert.deepEqual(usage?.completionTokensDetails, { reasoningTokens: reasoning })
-  assert.equal(usage?.completionTokens, reasoning + measured(JSON.stringify({ name: "get_weather", arguments: { city: "Paris" } })) - measured(""))
-  assert.equal(usage?.promptTokens, 120 + measured([asked]) + measured([instruction([asked])]))
+  assert.deepEqual(usage?.completionTokensDetails, {
+    reasoningTokens: reasoning
+  })
+  assert.equal(
+    usage?.completionTokens,
+    reasoning +
+      measured(
+        JSON.stringify({ name: "get_weather", arguments: { city: "Paris" } })
+      ) -
+      measured("")
+  )
+  assert.equal(
+    usage?.promptTokens,
+    120 + measured([asked]) + measured([instruction([asked])])
+  )
 })
 
 test("a call in a fence the draft leaves open is the step's too; a call to a tool the step doesn't offer is notes", async () => {
-  control.drafts = [["Checking. ", '```tool_call\n{"name": "get_weather", "arguments": {"city": "Paris"}}']]
+  control.drafts = [
+    [
+      "Checking. ",
+      '```tool_call\n{"name": "get_weather", "arguments": {"city": "Paris"}}'
+    ]
+  ]
   const open = await run({ ...high, tools: [weather] })
   assert.equal(reasoningIn(open), "Checking. ")
-  assert.equal(open.find((c) => c.type === "TOOL_CALL_END")?.toolCallName, "get_weather")
+  assert.equal(
+    open.find((c) => c.type === "TOOL_CALL_END")?.toolCallName,
+    "get_weather"
+  )
   assert.equal(control.prompts.length, 1)
 
   const other = '```tool_call\n{"name": "get_time", "arguments": {}}\n```'
@@ -1166,7 +2525,19 @@ test("a call in a fence the draft leaves open is the step's too; a call to a too
 
 test("with the browser's own tool use, a call the draft makes is the step's, with its id", async () => {
   await withToolUse(async () => {
-    control.drafts = [["Let me check. ", { type: "tool-call", value: new FakeToolCall({ callId: "d1", name: "get_weather", arguments: { city: "Paris" } }) }]]
+    control.drafts = [
+      [
+        "Let me check. ",
+        {
+          type: "tool-call",
+          value: new FakeToolCall({
+            callId: "d1",
+            name: "get_weather",
+            arguments: { city: "Paris" }
+          })
+        }
+      ]
+    ]
     const chunks = await run({ ...high, tools: [weather] })
     assert.equal(reasoningIn(chunks), "Let me check. ")
     const call = chunks.find((c) => c.type === "TOOL_CALL_END")
@@ -1183,12 +2554,19 @@ test("maxOutputTokens covers the notes and the reply together", async () => {
   control.pieces = Array.from({ length: 10 }, () => "word ")
   const chunks = await run({ ...high, modelOptions: { maxOutputTokens: 5 } })
   assert.equal(reasoningIn(chunks), "Needs the weather.")
-  assert.equal(chunks.filter((c) => c.type === "TEXT_MESSAGE_CONTENT").length, 2)
+  assert.equal(
+    chunks.filter((c) => c.type === "TEXT_MESSAGE_CONTENT").length,
+    2
+  )
   assert.equal(chunks.at(-1)?.finishReason, "length")
 
   // Notes that reach the cap are cut there, and nothing is replied.
   Object.assign(control, { prompts: [], clones: [], drafts: [NOTES] })
-  const cut = await run({ ...high, threadId: "cut", modelOptions: { maxOutputTokens: 2 } })
+  const cut = await run({
+    ...high,
+    threadId: "cut",
+    modelOptions: { maxOutputTokens: 2 }
+  })
   assert.equal(reasoningIn(cut), "Needs the ")
   assert.equal(textIn(cut), "")
   assert.equal(cut.at(-1)?.finishReason, "length")
@@ -1198,55 +2576,105 @@ test("maxOutputTokens covers the notes and the reply together", async () => {
 
 test("budgetTokens stops the notes at that many streamed pieces, and the reply follows; a budget of none is no notes", async () => {
   control.drafts = [NOTES]
-  const chunks = await run({ reasoning: { level: "high", summary: true, budgetTokens: 2 } })
+  const chunks = await run({
+    reasoning: { level: "high", summary: true, budgetTokens: 2 }
+  })
   assert.equal(reasoningIn(chunks), "Needs the ")
   assert.equal(textIn(chunks), "Hello there")
   assert.equal(chunks.at(-1)?.finishReason, "stop")
   assert.deepEqual(control.prompts[1].input, [notesMessage("Needs the ")])
 
   // The budget is the notes' alone: the output cap still covers both.
-  Object.assign(control, { prompts: [], drafts: [NOTES], pieces: Array.from({ length: 10 }, () => "word ") })
-  const both = await run({ reasoning: { level: "high", summary: true, budgetTokens: 2 }, threadId: "both", modelOptions: { maxOutputTokens: 5 } })
+  Object.assign(control, {
+    prompts: [],
+    drafts: [NOTES],
+    pieces: Array.from({ length: 10 }, () => "word ")
+  })
+  const both = await run({
+    reasoning: { level: "high", summary: true, budgetTokens: 2 },
+    threadId: "both",
+    modelOptions: { maxOutputTokens: 5 }
+  })
   assert.equal(reasoningIn(both), "Needs the ")
   assert.equal(both.filter((c) => c.type === "TEXT_MESSAGE_CONTENT").length, 3)
   assert.equal(both.at(-1)?.finishReason, "length")
 
-  Object.assign(control, { prompts: [], clones: [], appends: [], pieces: ["Hello ", "there"] })
-  const none = await run({ reasoning: { level: "high", summary: true, budgetTokens: 0 } , threadId: "none" })
+  Object.assign(control, {
+    prompts: [],
+    clones: [],
+    appends: [],
+    pieces: ["Hello ", "there"]
+  })
+  const none = await run({
+    reasoning: { level: "high", summary: true, budgetTokens: 0 },
+    threadId: "none"
+  })
   assert.ok(!none.some((c) => c.type.startsWith("REASONING")))
   assert.equal(control.prompts.length, 1)
-  assert.equal(control.clones.length, 0)
+  assert.equal(control.clones.length, 1, "the reply's clone only: no draft's")
+  assert.equal(control.prompts[0].session, control.clones[0])
+  assert.deepEqual(control.prompts[0].input, [asked])
   assert.equal(control.appends.length, 0)
 })
 
 test("the notes' tokens are the reply's reasoning tokens; what the kept session held is cached on the next turn", async () => {
   const adapter = promptApiText("text")
   control.drafts = [NOTES, ["Tomorrow now."]]
-  type Usage = ReturnType<typeof usageOf> & { completionTokensDetails?: { reasoningTokens?: number } }
+  type Usage = ReturnType<typeof usageOf> & {
+    completionTokensDetails?: { reasoningTokens?: number }
+  }
   const first = usageOf((await step(adapter, [asked], high)).at(-1)) as Usage
   const reasoning = measured("Needs the weather.") - measured("")
   const reply = measured("Hello there") - measured("")
-  assert.deepEqual(first?.completionTokensDetails, { reasoningTokens: reasoning })
+  assert.deepEqual(first?.completionTokensDetails, {
+    reasoningTokens: reasoning
+  })
   assert.equal(first?.completionTokens, reasoning + reply)
   // What the new session held, the message it read, the reply's prompt (the notes) and the draft's (the instruction).
-  assert.equal(first?.promptTokens, 120 + measured([asked, notesMessage("Needs the weather.")]) + measured([instruction([asked])]))
-  assert.equal(first?.promptTokensDetails, undefined, "a new session read all it holds")
+  assert.equal(
+    first?.promptTokens,
+    120 +
+      measured([asked, notesMessage("Needs the weather.")]) +
+      measured([instruction([asked])])
+  )
+  assert.equal(
+    first?.promptTokensDetails,
+    undefined,
+    "a new session read all it holds"
+  )
 
   Object.assign(control.sessions[0], { contextUsage: 300 })
-  const second = [asked, { role: "assistant", content: "Hello there" }, { role: "user", content: "And tomorrow?" }]
+  const second = [
+    asked,
+    { role: "assistant", content: "Hello there" },
+    { role: "user", content: "And tomorrow?" }
+  ]
   const next = usageOf((await step(adapter, second, high)).at(-1)) as Usage
-  assert.deepEqual(next?.promptTokensDetails, { cachedTokens: 300 }, "what the thread's session held isn't read again")
-  assert.equal(next?.promptTokens, 300 + measured([...second.slice(1), notesMessage("Tomorrow now.")]) + measured([instruction(second)]))
+  assert.deepEqual(
+    next?.promptTokensDetails,
+    { cachedTokens: 300 },
+    "what the thread's session held isn't read again"
+  )
+  assert.equal(
+    next?.promptTokens,
+    300 +
+      measured([...second.slice(1), notesMessage("Tomorrow now.")]) +
+      measured([instruction(second)])
+  )
 })
 
 test("an abort mid-draft ends the reasoning, then RUN_ERROR (code aborted): no reply, and the thread keeps its session", async () => {
   const controller = new AbortController()
   control.drafts = [NOTES]
+  // At the third piece: the stream reads one ahead, so the first is out by then; nothing written after it is forwarded.
   control.beforePiece = (index) => {
-    if (index === 1) controller.abort(new Error("stop"))
+    if (index === 2) controller.abort(new Error("stop"))
   }
   const adapter = promptApiText("text")
-  const chunks = await step(adapter, [asked], { ...high, abortController: controller })
+  const chunks = await step(adapter, [asked], {
+    ...high,
+    abortController: controller
+  })
   assert.deepEqual(typesOf(chunks), [
     "RUN_STARTED",
     "REASONING_START",
@@ -1256,7 +2684,10 @@ test("an abort mid-draft ends the reasoning, then RUN_ERROR (code aborted): no r
     "REASONING_END",
     "RUN_ERROR"
   ])
-  assert.equal((chunks.at(-1)?.error as { code?: string } | undefined)?.code, "aborted")
+  assert.equal(
+    (chunks.at(-1)?.error as { code?: string } | undefined)?.code,
+    "aborted"
+  )
   assert.equal(control.prompts.length, 1, "no reply prompt")
   assert.equal(control.destroyed, 1, "the draft's clone only")
   assert.equal(await adapter.contextUsage("thread"), 120)
@@ -1266,7 +2697,9 @@ test("empty notes are no reasoning, and the reply is just asked for", async () =
   control.drafts = [[]]
   const chunks = await run(high)
   assert.ok(!chunks.some((c) => c.type.startsWith("REASONING")))
-  assert.deepEqual(control.prompts[1].input, [{ role: "user", content: "Now reply." }])
+  assert.deepEqual(control.prompts[1].input, [
+    { role: "user", content: "Now reply." }
+  ])
   assert.equal(textIn(chunks), "Hello there")
 })
 
@@ -1279,19 +2712,27 @@ test("chat() takes reasoning for the model and streams its notes", async () => {
     messages: [{ role: "user", content: "Weather in Paris?" }],
     reasoning: { level: "high", budgetTokens: 64 },
     stream: true
-  })) chunks.push(chunk as Chunk)
+  }))
+    chunks.push(chunk as Chunk)
   assert.equal(reasoningIn(chunks), "Needs the weather.")
   assert.equal(textIn(chunks), "Hello there")
 })
 
 /** A structured answer as events, on `adapter`. */
-async function structuredStream(adapter: ReturnType<typeof promptApiText>, extra: Record<string, unknown> = {}) {
+async function structuredStream(
+  adapter: ReturnType<typeof promptApiText>,
+  extra: Record<string, unknown> = {}
+) {
   const chunks: Array<Chunk> = []
-  for await (const chunk of adapter.structuredOutputStream(structured(extra))) chunks.push(chunk as Chunk)
+  for await (const chunk of adapter.structuredOutputStream(structured(extra)))
+    chunks.push(chunk as Chunk)
   return chunks
 }
 /** A RUN_ERROR's code, on the event and in its `error`. */
-const errorCode = (chunk: Chunk | undefined) => [chunk?.code, (chunk?.error as { code?: string } | undefined)?.code]
+const errorCode = (chunk: Chunk | undefined) => [
+  chunk?.code,
+  (chunk?.error as { code?: string } | undefined)?.code
+]
 
 test("the instruction before a structured answer asks how the answer is worked out, and nothing about tools", () => {
   assert.deepEqual(answerInstruction(), {
@@ -1320,36 +2761,78 @@ test("structured output with reasoning high: a clone drafts the notes, streamed 
     "CUSTOM",
     "RUN_FINISHED"
   ])
-  assert.deepEqual(chunks.filter((c) => c.type === "REASONING_MESSAGE_CONTENT").map((c) => c.delta), NOTES, "as they're written")
+  assert.deepEqual(
+    chunks
+      .filter((c) => c.type === "REASONING_MESSAGE_CONTENT")
+      .map((c) => c.delta),
+    NOTES,
+    "as they're written"
+  )
   assert.equal(textIn(chunks), '{"city":"Tokyo"}')
   const complete = chunks.find((c) => c.type === "CUSTOM")
   assert.equal(complete?.name, "structured-output.complete")
-  assert.deepEqual(complete?.value, { object: { city: "Tokyo" }, raw: '{"city":"Tokyo"}' })
+  assert.deepEqual(complete?.value, {
+    object: { city: "Tokyo" },
+    raw: '{"city":"Tokyo"}'
+  })
   assert.equal(chunks.at(-1)?.finishReason, "stop")
 
-  assert.deepEqual(control.appends, [{ input: [asked], session: control.sessions[0] }], "the message is the thread's session's, read once")
+  assert.deepEqual(
+    control.appends,
+    [{ input: [asked], session: control.sessions[0] }],
+    "the message is the thread's session's, read once"
+  )
   const [draft, answer] = control.prompts
   assert.equal(control.prompts.length, 2)
   assert.equal(draft.session, control.clones[0], "the draft is a clone's")
-  assert.deepEqual(draft.input, [answerInstruction()], "the instruction alone: the clone holds the message")
-  assert.equal("responseConstraint" in draft.options, false, "the notes aren't held to the schema")
-  assert.equal(answer.session, control.clones[1], "the answer is another clone's")
+  assert.deepEqual(
+    draft.input,
+    [answerInstruction()],
+    "the instruction alone: the clone holds the message"
+  )
+  assert.equal(
+    "responseConstraint" in draft.options,
+    false,
+    "the notes aren't held to the schema"
+  )
+  assert.equal(
+    answer.session,
+    control.clones[1],
+    "the answer is another clone's"
+  )
   assert.deepEqual(answer.input, withWorkingNotes([], "Needs the weather."))
   assert.equal(answer.options.responseConstraint, schema)
   assert.equal(control.destroyed, 2, "the two clones, not the thread's session")
 
   // The notes are the answer's reasoning tokens; its prompt is the message, the notes and the draft's instruction.
-  const usage = usageOf(chunks.at(-1)) as ReturnType<typeof usageOf> & { completionTokensDetails?: { reasoningTokens?: number } }
+  const usage = usageOf(chunks.at(-1)) as ReturnType<typeof usageOf> & {
+    completionTokensDetails?: { reasoningTokens?: number }
+  }
   const reasoning = measured("Needs the weather.") - measured("")
-  assert.deepEqual(usage?.completionTokensDetails, { reasoningTokens: reasoning })
-  assert.equal(usage?.completionTokens, reasoning + measured('{"city":"Tokyo"}') - measured(""))
-  assert.equal(usage?.promptTokens, 120 + measured([asked, notesMessage("Needs the weather.")]) + measured([answerInstruction()]))
+  assert.deepEqual(usage?.completionTokensDetails, {
+    reasoningTokens: reasoning
+  })
+  assert.equal(
+    usage?.completionTokens,
+    reasoning + measured('{"city":"Tokyo"}') - measured("")
+  )
+  assert.equal(
+    usage?.promptTokens,
+    120 +
+      measured([asked, notesMessage("Needs the weather.")]) +
+      measured([answerInstruction()])
+  )
 
-  // The answer was a clone's, so the thread's session doesn't hold it: the next step sends it.
-  const next = [{ role: "assistant", content: '{"city":"Tokyo"}' }, { role: "user", content: "And tomorrow?" }]
+  // The answer's clone read the notes, so it ended with the answer and the thread's session doesn't hold it:
+  // the next step sends it, to a clone of that session.
+  const next = [
+    { role: "assistant", content: '{"city":"Tokyo"}' },
+    { role: "user", content: "And tomorrow?" }
+  ]
   await step(adapter, [asked, ...next])
   assert.equal(control.creates.length, 1, "the same session")
-  assert.equal(control.prompts[2].session, control.sessions[0])
+  assert.equal(control.prompts[2].session, control.clones[2])
+  assert.equal(control.parents.get(control.clones[2]), control.sessions[0])
   assert.deepEqual(control.prompts[2].input, next)
 })
 
@@ -1358,9 +2841,15 @@ test("structuredOutput() and chat() think first too; where the browser has no ap
   const result = await promptApiText("text").structuredOutput(structured(high))
   assert.deepEqual(result.data, { city: "Tokyo" })
   assert.equal(control.prompts.length, 2, "the draft, then the answer")
-  assert.deepEqual(control.prompts[1].input, withWorkingNotes([], "Needs the weather."))
+  assert.deepEqual(
+    control.prompts[1].input,
+    withWorkingNotes([], "Needs the weather.")
+  )
   assert.equal(
-    (result.usage as { completionTokensDetails?: { reasoningTokens?: number } } | undefined)?.completionTokensDetails?.reasoningTokens,
+    (
+      result.usage as
+        { completionTokensDetails?: { reasoningTokens?: number } } | undefined
+    )?.completionTokensDetails?.reasoningTokens,
     measured("Needs the weather.") - measured("")
   )
 
@@ -1373,11 +2862,22 @@ test("structuredOutput() and chat() think first too; where the browser has no ap
     outputSchema: schema,
     reasoning: "high",
     stream: true
-  } as never) as unknown as AsyncIterable<Chunk>) chunks.push(chunk)
+  } as never) as unknown as AsyncIterable<Chunk>)
+    chunks.push(chunk)
   assert.equal(reasoningIn(chunks), "Needs the weather.")
   const types = typesOf(chunks)
-  assert.ok(types.indexOf("REASONING_END") < types.indexOf("TEXT_MESSAGE_START"), "the notes come before the answer")
-  assert.deepEqual((chunks.find((c) => c.type === "CUSTOM" && c.name === "structured-output.complete")?.value as { object?: unknown }).object, { city: "Tokyo" })
+  assert.ok(
+    types.indexOf("REASONING_END") < types.indexOf("TEXT_MESSAGE_START"),
+    "the notes come before the answer"
+  )
+  assert.deepEqual(
+    (
+      chunks.find(
+        (c) => c.type === "CUSTOM" && c.name === "structured-output.complete"
+      )?.value as { object?: unknown }
+    ).object,
+    { city: "Tokyo" }
+  )
   assert.equal(control.prompts.length, 2)
   assert.deepEqual(control.prompts[1].options.responseConstraint, schema)
 
@@ -1387,14 +2887,17 @@ test("structuredOutput() and chat() think first too; where the browser has no ap
     Object.assign(control, { prompts: [], drafts: [NOTES] })
     await promptApiText("text").structuredOutput(structured(high))
     assert.deepEqual(control.prompts[0].input, [asked, answerInstruction()])
-    assert.deepEqual(control.prompts[1].input, [asked, notesMessage("Needs the weather.")])
+    assert.deepEqual(control.prompts[1].input, [
+      asked,
+      notesMessage("Needs the weather.")
+    ])
     assert.equal(control.prompts[1].options.responseConstraint, schema)
   } finally {
     FakeSession.prototype.append = append
   }
 })
 
-test("chat() with tools and reasoning high: a structured answer after a tool's results is the thread's session's, so the next step sends only what's new", async () => {
+test("chat() with tools and reasoning high: a structured answer after a tool's results is asked without notes, and its clone goes on as the thread's session, so the next step sends only what's new", async () => {
   const adapter = promptApiText("text")
   // The messages chat() gives the structured answer, to go on from.
   let finalized: Array<unknown> = []
@@ -1404,7 +2907,12 @@ test("chat() with tools and reasoning high: a structured answer after a tool's r
     return structuredOutputStream(options)
   }
   // The first step's draft calls the tool; the second's notes are about its result, and the reply follows them.
-  control.drafts = [['```tool_call\n{"name": "get_weather", "arguments": {"city": "Paris"}}\n```'], ["It is 20 degrees."]]
+  control.drafts = [
+    [
+      '```tool_call\n{"name": "get_weather", "arguments": {"city": "Paris"}}\n```'
+    ],
+    ["It is 20 degrees."]
+  ]
   control.pieces = ["Sunny, 20 degrees."]
   const result = await chat({
     adapter,
@@ -1415,45 +2923,109 @@ test("chat() with tools and reasoning high: a structured answer after a tool's r
     reasoning: "high"
   } as never)
   assert.deepEqual(result, { city: "Tokyo" })
-  assert.equal((finalized.at(-1) as { role?: string }).role, "tool", "the answer follows the tool's results")
+  assert.equal(
+    (finalized.at(-1) as { role?: string }).role,
+    "tool",
+    "the answer follows the tool's results"
+  )
   // Without tools the answer's settings differ from the loop's, so the thread gets a session of its own for it.
   assert.equal(control.creates.length, 2)
   const answer = control.prompts.at(-1)
   assert.deepEqual(answer?.options.responseConstraint, schema)
-  assert.equal(answer?.session, control.sessions[1], "no notes: the thread's own session answers, not a clone")
-  assert.equal((answer?.input as Array<unknown>).length, 3, "the whole conversation")
+  const answerer = control.clones.at(-1)
+  assert.equal(
+    answer?.session,
+    answerer,
+    "no notes: one clone, which answers the conversation itself"
+  )
+  assert.equal(
+    answerer && control.parents.get(answerer),
+    control.sessions[1],
+    "a clone of the thread's new session"
+  )
+  assert.equal(
+    (answer?.input as Array<unknown>).length,
+    3,
+    "the whole conversation"
+  )
+  assert.equal(
+    control.ended.at(-1),
+    control.sessions[1],
+    "the session it was cloned from ends: the clone is the thread's"
+  )
+  assert.ok(answerer && !control.ended.includes(answerer))
 
-  // That session holds the answer and all before it, so a next step with its settings sends only the new message.
+  // That clone holds the answer and all before it, so a next step with its settings sends only the new message.
   const prompted = control.prompts.length
   const next = { role: "user", content: "And tomorrow?" }
-  await step(adapter, [...finalized, { role: "assistant", content: '{"city":"Tokyo"}' }, next], { threadId: "chat-tools-structured-reasoning" })
+  await step(
+    adapter,
+    [...finalized, { role: "assistant", content: '{"city":"Tokyo"}' }, next],
+    { threadId: "chat-tools-structured-reasoning" }
+  )
   assert.equal(control.creates.length, 2, "the same session")
-  assert.equal(control.prompts[prompted].session, control.sessions[1])
+  assert.equal(
+    control.parents.get(control.prompts[prompted].session),
+    answerer,
+    "a clone of the answer's"
+  )
   assert.deepEqual(control.prompts[prompted].input, [next])
 })
 
-test("structured output without reasoning, or with it off: one prompt of the thread's session under the schema, and no clone", async () => {
+test("structured output without reasoning, or with it off: one prompt under the schema, of a clone that goes on as the thread's session, and no draft", async () => {
   for (const extra of [{}, { reasoning: { level: "off", summary: true } }]) {
-    Object.assign(control, { prompts: [] })
-    const chunks = await structuredStream(promptApiText("text"), { ...extra, threadId: JSON.stringify(extra) })
-    assert.deepEqual(typesOf(chunks), ["RUN_STARTED", "TEXT_MESSAGE_START", "TEXT_MESSAGE_CONTENT", "TEXT_MESSAGE_END", "CUSTOM", "RUN_FINISHED"])
+    Object.assign(control, { prompts: [], clones: [], ended: [] })
+    const chunks = await structuredStream(promptApiText("text"), {
+      ...extra,
+      threadId: JSON.stringify(extra)
+    })
+    assert.deepEqual(typesOf(chunks), [
+      "RUN_STARTED",
+      "TEXT_MESSAGE_START",
+      "TEXT_MESSAGE_CONTENT",
+      "TEXT_MESSAGE_END",
+      "CUSTOM",
+      "RUN_FINISHED"
+    ])
     assert.equal(textIn(chunks), '{"city":"Tokyo"}')
-    assert.deepEqual(chunks.find((c) => c.type === "CUSTOM")?.value, { object: { city: "Tokyo" }, raw: '{"city":"Tokyo"}' })
+    assert.deepEqual(chunks.find((c) => c.type === "CUSTOM")?.value, {
+      object: { city: "Tokyo" },
+      raw: '{"city":"Tokyo"}'
+    })
     assert.equal(control.prompts.length, 1)
-    assert.equal(control.prompts[0].session, control.sessions.at(-1), "the thread's own session")
+    assert.equal(control.clones.length, 1, "the answer's clone only")
+    assert.equal(control.prompts[0].session, control.clones[0])
+    assert.equal(
+      control.parents.get(control.clones[0]),
+      control.sessions.at(-1),
+      "a clone of the thread's session"
+    )
     assert.deepEqual(control.prompts[0].input, [asked])
     assert.equal(control.prompts[0].options.responseConstraint, schema)
-    assert.equal(control.clones.length, 0)
     assert.equal(control.appends.length, 0)
-    assert.equal(control.destroyed, 0, "the thread keeps its session")
-    const usage = usageOf(chunks.at(-1)) as ReturnType<typeof usageOf> & { completionTokensDetails?: unknown }
+    assert.deepEqual(
+      control.ended,
+      [control.sessions.at(-1)],
+      "the session it was cloned from ends; the thread keeps the clone"
+    )
+    const usage = usageOf(chunks.at(-1)) as ReturnType<typeof usageOf> & {
+      completionTokensDetails?: unknown
+    }
     assert.equal(usage?.promptTokens, 120 + measured([asked]))
-    assert.equal(usage?.completionTokensDetails, undefined, "no reasoning tokens")
+    assert.equal(
+      usage?.completionTokensDetails,
+      undefined,
+      "no reasoning tokens"
+    )
   }
 })
 
 test("a structured answer's error keeps its code on RUN_ERROR, and through chat()", async () => {
-  const runaway = ['{"cards":[{"name":"a"}', ...Array.from({ length: 20 }, () => "    \n"), "never read"]
+  const runaway = [
+    '{"cards":[{"name":"a"}',
+    ...Array.from({ length: 20 }, () => "    \n"),
+    "never read"
+  ]
   control.answers = [runaway, runaway]
   const ran = await structuredStream(promptApiText("text"))
   assert.deepEqual(typesOf(ran), ["RUN_STARTED", "RUN_ERROR"])
@@ -1463,11 +3035,17 @@ test("a structured answer's error keeps its code on RUN_ERROR, and through chat(
   // An answer that isn't JSON is TanStack's parse failure.
   control.answer = "Tokyo"
   const unparsed = await structuredStream(promptApiText("text"))
-  assert.deepEqual(errorCode(unparsed.at(-1)), ["structured-output-parse-failed", "structured-output-parse-failed"])
+  assert.deepEqual(errorCode(unparsed.at(-1)), [
+    "structured-output-parse-failed",
+    "structured-output-parse-failed"
+  ])
   control.answer = '{"city":"Tokyo"}'
 
   // The browser's own failure has no code of ours.
-  control.promptFailure = new DOMException("unsupported schema", "NotSupportedError")
+  control.promptFailure = new DOMException(
+    "unsupported schema",
+    "NotSupportedError"
+  )
   const failed = await structuredStream(promptApiText("text"))
   assert.equal(failed.at(-1)?.type, "RUN_ERROR")
   assert.equal(failed.at(-1)?.message, "unsupported schema")
@@ -1476,8 +3054,14 @@ test("a structured answer's error keeps its code on RUN_ERROR, and through chat(
 
   control.answers = [runaway, runaway]
   await assert.rejects(
-    chat({ adapter: promptApiText("text"), threadId: "chat-runaway", messages: [{ role: "user", content: "Largest city?" }], outputSchema: schema }),
-    (e: Error & { code?: string }) => e.code === "runaway" && /whitespace without end/.test(e.message)
+    chat({
+      adapter: promptApiText("text"),
+      threadId: "chat-runaway",
+      messages: [{ role: "user", content: "Largest city?" }],
+      outputSchema: schema
+    }),
+    (e: Error & { code?: string }) =>
+      e.code === "runaway" && /whitespace without end/.test(e.message)
   )
 })
 
@@ -1485,60 +3069,120 @@ test("maxOutputTokens covers the notes and the structured answer together; notes
   // The notes' three pieces leave the answer two: its JSON is cut short.
   control.drafts = [NOTES]
   control.answers = [['{"city":', ' "Tok', 'yo"}']]
-  const cut = await structuredStream(promptApiText("text"), { ...high, modelOptions: { maxOutputTokens: 5 } })
+  const cut = await structuredStream(promptApiText("text"), {
+    ...high,
+    modelOptions: { maxOutputTokens: 5 }
+  })
   assert.equal(reasoningIn(cut), "Needs the weather.")
   assert.deepEqual(typesOf(cut).slice(-2), ["REASONING_END", "RUN_ERROR"])
   assert.deepEqual(errorCode(cut.at(-1)), ["length", "length"])
   assert.match(String(cut.at(-1)?.message), /cut off at maxOutputTokens \(5\)/)
-  assert.equal((control.prompts[1].options.signal as AbortSignal).aborted, true, "the answer was stopped at its second piece")
+  assert.equal(
+    (control.prompts[1].options.signal as AbortSignal).aborted,
+    true,
+    "the answer was stopped at its second piece"
+  )
 
   // Notes that reach the cap are cut there, and no answer is asked for.
-  Object.assign(control, { prompts: [], clones: [], drafts: [NOTES], answers: [] })
-  const capped = await structuredStream(promptApiText("text"), { ...high, threadId: "capped", modelOptions: { maxOutputTokens: 2 } })
+  Object.assign(control, {
+    prompts: [],
+    clones: [],
+    drafts: [NOTES],
+    answers: []
+  })
+  const capped = await structuredStream(promptApiText("text"), {
+    ...high,
+    threadId: "capped",
+    modelOptions: { maxOutputTokens: 2 }
+  })
   assert.equal(reasoningIn(capped), "Needs the ")
   assert.deepEqual(errorCode(capped.at(-1)), ["length", "length"])
-  assert.match(String(capped.at(-1)?.message), /working notes used up maxOutputTokens \(2\)/)
+  assert.match(
+    String(capped.at(-1)?.message),
+    /working notes used up maxOutputTokens \(2\)/
+  )
   assert.equal(control.prompts.length, 1, "the draft's prompt only")
   assert.equal(control.clones.length, 1, "no clone for an answer")
 
   // With room for both, the budget ends the notes and the answer follows.
   Object.assign(control, { prompts: [], drafts: [NOTES] })
-  const result = await promptApiText("text").structuredOutput(structured({ reasoning: { level: "high", summary: true, budgetTokens: 2 }, threadId: "budget" }))
+  const result = await promptApiText("text").structuredOutput(
+    structured({
+      reasoning: { level: "high", summary: true, budgetTokens: 2 },
+      threadId: "budget"
+    })
+  )
   assert.deepEqual(result.data, { city: "Tokyo" })
   assert.deepEqual(control.prompts[1].input, withWorkingNotes([], "Needs the "))
 })
 
 test("a call in a fence the token cap leaves open isn't repaired: cut mid-number, it would run with another number", async () => {
-  const days = { name: "get_forecast", description: "Forecast", inputSchema: { type: "object", properties: { days: { type: "number" } } } }
-  control.pieces = ["```tool_call\n", '{"name": "get_forecast", "arguments": {"days": 1', "0}}\n```"]
+  const days = {
+    name: "get_forecast",
+    description: "Forecast",
+    inputSchema: { type: "object", properties: { days: { type: "number" } } }
+  }
+  control.pieces = [
+    "```tool_call\n",
+    '{"name": "get_forecast", "arguments": {"days": 1',
+    "0}}\n```"
+  ]
   const cut = await run({ tools: [days], modelOptions: { maxOutputTokens: 2 } })
   assert.ok(!cut.some((c) => c.type === "TOOL_CALL_END"), "no call")
   assert.equal(cut.at(-1)?.finishReason, "length")
-  assert.equal(textIn(cut), '```tool_call\n{"name": "get_forecast", "arguments": {"days": 1')
+  assert.equal(
+    textIn(cut),
+    '```tool_call\n{"name": "get_forecast", "arguments": {"days": 1'
+  )
   // The model's own end, short of the same brackets, is the call.
-  control.pieces = ["```tool_call\n", '{"name": "get_forecast", "arguments": {"days": 1']
+  control.pieces = [
+    "```tool_call\n",
+    '{"name": "get_forecast", "arguments": {"days": 1'
+  ]
   const ended = await run({ tools: [days], threadId: "ended" })
-  assert.deepEqual(ended.find((c) => c.type === "TOOL_CALL_END")?.input, { days: 1 })
+  assert.deepEqual(ended.find((c) => c.type === "TOOL_CALL_END")?.input, {
+    days: 1
+  })
 })
 
 test("a call in a fence the notes' budget leaves open isn't repaired either", async () => {
-  control.drafts = [["```tool_call\n", '{"name": "get_weather", "arguments": {"city": "Par"}']]
-  const chunks = await run({ reasoning: { level: "high", summary: true, budgetTokens: 2 }, tools: [weather] })
+  control.drafts = [
+    ["```tool_call\n", '{"name": "get_weather", "arguments": {"city": "Par"}']
+  ]
+  const chunks = await run({
+    reasoning: { level: "high", summary: true, budgetTokens: 2 },
+    tools: [weather]
+  })
   assert.ok(!chunks.some((c) => c.type === "TOOL_CALL_END"), "no call")
-  assert.equal(chunks.at(-1)?.finishReason, "stop", "the reply follows the notes")
+  assert.equal(
+    chunks.at(-1)?.finishReason,
+    "stop",
+    "the reply follows the notes"
+  )
 })
 
 test("clones report an overflow to onContextOverflow too: a reply after a tool's results is a clone's", async () => {
   const overflows: Array<string> = []
   control.beforePiece = () => {
-    if (control.clones.length > 0 && overflows.length === 0) control.clones.at(-1)?.dispatchEvent(new Event("contextoverflow"))
+    if (control.clones.length > 0 && overflows.length === 0)
+      control.clones.at(-1)?.dispatchEvent(new Event("contextoverflow"))
   }
   await run(
     {
       tools: [weather],
       messages: [
         { role: "user", content: "Weather in Paris?" },
-        { role: "assistant", content: "", toolCalls: [{ id: "c1", type: "function", function: { name: "get_weather", arguments: '{"city":"Paris"}' } }] },
+        {
+          role: "assistant",
+          content: "",
+          toolCalls: [
+            {
+              id: "c1",
+              type: "function",
+              function: { name: "get_weather", arguments: '{"city":"Paris"}' }
+            }
+          ]
+        },
         { role: "tool", toolCallId: "c1", content: '{"temperature":20}' }
       ]
     },
@@ -1548,35 +3192,85 @@ test("clones report an overflow to onContextOverflow too: a reply after a tool's
   assert.deepEqual(overflows, ["contextoverflow"])
 })
 
-test("a call repaired at the reply's end isn't what the session holds: the thread's session starts over, and the next step sends the call as read", async () => {
+test("a call read at the reply's end isn't what the thread keeps: the reply's clone ends, the thread's session goes on, and the next step sends the call as read", async () => {
   const adapter = promptApiText("text")
   const asked = { role: "user", content: "Weather in Paris?" }
-  control.pieces = ["```tool_call\n", '{"name": "get_weather", "arguments": {"city": "Paris"}']
+  control.pieces = [
+    "```tool_call\n",
+    '{"name": "get_weather", "arguments": {"city": "Paris"}'
+  ]
   const chunks = await step(adapter, [asked], { tools: [weather] })
   const end = chunks.find((c) => c.type === "TOOL_CALL_END")
   assert.deepEqual(end?.input, { city: "Paris" })
-  assert.equal(control.destroyed, 1, "the session holds the call as the model wrote it, so it's closed")
+  assert.equal(
+    (control.prompts[0].options.signal as AbortSignal).aborted,
+    false,
+    "the reply ran to its end"
+  )
+  assert.equal(control.prompts[0].session, control.clones[0])
+  assert.deepEqual(
+    control.ended,
+    [control.clones[0]],
+    "the clone holds the call as the model wrote it, so it ends; the thread's session isn't closed"
+  )
   control.pieces = ["Sunny."]
   const id = String(end?.toolCallId)
   await step(
     adapter,
     [
       asked,
-      { role: "assistant", content: "", toolCalls: [{ id, type: "function", function: { name: "get_weather", arguments: '{"city":"Paris"}' } }] },
+      {
+        role: "assistant",
+        content: "",
+        toolCalls: [
+          {
+            id,
+            type: "function",
+            function: { name: "get_weather", arguments: '{"city":"Paris"}' }
+          }
+        ]
+      },
       { role: "tool", toolCallId: id, content: '{"temperature":20}' }
     ],
     { tools: [weather] }
   )
-  assert.equal(control.creates.length, 2, "a new session")
-  const sent = control.appends[0].input as Array<{ role: string; content: string }>
-  assert.equal(control.appends[0].session, control.sessions[1])
-  assert.equal(sent[1].content, `\`\`\`tool_call\n{"name":"get_weather","arguments":{"city":"Paris"}}\n\`\`\``, "the call as read")
+  assert.equal(control.creates.length, 1, "the same session")
+  const sent = control.appends[0].input as Array<{
+    role: string
+    content: string
+  }>
+  // The thread's session read nothing of the first step: it reads the question, the call as read and its result.
+  assert.equal(control.appends.length, 1)
+  assert.equal(control.appends[0].session, control.sessions[0])
+  assert.deepEqual(
+    sent.map((m) => m.role),
+    ["user", "assistant", "user"]
+  )
+  assert.deepEqual(sent[0], asked)
+  assert.equal(
+    sent[1].content,
+    `\`\`\`tool_call\n{"name":"get_weather","arguments":{"city":"Paris"}}\n\`\`\``,
+    "the call as read"
+  )
+  assert.match(sent[2].content, /```tool_result/)
+  assert.equal(control.parents.get(control.clones[1]), control.sessions[0])
+  assert.ok(!control.ended.includes(control.sessions[0]))
 
-  // A whole call in a fence left open (Edge's Aion) needs no repair: the session goes on.
-  Object.assign(control, { creates: [], destroyed: 0 })
-  control.pieces = ["```tool_call\n", '{"name": "get_weather", "arguments": {"city": "Paris"}}']
-  await step(adapter, [asked], { tools: [weather], threadId: "whole" })
-  assert.equal(control.destroyed, 0)
+  // A whole call in a fence left open (Edge's Aion) is read at the reply's end too: the clone holds it without
+  // its id, so it ends as well, and the thread's session goes on.
+  Object.assign(control, { creates: [], sessions: [], clones: [], ended: [] })
+  control.pieces = [
+    "```tool_call\n",
+    '{"name": "get_weather", "arguments": {"city": "Paris"}}'
+  ]
+  const whole = await step(adapter, [asked], {
+    tools: [weather],
+    threadId: "whole"
+  })
+  assert.equal(whole.at(-1)?.finishReason, "tool_calls")
+  assert.equal(control.creates.length, 1)
+  assert.deepEqual(control.ended, [control.clones[0]])
+  assert.equal(await adapter.contextUsage("whole"), 120, "kept for the thread")
 })
 
 test("promptCache retention none: a step after a tool's results asks the step's own session for the reply, with no clone", async () => {
@@ -1585,14 +3279,30 @@ test("promptCache retention none: a step after a tool's results asks the step's 
     promptCache: { retention: "none" },
     messages: [
       { role: "user", content: "Weather in Paris?" },
-      { role: "assistant", content: "", toolCalls: [{ id: "c1", type: "function", function: { name: "get_weather", arguments: '{"city":"Paris"}' } }] },
+      {
+        role: "assistant",
+        content: "",
+        toolCalls: [
+          {
+            id: "c1",
+            type: "function",
+            function: { name: "get_weather", arguments: '{"city":"Paris"}' }
+          }
+        ]
+      },
       { role: "tool", toolCallId: "c1", content: '{"temperature":20}' }
     ]
   })
   assert.equal(control.clones.length, 0)
   assert.equal(control.appends.length, 0)
   assert.equal(control.prompts[0].session, control.sessions[0])
-  const input = control.prompts[0].input as Array<{ role: string; content: string }>
-  assert.deepEqual(input.map((m) => m.role), ["user", "assistant", "user", "user"])
+  const input = control.prompts[0].input as Array<{
+    role: string
+    content: string
+  }>
+  assert.deepEqual(
+    input.map((m) => m.role),
+    ["user", "assistant", "user", "user"]
+  )
   assert.deepEqual(input.at(-1), { role: "user", content: "Now reply." })
 })

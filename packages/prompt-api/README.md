@@ -34,7 +34,7 @@ The Prompt API is in desktop Chrome and Edge (tested in Chrome 156, where web pa
 
 ## Sessions
 
-Each thread (`chat()`'s `threadId`) keeps a session, created with the system prompt (and the tools, see below) as its initial prompt. A step prompts it with only the messages it doesn't hold yet: the user's next message, or a tool's result. If the conversation doesn't go on from what the session holds (an edited or regenerated message, a new system prompt or tool list, other sampling settings), the session is closed and a new one reads the whole conversation. A step stopped at a tool call isn't in the session (Chrome drops a stopped turn whole), so the next step sends it along with the result. Structured output prompts the same session.
+Each thread (`chat()`'s `threadId`) keeps a session, created with the system prompt (and the tools, see below) as its initial prompt. A step sends it only the messages it doesn't hold yet: the user's next message, or a tool's result. If the conversation doesn't go on from what the session holds (an edited or regenerated message, a new system prompt or tool list, other sampling settings), the session is closed and a new one reads the whole conversation. The reply is asked of a clone of the thread's session, never of the session itself: Chrome keeps the prompt of a turn that's stopped (at a tool call, at the output cap, by an abort), though `contextUsage` doesn't count it, so a stopped turn would leave the question in the session and the next step would send it again. A reply that finishes goes on as the thread's session, and the one it was cloned from is closed; a stopped reply's clone is closed, and the next step sends that turn with the tool's result. Structured output is asked the same way.
 
 A session holds its conversation in the model's memory, about 100 MB for 6,000 tokens in Chrome 156, and only `destroy()` frees it (a session that's just dropped keeps it for a while). So four threads keep a session at most, and the least recently used one closes first.
 
@@ -44,32 +44,30 @@ Pass tools to `chat({ tools })` as with any adapter; `chat()` runs them.
 
 Where the browser has the Prompt API's own tool use (its `LanguageModelToolCall`, `LanguageModelToolSuccess` and `LanguageModelToolError` classes: Chrome with `chrome://flags/#prompt-api-tool-use`, which also switches Chrome to Gemma 4), the adapter uses it: the session declares the tools (`name`, `description` and `inputSchema`, as given), the system prompt is the caller's alone, and the model's calls come back as `tool-call` content. The turn runs to its end, so the session holds the calls; a turn can make several, each a tool call with the browser's `callId` (or the adapter's, where the browser gives none). Earlier calls go back as `tool-call` content and results as `tool-response` content: a `LanguageModelToolSuccess` with the tool's JSON output as an `object` (nulls left out, which Chrome refuses) or its text, or a `LanguageModelToolError` with the error.
 
-Elsewhere (Chrome's default Gemini Nano, Edge's Aion-1.1-Instruct), the Prompt API has no tool use, so tools go by prompt. After the caller's system prompt, the adapter adds the tools (compact JSON, a tool a line) and their format, and nothing else:
+Elsewhere (Chrome's default Gemini Nano, Edge's Aion-1.1-Instruct), the Prompt API has no tool use, so tools go by prompt. Before the caller's system prompt, the adapter puts the tools (compact JSON, a tool a line) and their format, and nothing else:
 
 ````
 # Tools
 {"name":"get_weather","description":"Weather for a city","parameters":{ …the tool's input schema… }}
 
-To call a tool, write one JSON object in a `tool_call` fence. Use the tool’s name and supply the arguments its schema requires. For a tool with no parameters, use an empty object:
+When a reply calls a tool, it starts with the call: one JSON object in a `tool_call` fence. Use the tool’s name and supply the arguments its schema requires. For a tool with no parameters, use an empty object:
 
 ```tool_call
 {"name": "tool_name", "arguments": {}}
 ```
 
-Tool results come back in a ```tool_result fence, a line of JSON each:
+Call one tool at a time, in a ```tool_call fence: each tool’s result comes back in the next message.
 
-```tool_result
-{"name": "tool_name", "result": {...}, "error": false}
-```
+…your system prompt…
 ````
 
-It has no persona and no guidance on when to call a tool or how to answer: that's your system prompt's to say, as with a model whose chat template lists its tools. The example call names no parameters: shown `{"param1": "value1"}`, Gemini Nano copied it into calls to tools that have no such parameter. The WebLLM adapter writes the same prompt, except that its result example still shows an `"id"`.
+It has no persona and no guidance on when to call a tool or how to answer: that's your system prompt's to say, as with a model whose chat template lists its tools. The example call names no parameters: shown `{"param1": "value1"}`, Gemini Nano copied it into calls to tools that have no such parameter. Results get a sentence and no example: shown a sample ` ```tool_result ` fence, Gemini Nano wrote that fence itself, with a result it made up, in place of the call. The sentence says a result comes back, a call at a time (told nothing of results, Gemini Nano stopped chaining one call after another's result), and spells the fence as the example opens (with the fence only named, Aion wrote its calls in a ` ```json ` fence). The call starts its reply: told only to write it in a fence, Gemini Nano often wrote a sentence or its whole answer from memory before the call, and with that text in the conversation ahead of the tool's result it read later messages worse. It still writes text first now and then, and the conversation keeps that text as a message of its own, with the call in the next: in one message with the call, even a "Certainly!" before it cost the next request its call. Your system prompt comes last, the nearest to the conversation: after it, Gemini Nano read a follow-up that leaves its subject to the conversation ("can you add one?", after looking a card up) on its own and asked which one, against a system prompt telling it not to ask. The WebLLM adapter writes the same call format, and its prompt still ends with an example of a result.
 
-The reply streams as text until a ```` ```tool_call ```` fence starts (```` ```tool-call ````, ```` ```tool_code ````, `<tool_call>…</tool_call>`, `<|tool_call>…<tool_call|>`, `<|tool_call_start|>…<|tool_call_end|>` and a Python-style `[name(key="value")]` work too); the fence is held back, and the first one that closes with a call in it ends the reply: the generation stops (text after the fence, in the piece that closed it, is shown after the call), and the step ends with `TOOL_CALL_START`, `TOOL_CALL_ARGS`, `TOOL_CALL_END` and `RUN_FINISHED` `finishReason: "tool_calls"`. One call per step. A call reads `name` and `arguments` (or `parameters`), as an object or a JSON string; Python-style calls (maybe in `print(…)`, positional arguments taking the parameters in the schema's order, the required ones first) and `call:name{key:value}` are read too. A JSON call short of closing brackets gets them added, and nothing else: Gemini Nano leaves off a nested call's last `}`. A body is read a line at a time only when every line that isn't blank is JSON on its own, so the JSON on one line of anything else (a call nested in another's arguments, or a Python-style call's argument) is never the call; a body that is neither is a Python-style or `call:name{` call, or text. Only a whole body is repaired, never one of its lines on its own, and not one that ends in a comma, a key or a string, which was going on. Nor is a fence the adapter cut off at `maxOutputTokens` or a thinking budget, where `"days": 10` could have stopped at `"days": 1`. A fence without a call to one of the tools is shown as text and the reply goes on. A fence still open when the reply ends is the call if it holds a whole one (Edge's Aion ends its reply without closing the fence), else text; other code fences are text.
+The reply streams as text until a ` ```tool_call ` fence starts (` ```tool-call `, ` ```tool_code `, `<tool_call>…</tool_call>`, `<|tool_call>…<tool_call|>`, `<|tool_call_start|>…<|tool_call_end|>` and a Python-style `[name(key="value")]` work too); the fence is held back, and the first one that closes with a call in it ends the reply: the generation stops (text after the fence, in the piece that closed it, is shown after the call), and the step ends with `TOOL_CALL_START`, `TOOL_CALL_ARGS`, `TOOL_CALL_END` and `RUN_FINISHED` `finishReason: "tool_calls"`. One call per step. A call reads `name` and `arguments` (or `parameters`), as an object or a JSON string; Python-style calls (maybe in `print(…)`, positional arguments taking the parameters in the schema's order, the required ones first) and `call:name{key:value}` are read too. A JSON call short of closing brackets gets them added, and nothing else: Gemini Nano leaves off a nested call's last `}`. A body is read a line at a time only when every line that isn't blank is JSON on its own, so the JSON on one line of anything else (a call nested in another's arguments, or a Python-style call's argument) is never the call; a body that is neither is a Python-style or `call:name{` call, or text. Only a whole body is repaired, never one of its lines on its own, and not one that ends in a comma, a key or a string, which was going on. Nor is a fence the adapter cut off at `maxOutputTokens` or a thinking budget, where `"days": 10` could have stopped at `"days": 1`. A fence without a call to one of the tools is shown as text and the reply goes on. A fence still open when the reply ends is the call if it holds a whole one (Edge's Aion ends its reply without closing the fence), else text; other code fences are text.
 
-The call is emitted as written, except that where a tool's schema sets `additionalProperties: false`, a key it doesn't allow that copies one of the schema's own top-level keywords, name and value, is dropped (Gemini Nano copied the schema's `"required": ["edits"]` into a call beside the right `edits`, and the schema's check refused the whole call). Any other key the schema doesn't allow, such as a misspelled argument, stays for the check to report. `chat()` checks the tool's name and arguments, and reports a bad call back to the model as the tool's result. The step stopped at the call isn't in the thread's session (Chrome drops a stopped turn), so the next step sends the call along with its result. A call in a fence the reply left open, which needed its closing brackets, or one that lost a copy of its schema, is in the session as the model wrote it, not as read and without the call's id: the thread's session is closed after the step, and the next step's new session reads the call as read.
+The call is emitted as written, except that where a tool's schema sets `additionalProperties: false`, a key it doesn't allow that copies one of the schema's own top-level keywords, name and value, is dropped (Gemini Nano copied the schema's `"required": ["edits"]` into a call beside the right `edits`, and the schema's check refused the whole call). Any other key the schema doesn't allow, such as a misspelled argument, stays for the check to report. `chat()` checks the tool's name and arguments, and reports a bad call back to the model as the tool's result. The reply stopped at the call was a clone's, so the thread's session holds nothing of the step, and the next step sends the call along with its result. So does a call read at the reply's end (in a fence the reply left open, which needed its closing brackets, or one that lost a copy of its schema): its clone holds it as the model wrote it, not as read and without the call's id, so the clone is closed and the next step sends the call as read.
 
-In later steps the model sees its earlier calls as JSON lines in a ```` ```tool_call ```` fence (`{"name", "arguments"}`), and the results as a user message with a ```` ```tool_result ```` fence, one line per result: `{"name", "result", "error"}`, where `result` is the tool's JSON output (or its text, or the error message) and `error` is a boolean. Neither shows a call's id: shown ids, Gemini Nano wrote an `"id"` into a call's arguments, which a schema without other keys refuses. Where one tool is called more than once in a message (a history from another model), each of its result lines also has the call's `arguments`, which tell the results apart, and where two of those calls have the same arguments, `call`: the call's place in the message (1 for the first). A step that brings results then asks for the reply with `Now reply.`, the ask of a step with thinking (below): without it, Gemini Nano read the results as the user speaking and called one tool after another. The ask goes to a clone of the thread's session, which reads the step's messages (`append()`) and holds no ask; where the browser has no `append()`, the clone reads them itself. A session no thread keeps (`promptCache` retention `"none"`, or a second step on a busy thread) is asked itself, with no clone. `toolChoice: "none"` leaves the tools out; the Prompt API can't force a tool, so `"required"` and a named tool work like `"auto"`.
+In later steps the model sees its earlier calls as JSON lines in a ` ```tool_call ` fence (`{"name", "arguments"}`), and the results as a user message with a ` ```tool_result ` fence, one line per result: `{"name", "result", "error"}`, where `result` is the tool's JSON output (or its text, or the error message) and `error` is a boolean. Neither shows a call's id: shown ids, Gemini Nano wrote an `"id"` into a call's arguments, which a schema without other keys refuses. Where one tool is called more than once in a message (a history from another model), each of its result lines also has the call's `arguments`, which tell the results apart, and where two of those calls have the same arguments, `call`: the call's place in the message (1 for the first). A step that brings results then asks for the reply with `Now reply.`, the ask of a step with thinking (below): without it, Gemini Nano read the results as the user speaking and called one tool after another. The ask goes to a clone of the thread's session, which reads the step's messages (`append()`) and holds no ask; where the browser has no `append()`, the clone reads them itself. A session no thread keeps (`promptCache` retention `"none"`, or a second step on a busy thread) is asked itself, with no clone. `toolChoice: "none"` leaves the tools out; the Prompt API can't force a tool, so `"required"` and a named tool work like `"auto"`.
 
 ## Thinking
 
@@ -77,19 +75,27 @@ The browser's model doesn't reason on its own. With `chat({ reasoning: "high" })
 
 ```ts
 chat({ adapter, threadId, messages, tools, reasoning: "high" })
-chat({ adapter, threadId, messages, tools, reasoning: { level: "high", budgetTokens: 200 } })
+chat({
+  adapter,
+  threadId,
+  messages,
+  tools,
+  reasoning: { level: "high", budgetTokens: 200 }
+})
 ```
 
-A step with thinking is two prompts, each to a clone of the thread's session, with the afm and apfel adapters' labels and words:
+A step with thinking is two prompts, each to a clone of the thread's session, with the afm and apfel adapters' labels, and their words with two asks added (below):
 
 1. The draft. After the step's messages, a user message asks for the notes:
 
    ```
    Instructions:
-   The message above is from the user. Write notes for yourself, not to the user, before replying to it: what they're asking, and whether you can answer directly or need a tool. Don't call tools or write the reply yet.
+   The message above is from the user. Write notes for yourself, not to the user, before replying to it: what they're asking, naming from the conversation anything it refers to without naming, what your instructions say to do about it, and whether you can answer directly or need a tool. Don't call tools or write the reply yet.
    ```
 
-   After a tool's result the instruction is "Now write notes for yourself, not to the user, before replying to the user's latest message, what the tool results above tell you, and what to do next. Don't call tools or write the reply yet."
+   After a tool's result the instruction is "Now write notes for yourself, not to the user, before replying to the user's latest message: what the tool results above tell you, and whether the message asks for anything not yet done. Don't call tools or write the reply yet."
+
+   The notes name what the message leaves to the conversation, and what your instructions say about it: asked only what the user is asking, Gemini Nano noted a follow-up ("can you add one?") on its own and planned to ask what was meant, against a system prompt that said not to. After a result, asked "what to do next", it went on to more calls after a result that had answered the question.
 
 2. The reply. A user message hands the notes back and asks for it:
 
@@ -117,7 +123,7 @@ A structured answer (`chat({ outputSchema, reasoning: "high" })`) thinks first t
 
 ### Runaway whitespace
 
-JSON allows any whitespace between its tokens. So when the schema forbids what the model wants to write next (closing an array before its `minItems`, say), Gemini Nano can write spaces and newlines until Chrome stops it: one call took 171 s. The adapter reads the answer as it streams, and stops it once it writes more than 64 characters of whitespace outside a string, which no answer needs. It asks again once (Chrome drops a stopped turn, so the session is as it was), then fails with the code `runaway`.
+JSON allows any whitespace between its tokens. So when the schema forbids what the model wants to write next (closing an array before its `minItems`, say), Gemini Nano can write spaces and newlines until Chrome stops it: one call took 171 s. The adapter reads the answer as it streams, and stops it once it writes more than 64 characters of whitespace outside a string, which no answer needs. It asks again once, of a new clone of the thread's session, then fails with the code `runaway`.
 
 ### An output cap
 
@@ -134,7 +140,13 @@ By default Chrome also writes a description of the schema into the model's input
 
 ```ts
 const adapter = promptApiText({ omitResponseConstraintInput: true }) // every call
-chat({ adapter, threadId, messages, outputSchema, modelOptions: { omitResponseConstraintInput: false } }) // this call: back on
+chat({
+  adapter,
+  threadId,
+  messages,
+  outputSchema,
+  modelOptions: { omitResponseConstraintInput: false }
+}) // this call: back on
 ```
 
 Use it for large schemas, or ones made per message (an enum of the user's own words, say), when the prompt already describes the JSON it wants: it saves those tokens on every call. The tradeoff: the model doesn't see the schema's field names or allowed values unless the prompt states them. The option is sent only with a schema, and a Chrome that doesn't know it ignores it. Usage counts what the model reads, so `promptTokens` shows the difference.
