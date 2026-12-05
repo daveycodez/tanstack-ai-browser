@@ -78,10 +78,8 @@ public final class AfmBridge: @unchecked Sendable {
         result["contextSize"] = model.contextSize
         // A session's own transcript can be changed from iOS/macOS 27 (see `BridgeSession.setTranscript`).
         if #available(iOS 27.0, macOS 27.0, *) { result["editsTranscript"] = true }
-        // A response can be ended at its tool calls (see `finishToolCalls`).
-        result["stopsAtToolCalls"] = true
-        // `finishToolCalls` puts a result's `arguments` in its call's place in the transcript.
-        result["rewritesToolCalls"] = true
+        // `rewriteTurn` puts a tool's output back in its result's place (`outputs`).
+        result["rewritesToolOutputs"] = true
         if result["available"] as? Bool == true { result.merge(variant()) { _, new in new } }
         return result
     }
@@ -133,9 +131,6 @@ public final class AfmBridge: @unchecked Sendable {
         state.session = LanguageModelSession(model: state.model, tools: tools, transcript: transcript)
         // As a session whose own transcript can't be changed (before iOS/macOS 27), whatever the OS: to try that way on 27.
         state.fixed = options["fixedTranscript"] as? Bool ?? false
-        // A response that ends in an error keeps its prompt and its tool calls in the transcript:
-        // `finishToolCalls` ends one that way on purpose, and goes on from them.
-        if #available(iOS 27.0, macOS 27.0, *), !state.fixed { state.session.transcriptErrorHandlingPolicy = .preserveTranscript }
         state.tools = tools
         state.hasTools = !tools.isEmpty
         state.toolTexts = tools.map { TokenEstimate.text(ofTool: $0.name, description: $0.description, parameters: $0.parameters) }
@@ -186,40 +181,13 @@ public final class AfmBridge: @unchecked Sendable {
     /// thinking holds: the user's message (`prompt`; none where it's left out), the
     /// turn's tool calls and their results, and its last response. Between responses
     /// (see `BridgeSession.setTranscript`).
+    ///
+    /// `outputs` ({ callId: output }): a tool's output as the tool gave it, for a result
+    /// that went into the session with more after it (a thinking step's notes about it).
+    /// With `outputs`, `prompts` can be 0: only those results change.
     public func rewriteTurn(_ options: [String: Any]) throws {
-        try session(options).rewriteTurn(prompts: (options["prompts"] as? NSNumber)?.intValue ?? 1, prompt: options["prompt"] as? String)
-    }
-
-    /// Ends a session's response at the tool calls it waits on (`sessionId`, `results`:
-    /// [{ callId, output }]), instead of returning their results into it, so that the
-    /// session's next prompt comes where the response would have gone straight on to its
-    /// answer. A `stopped` event follows once the session is free.
-    ///
-    /// The results are then in the transcript, after the calls. From iOS/macOS 27 they
-    /// are written into the session's own transcript, which keeps what it has read.
-    /// Before, a transcript can't be written to: a new session takes the session's place,
-    /// holding the transcript as it was when the calls were made, and the results after
-    /// them (see `BridgeSession.setTranscript`).
-    ///
-    /// `prompts` and `prompt`, for that new session only: the turn's prompts so far (the
-    /// last `prompts` of the transcript: the asks for notes and for replies) aren't in it,
-    /// and `prompt` (the user's message; none where it's left out) is where the first of
-    /// them was. What they were answered with stays: the notes, and the tool calls and
-    /// their results. Where the session's own transcript is written to, they're ignored:
-    /// what's to come out of it was taken out already (`trimTranscript`).
-    ///
-    /// A result's `arguments` (JSON), where the tool was run with other arguments than the
-    /// model's: its call holds them in the transcript, as the tool got them.
-    public func finishToolCalls(_ options: [String: Any]) throws {
-        var results: [String: String] = [:]
-        var arguments: [String: GeneratedContent] = [:]
-        for item in options["results"] as? [Any] ?? [] {
-            let result = try Schema.object(item, "result")
-            let callId = result["callId"] as? String ?? ""
-            results[callId] = result["output"] as? String ?? ""
-            if let json = result["arguments"] as? String { arguments[callId] = try GeneratedContent(json: json) }
-        }
-        try session(options).finishToolCalls(results, arguments: arguments, prompts: (options["prompts"] as? NSNumber)?.intValue ?? 0, prompt: options["prompt"] as? String)
+        let outputs = options["outputs"] as? [String: String] ?? [:]
+        try session(options).rewriteTurn(prompts: (options["prompts"] as? NSNumber)?.intValue ?? 1, prompt: options["prompt"] as? String, outputs: outputs)
     }
 
     /// A tool's result (`sessionId`, `callId`, `output`): the waiting call returns it.
@@ -262,10 +230,6 @@ final class BridgeSession: @unchecked Sendable {
     var tools: [BridgedTool] = []
     /// As before iOS/macOS 27 whatever the OS: the session's own transcript isn't changed (see `inPlace`).
     var fixed = false
-    /// Before iOS/macOS 27: the transcript as it was when the response in progress made its tool calls,
-    /// up to and with them, for the session that goes on from them (see `AfmBridge.finishToolCalls`).
-    /// (A response ended by an error loses its prompt and its calls from the session's own transcript.)
-    private var callEntries: [Transcript.Entry]?
     var hasTools = false
     /// Each tool's definition as text, for the token estimate (see `TokenEstimate`).
     var toolTexts: [String] = []
@@ -280,12 +244,6 @@ final class BridgeSession: @unchecked Sendable {
     private var answered: Set<String> = []
     /// The session's tokens when the current pass of the model began (see `usage()`).
     private var passStart: (input: Int, cached: Int, output: Int)?
-    /// The results to write after the response's tool calls, once it has ended at them (see `finishToolCalls`).
-    private var stopResults: [String: String]?
-    /// With them: the calls' arguments where the tools were run with others than the model's.
-    private var stopArguments: [String: GeneratedContent] = [:]
-    /// With them, before iOS/macOS 27: the turn's prompts to leave out of the session that goes on, and the user's message to put where they began.
-    private var stopTurn: (prompts: Int, prompt: String?) = (0, nil)
     /// Whether the response in progress has called a tool (see `run`, on the word "null").
     private var called = false
 
@@ -390,68 +348,12 @@ final class BridgeSession: @unchecked Sendable {
         } catch let cut as CutOff {
             end = ["type": "error", "code": "length", "message": "The answer passed maximumResponseTokens (\(cut.cap)) before it was complete"]
         } catch {
-            if let results = lock.withLock({ () -> [String: String]? in
-                defer { stopResults = nil }
-                return stopResults
-            }) {
-                // Ended at its tool calls on purpose.
-                let arguments = lock.withLock { () -> [String: GeneratedContent] in
-                    defer { stopArguments = [:] }
-                    return stopArguments
-                }
-                if #available(iOS 27.0, macOS 27.0, *), inPlace {
-                    // Their results go after them, by hand.
-                    var entries = Array(session.transcript)
-                    if case .toolCalls(let calls) = entries.last {
-                        if !arguments.isEmpty { entries[entries.count - 1] = Self.calls(calls, arguments) }
-                        for call in calls {
-                            entries.append(.toolOutput(Transcript.ToolOutput(id: call.id, toolName: call.toolName, segments: Conversation.segments(results[call.id] ?? ""))))
-                        }
-                        session.transcript = Transcript(entries: entries)
-                        end = ["type": "stopped"]
-                    } else {
-                        end = ["type": "error", "code": "toolCallsMissing", "message": "The transcript doesn't end in the response's tool calls"]
-                    }
-                } else if var entries = lock.withLock({ () -> [Transcript.Entry]? in
-                    defer { callEntries = nil }
-                    return callEntries
-                }), case .toolCalls(let calls) = entries.last {
-                    // Before 27: a new session holding the transcript up to the calls, and their results after them.
-                    // It reads all of it anyway, so the turn's asks (for notes, for replies) are left out of it:
-                    // the user's message, then what the asks were answered with.
-                    let turn = lock.withLock { stopTurn }
-                    let asked = entries.indices.filter { if case .prompt = entries[$0] { true } else { false } }
-                    if turn.prompts > 0, asked.count >= turn.prompts {
-                        let start = asked[asked.count - turn.prompts]
-                        let message: [Transcript.Entry] = turn.prompt.map { [.prompt(Transcript.Prompt(segments: Conversation.segments($0)))] } ?? []
-                        let answers = entries[start...].filter { if case .prompt = $0 { false } else { true } }
-                        entries = Array(entries[..<start]) + message + answers
-                    }
-                    if !arguments.isEmpty { entries[entries.count - 1] = Self.calls(calls, arguments) }
-                    for call in calls {
-                        entries.append(.toolOutput(Transcript.ToolOutput(id: call.id, toolName: call.toolName, segments: Conversation.segments(results[call.id] ?? ""))))
-                    }
-                    session = LanguageModelSession(model: model, tools: tools, transcript: Transcript(entries: entries))
-                    session.prewarm()
-                    end = ["type": "stopped"]
-                } else {
-                    end = ["type": "error", "code": "toolCallsMissing", "message": "The transcript didn't end in the response's tool calls"]
-                }
-            } else {
-                end = ["type": "error", "code": Self.code(error), "message": String(describing: error)]
-            }
+            end = ["type": "error", "code": Self.code(error), "message": String(describing: error)]
         }
         // The response is over before its last event says so: what that event sets off
         // (the next prompt, a change to the transcript) finds the session free.
         lock.withLock { task = nil }
         send(end)
-    }
-
-    /// A batch of tool calls, with `arguments` in place of the model's where they're given.
-    private static func calls(_ calls: Transcript.ToolCalls, _ arguments: [String: GeneratedContent]) -> Transcript.Entry {
-        .toolCalls(Transcript.ToolCalls(calls.map { call in
-            arguments[call.id].map { Transcript.ToolCall(id: call.id, toolName: call.toolName, arguments: $0) } ?? call
-        }))
     }
 
     /// A tool call: waits for its result, reporting the model's batch once it's whole.
@@ -490,9 +392,6 @@ final class BridgeSession: @unchecked Sendable {
         guard !calls.isEmpty else { return }
         for index in calls { waiting[index].reported = true }
         called = true
-        // Before iOS/macOS 27: the transcript now, with these calls, for the session that goes on from
-        // them if the response is ended at them (see `AfmBridge.finishToolCalls`).
-        if !inPlace { callEntries = Array(session.transcript) }
         var event: [String: Any] = ["type": "toolCalls", "calls": calls.map { ["id": waiting[$0].id, "name": waiting[$0].name, "arguments": waiting[$0].arguments] }]
         if let pass = passUsage() {
             event["usage"] = pass.usage
@@ -532,13 +431,16 @@ final class BridgeSession: @unchecked Sendable {
     /// A thinking turn's entries, from its first prompt (the `count`-th last), become a
     /// turn without thinking's (see `AfmBridge.rewriteTurn`): the message, the tool calls
     /// and their results, the last response.
-    func rewriteTurn(prompts count: Int, prompt: String?) throws {
+    func rewriteTurn(prompts count: Int, prompt: String?, outputs: [String: String] = [:]) throws {
         let entries = Array(session.transcript)
         let prompts = entries.indices.filter { if case .prompt = entries[$0] { true } else { false } }
-        guard count > 0, prompts.count >= count else {
+        guard count > 0 || !outputs.isEmpty, prompts.count >= count else {
             throw Schema.Unsupported(description: "Session \(id)'s transcript has \(prompts.count) prompts, not \(count)")
         }
-        let start = prompts[prompts.count - count]
+        // No prompts: the turn's results alone (a turn that began with a tool's results), from the first to change.
+        let start = count > 0
+            ? prompts[prompts.count - count]
+            : entries.indices.first { if case .toolOutput(let output) = entries[$0] { outputs[output.id] != nil } else { false } } ?? entries.count
         let answer = entries.indices.last { if case .response = entries[$0] { true } else { false } }
         var turn: [Transcript.Entry] = prompt.map { [.prompt(Transcript.Prompt(segments: Conversation.segments($0)))] } ?? []
         for index in start..<entries.count {
@@ -549,6 +451,12 @@ final class BridgeSession: @unchecked Sendable {
             case .response:
                 // Notes, but for the last: the turn's reply.
                 if index == answer { turn.append(entries[index]) }
+            case .toolOutput(let output):
+                if let original = outputs[output.id] {
+                    turn.append(.toolOutput(Transcript.ToolOutput(id: output.id, toolName: output.toolName, segments: Conversation.segments(original))))
+                } else {
+                    turn.append(entries[index])
+                }
             default:
                 turn.append(entries[index])
             }
@@ -579,18 +487,6 @@ final class BridgeSession: @unchecked Sendable {
         }
     }
 
-    /// Ends the response at its waiting tool calls; `run` then writes `results` after them
-    /// (see `AfmBridge.finishToolCalls`).
-    func finishToolCalls(_ results: [String: String], arguments: [String: GeneratedContent] = [:], prompts: Int = 0, prompt: String? = nil) throws {
-        try lock.withLock {
-            guard task != nil, !waiting.isEmpty else { throw Schema.Unsupported(description: "Session \(id) has no tool call waiting") }
-            stopResults = results
-            stopArguments = arguments
-            stopTurn = (prompts, prompt)
-        }
-        failWaiting(ToolStop())
-    }
-
     func resolve(callId: String, output: String) throws {
         let continuation = try lock.withLock { () -> CheckedContinuation<String, Error> in
             guard let index = waiting.firstIndex(where: { $0.id == callId }) else {
@@ -603,10 +499,7 @@ final class BridgeSession: @unchecked Sendable {
     }
 
     func cancel() {
-        let task = lock.withLock { () -> Task<Void, Never>? in
-            callEntries = nil
-            return self.task
-        }
+        let task = lock.withLock { self.task }
         task?.cancel()
         failWaiting(CancellationError())
     }
@@ -679,9 +572,6 @@ final class BridgeSession: @unchecked Sendable {
         return String(text.prefix { $0 != "(" && $0 != ":" && $0 != " " })
     }
 }
-
-/// What a waiting tool call throws to end its response there (see `BridgeSession.finishToolCalls`).
-struct ToolStop: Error {}
 
 /// A structured answer cut off by `maximumResponseTokens` (see `run`): code "length", as the
 /// Prompt API adapter's capped answer is.
