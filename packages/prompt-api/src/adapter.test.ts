@@ -337,10 +337,12 @@ test("earlier calls are a tool_call fence and their results one tool_result mess
   // The thread's session reads the conversation; the reply is asked of a clone (see below).
   assert.deepEqual(control.appends[0].input, [
     { role: "user", content: "Weather in Paris and Rome?" },
+    // Text before the calls is a message of its own (messages.ts).
+    { role: "assistant", content: "Checking." },
     {
       role: "assistant",
       content:
-        'Checking.\n```tool_call\n{"name":"get_weather","arguments":{"city":"Paris"}}\n{"name":"get_weather","arguments":{"city":"Rome"}}\n```'
+        '```tool_call\n{"name":"get_weather","arguments":{"city":"Paris"}}\n{"name":"get_weather","arguments":{"city":"Rome"}}\n```'
     },
     {
       role: "user",
@@ -1079,10 +1081,11 @@ test("tools by prompt: a reply stopped at its call is a clone's, which ends ther
   assert.equal(control.appends[0].session, made)
   assert.deepEqual(control.appends[0].input, [
     asked,
+    { role: "assistant", content: "Checking. " },
     {
       role: "assistant",
       content:
-        'Checking. \n```tool_call\n{"name":"get_weather","arguments":{"city":"Paris"}}\n```'
+        '```tool_call\n{"name":"get_weather","arguments":{"city":"Paris"}}\n```'
     },
     {
       role: "user",

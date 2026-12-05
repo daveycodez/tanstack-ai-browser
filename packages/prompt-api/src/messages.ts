@@ -182,10 +182,13 @@ export async function toLanguageModelMessages(
         })
         continue
       }
-      const content = [text, ...(m.toolCalls?.length ? [toolCallFence(m.toolCalls)] : [])]
-        .filter(Boolean)
-        .join("\n")
-      if (content) out.push({ role: "assistant", content })
+      // Text written before a call is a message of its own, and the call another. Joined in one message,
+      // even "Certainly!" before the call cost the next request its call: Gemini Nano (Chrome 158), asked
+      // "can you add one?" after a card's lookup, added that card in 0 or 1 of 10 runs with the text joined,
+      // in 9 or 10 of 10 with it apart (and 9 of 10 with no text). Call first, then the text: 16 of 20.
+      // Through the adapter, after a lookup with text before it, 4 of 7 chats added the card, against 0 of 6.
+      if (text) out.push({ role: "assistant", content: text })
+      if (m.toolCalls?.length) out.push({ role: "assistant", content: toolCallFence(m.toolCalls) })
     } else {
       const content = await userContent(m.content)
       if (content.length > 0) out.push({ role: "user", content })
