@@ -1,12 +1,23 @@
 import assert from "node:assert/strict"
 import { test } from "node:test"
 
-import { parseToolCall, toolCallFence, toolCallReader, toolResultFence, toolResultLine, toolSystemPrompt } from "./tools.js"
+import {
+  parseToolCall,
+  toolCallFence,
+  toolCallReader,
+  toolResultFence,
+  toolResultLine,
+  toolSystemPrompt
+} from "./tools.js"
 
 const weather = {
   name: "get_weather",
   description: "Weather for a city",
-  inputSchema: { type: "object", properties: { city: { type: "string" } }, required: ["city"] }
+  inputSchema: {
+    type: "object",
+    properties: { city: { type: "string" } },
+    required: ["city"]
+  }
 }
 
 /** What a reader shows for these pieces, and the call it read. */
@@ -22,69 +33,172 @@ function read(pieces: Array<string>) {
 }
 
 test("a tool_code call is read too: print(), keyword and positional arguments", () => {
-  const calculate = { name: "calculate", inputSchema: { type: "object", properties: { expression: { type: "string" } }, required: ["expression"] } }
-  const time = { name: "get_current_time", inputSchema: { type: "object", properties: { timezone: { type: "string" } } } }
+  const calculate = {
+    name: "calculate",
+    inputSchema: {
+      type: "object",
+      properties: { expression: { type: "string" } },
+      required: ["expression"]
+    }
+  }
+  const time = {
+    name: "get_current_time",
+    inputSchema: {
+      type: "object",
+      properties: { timezone: { type: "string" } }
+    }
+  }
   const readWith = (pieces: Array<string>) => {
     const reader = toolCallReader([calculate, time])
     let shown = ""
     for (const piece of pieces) shown += reader.push(piece)
     return { shown: shown + reader.end(), call: reader.call }
   }
-  assert.deepEqual(readWith(["```tool_code\nprint(get_current_time(timezone='Asia/Tokyo'))\n```"]).call, {
-    name: "get_current_time",
-    arguments: { timezone: "Asia/Tokyo" }
-  })
-  assert.deepEqual(readWith(['```tool_', 'code\nprint(calculate("17 * 23"))\n``', "`"]), {
-    shown: "",
-    call: { name: "calculate", arguments: { expression: "17 * 23" } }
-  })
-  assert.deepEqual(readWith(['```tool_code\ncalculate(expression="1 == 1")\n```']).call?.arguments, { expression: "1 == 1" })
+  assert.deepEqual(
+    readWith([
+      "```tool_code\nprint(get_current_time(timezone='Asia/Tokyo'))\n```"
+    ]).call,
+    {
+      name: "get_current_time",
+      arguments: { timezone: "Asia/Tokyo" }
+    }
+  )
+  assert.deepEqual(
+    readWith(["```tool_", 'code\nprint(calculate("17 * 23"))\n``', "`"]),
+    {
+      shown: "",
+      call: { name: "calculate", arguments: { expression: "17 * 23" } }
+    }
+  )
+  assert.deepEqual(
+    readWith(['```tool_code\ncalculate(expression="1 == 1")\n```']).call
+      ?.arguments,
+    { expression: "1 == 1" }
+  )
   // Code that calls no tool is text.
-  assert.deepEqual(readWith(["391. ```tool_code\nprint(17 * 23)\n```"]), { shown: "391. ```tool_code\nprint(17 * 23)\n```", call: undefined })
+  assert.deepEqual(readWith(["391. ```tool_code\nprint(17 * 23)\n```"]), {
+    shown: "391. ```tool_code\nprint(17 * 23)\n```",
+    call: undefined
+  })
   // Without the tools, positional arguments have no names.
-  assert.deepEqual(parseToolCall('calculate("17 * 23")'), { name: "calculate", arguments: {} })
+  assert.deepEqual(parseToolCall('calculate("17 * 23")'), {
+    name: "calculate",
+    arguments: {}
+  })
 })
 
 test("a call's JSON: arguments or parameters, a JSON-string argument, an array or lines; nothing else", () => {
-  assert.deepEqual(parseToolCall('{"name":"a","arguments":{"x":1}}'), { name: "a", arguments: { x: 1 } })
-  assert.deepEqual(parseToolCall('{"name":"a","parameters":{"x":1}}'), { name: "a", arguments: { x: 1 } })
-  assert.deepEqual(parseToolCall('{"name":"a","arguments":"{\\"x\\":1}"}'), { name: "a", arguments: { x: 1 } })
-  assert.deepEqual(parseToolCall('[{"name":"a"},{"name":"b"}]'), { name: "a", arguments: {} })
-  assert.deepEqual(parseToolCall('{"name":"a"}\n{"name":"b"}'), { name: "a", arguments: {} })
+  assert.deepEqual(parseToolCall('{"name":"a","arguments":{"x":1}}'), {
+    name: "a",
+    arguments: { x: 1 }
+  })
+  assert.deepEqual(parseToolCall('{"name":"a","parameters":{"x":1}}'), {
+    name: "a",
+    arguments: { x: 1 }
+  })
+  assert.deepEqual(parseToolCall('{"name":"a","arguments":"{\\"x\\":1}"}'), {
+    name: "a",
+    arguments: { x: 1 }
+  })
+  assert.deepEqual(parseToolCall('[{"name":"a"},{"name":"b"}]'), {
+    name: "a",
+    arguments: {}
+  })
+  assert.deepEqual(parseToolCall('{"name":"a"}\n{"name":"b"}'), {
+    name: "a",
+    arguments: {}
+  })
   assert.equal(parseToolCall("not json"), undefined)
   assert.equal(parseToolCall('{"arguments":{}}'), undefined)
   assert.equal(parseToolCall('{"tool":"a","arguments":{}}'), undefined)
 })
 
 test("a call that only lacks closing brackets gets them: nothing else is added", () => {
-  const editDeck = { name: "edit_deck", arguments: { add: [{ name: "Mountain", copies: 3 }] } }
+  const editDeck = {
+    name: "edit_deck",
+    arguments: { add: [{ name: "Mountain", copies: 3 }] }
+  }
   // Gemini Nano's call, one `}` short.
-  assert.deepEqual(parseToolCall('{"name": "edit_deck", "arguments": {"add": [{"name": "Mountain", "copies": 3}]}'), editDeck)
+  assert.deepEqual(
+    parseToolCall(
+      '{"name": "edit_deck", "arguments": {"add": [{"name": "Mountain", "copies": 3}]}'
+    ),
+    editDeck
+  )
   // Two short.
-  assert.deepEqual(parseToolCall('{"name": "edit_deck", "arguments": {"add": [{"name": "Mountain", "copies": 3}]'), editDeck)
+  assert.deepEqual(
+    parseToolCall(
+      '{"name": "edit_deck", "arguments": {"add": [{"name": "Mountain", "copies": 3}]'
+    ),
+    editDeck
+  )
   // Over several lines, closed as a whole.
-  assert.deepEqual(parseToolCall('{"name": "edit_deck",\n"arguments": {"add": [{"name": "Mountain", "copies": 3}]}'), editDeck)
+  assert.deepEqual(
+    parseToolCall(
+      '{"name": "edit_deck",\n"arguments": {"add": [{"name": "Mountain", "copies": 3}]}'
+    ),
+    editDeck
+  )
   // A trailing comma: more was coming, so it isn't a call, nor is a line of it closed on its own.
-  assert.equal(parseToolCall('{"name": "edit_deck", "arguments": {"add": [{"name": "Mountain", "copies": 3},'), undefined)
+  assert.equal(
+    parseToolCall(
+      '{"name": "edit_deck", "arguments": {"add": [{"name": "Mountain", "copies": 3},'
+    ),
+    undefined
+  )
   assert.equal(parseToolCall('{"name": "edit_deck",'), undefined)
-  assert.equal(parseToolCall('{"name": "edit_deck",\n"arguments": {"add": "Moun'), undefined)
+  assert.equal(
+    parseToolCall('{"name": "edit_deck",\n"arguments": {"add": "Moun'),
+    undefined
+  )
   // Without repair (a reply the adapter cut off), it's read as written.
-  assert.equal(parseToolCall('{"name": "edit_deck", "arguments": {"add": [{"name": "Mountain", "copies": 3}]}', undefined, false), undefined)
+  assert.equal(
+    parseToolCall(
+      '{"name": "edit_deck", "arguments": {"add": [{"name": "Mountain", "copies": 3}]}',
+      undefined,
+      false
+    ),
+    undefined
+  )
   // Brackets in strings are text, escaped quotes included.
-  assert.deepEqual(parseToolCall('{"name": "search", "arguments": {"query": "a \\"[{\\" b"'), { name: "search", arguments: { query: 'a "[{" b' } })
+  assert.deepEqual(
+    parseToolCall('{"name": "search", "arguments": {"query": "a \\"[{\\" b"'),
+    { name: "search", arguments: { query: 'a "[{" b' } }
+  )
   // A valid call is read as it was.
-  assert.deepEqual(parseToolCall('{"name": "edit_deck", "arguments": {"add": [{"name": "Mountain", "copies": 3}]}}'), editDeck)
+  assert.deepEqual(
+    parseToolCall(
+      '{"name": "edit_deck", "arguments": {"add": [{"name": "Mountain", "copies": 3}]}}'
+    ),
+    editDeck
+  )
   // Nothing is guessed: cut off in a string, after a key, a wrong closer, garbage, or a call with no name.
-  assert.equal(parseToolCall('{"name": "edit_deck", "arguments": {"add": "Moun'), undefined)
-  assert.equal(parseToolCall('{"name": "edit_deck", "arguments": {"add":'), undefined)
-  assert.equal(parseToolCall('{"name": "edit_deck", "arguments": {"add": [1}}'), undefined)
+  assert.equal(
+    parseToolCall('{"name": "edit_deck", "arguments": {"add": "Moun'),
+    undefined
+  )
+  assert.equal(
+    parseToolCall('{"name": "edit_deck", "arguments": {"add":'),
+    undefined
+  )
+  assert.equal(
+    parseToolCall('{"name": "edit_deck", "arguments": {"add": [1}}'),
+    undefined
+  )
   assert.equal(parseToolCall("{{[[ not json"), undefined)
   assert.equal(parseToolCall('{"arguments": {"add": []}'), undefined)
 })
 
 test("a Python-style or call:name{} body is that call, never a JSON line inside it; left open, it's text", () => {
   const tools = [
-    { name: "batch", inputSchema: { type: "object", properties: { step: { type: "object" } }, required: ["step"] } },
+    {
+      name: "batch",
+      inputSchema: {
+        type: "object",
+        properties: { step: { type: "object" } },
+        required: ["step"]
+      }
+    },
     { name: "lookup" }
   ]
   const readWith = (body: string) => {
@@ -95,40 +209,81 @@ test("a Python-style or call:name{} body is that call, never a JSON line inside 
   }
   const step = { name: "lookup", arguments: { q: "x" } }
   const body = 'batch(\n  {"name":"lookup","arguments":{"q":"x"}}\n)'
-  assert.deepEqual(readWith(body).call, { name: "batch", arguments: { step } }, "over several lines, as on one")
-  assert.deepEqual(readWith('batch({"name":"lookup","arguments":{"q":"x"}})').call, { name: "batch", arguments: { step } })
+  assert.deepEqual(
+    readWith(body).call,
+    { name: "batch", arguments: { step } },
+    "over several lines, as on one"
+  )
+  assert.deepEqual(
+    readWith('batch({"name":"lookup","arguments":{"q":"x"}})').call,
+    { name: "batch", arguments: { step } }
+  )
   // Stopped before its `)`: no call, and not the JSON inside it.
   const open = 'batch(\n  {"name":"lookup","arguments":{"q":"x"}}'
   assert.equal(parseToolCall(open), undefined)
   for (const cut of [false, true]) {
     const reader = toolCallReader(tools)
     const shown = reader.push("```tool_code\n" + open) + reader.end(cut)
-    assert.deepEqual({ shown, call: reader.call }, { shown: "```tool_code\n" + open, call: undefined }, cut ? "cut off" : "ended")
+    assert.deepEqual(
+      { shown, call: reader.call },
+      { shown: "```tool_code\n" + open, call: undefined },
+      cut ? "cut off" : "ended"
+    )
   }
   // print(), brackets and call:name{} bodies too.
-  assert.equal(parseToolCall('print(batch(\n{"name":"lookup","arguments":{}}'), undefined)
-  assert.equal(parseToolCall('[batch(\n{"name":"lookup","arguments":{}}'), undefined)
-  assert.equal(parseToolCall('call:batch{step:\n{"name":"lookup","arguments":{}}'), undefined)
+  assert.equal(
+    parseToolCall('print(batch(\n{"name":"lookup","arguments":{}}'),
+    undefined
+  )
+  assert.equal(
+    parseToolCall('[batch(\n{"name":"lookup","arguments":{}}'),
+    undefined
+  )
+  assert.equal(
+    parseToolCall('call:batch{step:\n{"name":"lookup","arguments":{}}'),
+    undefined
+  )
   // Any other wrapping, a space before `(` or a comment above the call, is
   // text: a body is read a line at a time only when every line is a record.
   const inner = '\n  {"name":"lookup","arguments":{"q":"x"}}\n'
-  for (const wrapped of ["batch (" + inner + ")", "batch (" + inner, "# look it up\nbatch(" + inner + ")", "# look it up\nbatch(" + inner]) {
+  for (const wrapped of [
+    "batch (" + inner + ")",
+    "batch (" + inner,
+    "# look it up\nbatch(" + inner + ")",
+    "# look it up\nbatch(" + inner
+  ]) {
     assert.equal(parseToolCall(wrapped), undefined, wrapped)
-    for (const [ending, cut] of [["\n```", false], ["", false], ["", true]] as const) {
+    for (const [ending, cut] of [
+      ["\n```", false],
+      ["", false],
+      ["", true]
+    ] as const) {
       const reader = toolCallReader(tools)
-      const shown = reader.push("```tool_code\n" + wrapped + ending) + reader.end(cut)
-      assert.deepEqual({ shown, call: reader.call }, { shown: "```tool_code\n" + wrapped + ending, call: undefined }, JSON.stringify([wrapped, ending, cut]))
+      const shown =
+        reader.push("```tool_code\n" + wrapped + ending) + reader.end(cut)
+      assert.deepEqual(
+        { shown, call: reader.call },
+        { shown: "```tool_code\n" + wrapped + ending, call: undefined },
+        JSON.stringify([wrapped, ending, cut])
+      )
     }
   }
   // JSON lines with blank lines between them are still read.
-  assert.deepEqual(parseToolCall('{"name":"lookup","arguments":{}}\n\n{"name":"batch"}'), { name: "lookup", arguments: {} })
+  assert.deepEqual(
+    parseToolCall('{"name":"lookup","arguments":{}}\n\n{"name":"batch"}'),
+    { name: "lookup", arguments: {} }
+  )
 })
 
 test("a call nested in another's arguments is never the call: a body is read a line at a time only when every line is JSON", () => {
   const tools = [{ name: "batch" }, { name: "lookup" }]
-  const batch = { name: "batch", arguments: { steps: [{ name: "lookup", arguments: { q: "x" } }] } }
+  const batch = {
+    name: "batch",
+    arguments: { steps: [{ name: "lookup", arguments: { q: "x" } }] }
+  }
   // One `}` short, over several lines.
-  const body = '{"name":"batch","arguments":{"steps":[\n{"name":"lookup","arguments":{"q":"x"}}\n]}'
+  const body =
+    '{"name":"batch","arguments":{"steps":[\n{"name":"lookup","arguments":{"q":"x"}}\n]}'
   const readWith = (pieces: Array<string>, cut = false) => {
     const reader = toolCallReader(tools)
     let shown = ""
@@ -139,19 +294,47 @@ test("a call nested in another's arguments is never the call: a body is read a l
     return { shown: shown + reader.end(cut), call: reader.call }
   }
   assert.deepEqual(parseToolCall(body), batch)
-  assert.equal(parseToolCall(body, undefined, false), undefined, "without repair: no call, not the nested one")
-  assert.deepEqual(readWith(["```tool_call\n" + body + "\n```"]).call, batch, "fence closed")
-  assert.deepEqual(readWith(["```tool_call\n" + body]).call, batch, "fence left open")
-  assert.deepEqual(readWith(["```tool_call\n" + body], true), { shown: "```tool_call\n" + body, call: undefined }, "cut off: text")
+  assert.equal(
+    parseToolCall(body, undefined, false),
+    undefined,
+    "without repair: no call, not the nested one"
+  )
+  assert.deepEqual(
+    readWith(["```tool_call\n" + body + "\n```"]).call,
+    batch,
+    "fence closed"
+  )
+  assert.deepEqual(
+    readWith(["```tool_call\n" + body]).call,
+    batch,
+    "fence left open"
+  )
+  assert.deepEqual(
+    readWith(["```tool_call\n" + body], true),
+    { shown: "```tool_call\n" + body, call: undefined },
+    "cut off: text"
+  )
   // JSON lines, each a record of its own, are still read: the first is the call.
-  assert.deepEqual(parseToolCall('{"name":"lookup","arguments":{"q":"x"}}\n{"name":"batch"}'), { name: "lookup", arguments: { q: "x" } })
+  assert.deepEqual(
+    parseToolCall('{"name":"lookup","arguments":{"q":"x"}}\n{"name":"batch"}'),
+    { name: "lookup", arguments: { q: "x" } }
+  )
   // Nor where a string spans lines.
-  assert.equal(parseToolCall('{"name":"batch","arguments":{"note":"a\n{\\"name\\":\\"lookup\\"}\n"'), undefined)
+  assert.equal(
+    parseToolCall(
+      '{"name":"batch","arguments":{"note":"a\n{\\"name\\":\\"lookup\\"}\n"'
+    ),
+    undefined
+  )
 })
 
 test("a fenced call short of a closing bracket is the call, closed or left open; to an unknown tool it's text", () => {
-  const body = '{"name": "edit_deck", "arguments": {"add": [{"name": "Mountain", "copies": 3}]}'
-  const editDeck = { name: "edit_deck", arguments: { add: [{ name: "Mountain", copies: 3 }] } }
+  const body =
+    '{"name": "edit_deck", "arguments": {"add": [{"name": "Mountain", "copies": 3}]}'
+  const editDeck = {
+    name: "edit_deck",
+    arguments: { add: [{ name: "Mountain", copies: 3 }] }
+  }
   const readWith = (pieces: Array<string>, tools = [{ name: "edit_deck" }]) => {
     const reader = toolCallReader(tools)
     let shown = ""
@@ -161,8 +344,14 @@ test("a fenced call short of a closing bracket is the call, closed or left open;
     }
     return { shown: shown + reader.end(), call: reader.call }
   }
-  assert.deepEqual(readWith(["Adding.\n```tool_call\n", body, "\n```"]), { shown: "Adding.\n", call: editDeck })
-  assert.deepEqual(readWith(["```tool_call\n" + body]), { shown: "", call: editDeck })
+  assert.deepEqual(readWith(["Adding.\n```tool_call\n", body, "\n```"]), {
+    shown: "Adding.\n",
+    call: editDeck
+  })
+  assert.deepEqual(readWith(["```tool_call\n" + body]), {
+    shown: "",
+    call: editDeck
+  })
   // `repaired` says the open fence's call needed brackets; a whole one didn't.
   const open = toolCallReader([{ name: "edit_deck" }])
   open.push("```tool_call\n" + body)
@@ -178,11 +367,17 @@ test("a fenced call short of a closing bracket is the call, closed or left open;
   assert.equal(cut.end(true), "```tool_call\n" + body)
   assert.equal(cut.call, undefined)
   const fence = "```tool_call\n" + body + "\n```"
-  assert.deepEqual(readWith([fence], [{ name: "other" }]), { shown: fence, call: undefined })
+  assert.deepEqual(readWith([fence], [{ name: "other" }]), {
+    shown: fence,
+    call: undefined
+  })
 })
 
 test("no call: all the text is shown", () => {
-  assert.deepEqual(read(["It's ", "sunny ", "today."]), { shown: "It's sunny today.", call: undefined })
+  assert.deepEqual(read(["It's ", "sunny ", "today."]), {
+    shown: "It's sunny today.",
+    call: undefined
+  })
 })
 
 test("a call split across pieces is held back and read; text before it is shown", () => {
@@ -200,65 +395,141 @@ test("a call split across pieces is held back and read; text before it is shown"
 })
 
 test("the tool-call spelling is read too", () => {
-  assert.deepEqual(read(['```tool-call\n{"name":"a","arguments":{}}\n```']).call, { name: "a", arguments: {} })
+  assert.deepEqual(
+    read(['```tool-call\n{"name":"a","arguments":{}}\n```']).call,
+    { name: "a", arguments: {} }
+  )
 })
 
 test("text after a closed fence, in the piece that closed it, is kept as trailing", () => {
   const reader = toolCallReader()
-  assert.equal(reader.push('Checking.\n```tool_call\n{"name":"a","arguments":{}}\n``` Back soon.'), "Checking.\n")
+  assert.equal(
+    reader.push(
+      'Checking.\n```tool_call\n{"name":"a","arguments":{}}\n``` Back soon.'
+    ),
+    "Checking.\n"
+  )
   assert.deepEqual(reader.call, { name: "a", arguments: {} })
   assert.equal(reader.trailing, " Back soon.")
 })
 
 test("other ways small models write a call are read too: tags, delimiters, Python style and call:name{}", () => {
   const weather = { name: "get_weather", arguments: { city: "Oslo" } }
-  assert.deepEqual(read(['<tool_call>{"name": "get_weather", "arguments": {"city": "Oslo"}}</tool_call>']).call, weather)
-  assert.deepEqual(read(['<|tool_call>call:get_weather{city:Oslo}<tool_call|>']).call, weather)
-  assert.deepEqual(read(['<|tool_call_start|>[get_weather(city="Oslo")]<|tool_call_end|>']).call, weather)
-  assert.deepEqual(read(['Sure. [get_weather(city=', '"Oslo")] ok']), { shown: "Sure. ", call: weather })
   assert.deepEqual(
-    read(["[search(query='rain, today', limit=3, exact=True, tags=['a', 'b'], extra=None)]"]).call?.arguments,
-    { query: "rain, today", limit: 3, exact: true, tags: ["a", "b"], extra: null }
+    read([
+      '<tool_call>{"name": "get_weather", "arguments": {"city": "Oslo"}}</tool_call>'
+    ]).call,
+    weather
   )
-  assert.deepEqual(read(["<|tool_call>call:get_weather{days:3,metric:true}<tool_call|>"]).call?.arguments, { days: 3, metric: true })
+  assert.deepEqual(
+    read(["<|tool_call>call:get_weather{city:Oslo}<tool_call|>"]).call,
+    weather
+  )
+  assert.deepEqual(
+    read(['<|tool_call_start|>[get_weather(city="Oslo")]<|tool_call_end|>'])
+      .call,
+    weather
+  )
+  assert.deepEqual(read(["Sure. [get_weather(city=", '"Oslo")] ok']), {
+    shown: "Sure. ",
+    call: weather
+  })
+  assert.deepEqual(
+    read([
+      "[search(query='rain, today', limit=3, exact=True, tags=['a', 'b'], extra=None)]"
+    ]).call?.arguments,
+    {
+      query: "rain, today",
+      limit: 3,
+      exact: true,
+      tags: ["a", "b"],
+      extra: null
+    }
+  )
+  assert.deepEqual(
+    read(["<|tool_call>call:get_weather{days:3,metric:true}<tool_call|>"]).call
+      ?.arguments,
+    { days: 3, metric: true }
+  )
 })
 
 test("a fence still open when the reply ends is the call if it holds a whole one (Edge's Aion leaves it open)", () => {
-  assert.deepEqual(read(['Sure.\n```tool_call\n{"name": "get_weather", "arguments": {"city": "Paris"}}']), {
-    shown: "Sure.\n",
-    call: { name: "get_weather", arguments: { city: "Paris" } }
-  })
-  assert.deepEqual(read(['```tool_code\nprint(get_weather(city="Oslo"))\n']).call, { name: "get_weather", arguments: { city: "Oslo" } })
+  assert.deepEqual(
+    read([
+      'Sure.\n```tool_call\n{"name": "get_weather", "arguments": {"city": "Paris"}}'
+    ]),
+    {
+      shown: "Sure.\n",
+      call: { name: "get_weather", arguments: { city: "Paris" } }
+    }
+  )
+  assert.deepEqual(
+    read(['```tool_code\nprint(get_weather(city="Oslo"))\n']).call,
+    { name: "get_weather", arguments: { city: "Oslo" } }
+  )
 })
 
 test("a fence without a call, an unclosed fence, bare JSON and other code fences are text", () => {
   const reader = toolCallReader()
-  assert.equal(reader.push("Hm. ```tool_call\nnope\n``` then "), "Hm. ```tool_call\nnope\n``` then ")
+  assert.equal(
+    reader.push("Hm. ```tool_call\nnope\n``` then "),
+    "Hm. ```tool_call\nnope\n``` then "
+  )
   assert.equal(reader.push('```tool_call\n{"name":"a"}\n```'), "")
   assert.deepEqual(reader.call, { name: "a", arguments: {} })
-  assert.deepEqual(read(["```tool_call\n{broken"]), { shown: "```tool_call\n{broken", call: undefined })
-  assert.deepEqual(read(['{"name":"a","arguments":{}}']), { shown: '{"name":"a","arguments":{}}', call: undefined })
-  assert.deepEqual(read(["```js\nx()\n```"]), { shown: "```js\nx()\n```", call: undefined })
+  assert.deepEqual(read(["```tool_call\n{broken"]), {
+    shown: "```tool_call\n{broken",
+    call: undefined
+  })
+  assert.deepEqual(read(['{"name":"a","arguments":{}}']), {
+    shown: '{"name":"a","arguments":{}}',
+    call: undefined
+  })
+  assert.deepEqual(read(["```js\nx()\n```"]), {
+    shown: "```js\nx()\n```",
+    call: undefined
+  })
   assert.deepEqual(read(["a ``", "`"]), { shown: "a ```", call: undefined })
 })
 
 test("a JSON call is read as JSON: call syntax in its string arguments is just text", () => {
   for (const query of ["call:bogus{arg:value}", "[bogus(x=1)]", "bogus(x=1)"]) {
     const body = JSON.stringify({ name: "search", arguments: { query } })
-    assert.deepEqual(parseToolCall(body), { name: "search", arguments: { query } })
-    assert.deepEqual(read(["```tool_call\n" + body + "\n```"]).call, { name: "search", arguments: { query } })
+    assert.deepEqual(parseToolCall(body), {
+      name: "search",
+      arguments: { query }
+    })
+    assert.deepEqual(read(["```tool_call\n" + body + "\n```"]).call, {
+      name: "search",
+      arguments: { query }
+    })
   }
-  assert.equal(parseToolCall("see call:bogus{arg:value} here"), undefined, "the fallback syntax is the whole body")
+  assert.equal(
+    parseToolCall("see call:bogus{arg:value} here"),
+    undefined,
+    "the fallback syntax is the whole body"
+  )
 })
 
 test("the system prompt is the caller's, then the tools and their format, with no guidance on when to call; calls and results are JSON fences", () => {
   assert.equal(toolSystemPrompt("Be brief.", []), "Be brief.")
-  assert.ok(toolSystemPrompt("Be brief.", [weather]).startsWith("Be brief.\n\n# Tools\n{"))
-  const prompt = toolSystemPrompt("", [weather, { ...weather, name: "get_tide" }])
+  assert.ok(
+    toolSystemPrompt("Be brief.", [weather]).startsWith(
+      "Be brief.\n\n# Tools\n{"
+    )
+  )
+  const prompt = toolSystemPrompt("", [
+    weather,
+    { ...weather, name: "get_tide" }
+  ])
   // A tool a line, as compact JSON.
   const [heading, first, second, blank] = prompt.split("\n")
   assert.equal(heading, "# Tools")
-  assert.deepEqual(JSON.parse(first!), { name: "get_weather", description: "Weather for a city", parameters: weather.inputSchema })
+  assert.deepEqual(JSON.parse(first!), {
+    name: "get_weather",
+    description: "Weather for a city",
+    parameters: weather.inputSchema
+  })
   assert.equal(JSON.parse(second!).name, "get_tide")
   assert.equal(first, JSON.stringify(JSON.parse(first!)), "no indentation")
   assert.equal(blank, "")
@@ -274,18 +545,36 @@ test("the system prompt is the caller's, then the tools and their format, with n
   assert.doesNotMatch(prompt, /"id"/, "no ids to copy")
   // Results get a sentence, the block's last words, and no example: shown a sample fence, Gemini Nano wrote one itself in place of the call.
   assert.ok(
-    prompt.endsWith('{"name": "tool_name", "arguments": {}}\n```\n\nCall one tool at a time, in a ```tool_call fence: each tool’s result comes back in the next message.')
+    prompt.endsWith(
+      '{"name": "tool_name", "arguments": {}}\n```\n\nCall one tool at a time, in a ```tool_call fence: each tool’s result comes back in the next message.'
+    )
   )
   assert.doesNotMatch(prompt, /tool_result/, "no result fence to copy")
-  assert.equal(prompt.match(/^```/gm)?.length, 2, "the call's example is the only fence")
+  assert.equal(
+    prompt.match(/^```/gm)?.length,
+    2,
+    "the call's example is the only fence"
+  )
   // The format only: no persona, and nothing on when to call a tool or how to answer.
   assert.doesNotMatch(prompt, /You are|helpful|If no tool|reasoning|Important/i)
   assert.equal(
-    toolCallFence([{ id: "c1", type: "function", function: { name: "get_weather", arguments: '{"city":"Paris"}' } }]),
+    toolCallFence([
+      {
+        id: "c1",
+        type: "function",
+        function: { name: "get_weather", arguments: '{"city":"Paris"}' }
+      }
+    ]),
     '```tool_call\n{"name":"get_weather","arguments":{"city":"Paris"}}\n```'
   )
-  assert.equal(toolResultLine("get_weather", '{"temp":12}'), '{"name":"get_weather","result":{"temp":12},"error":false}')
-  assert.equal(toolResultLine("get_weather", "", "no such city"), '{"name":"get_weather","result":"no such city","error":true}')
+  assert.equal(
+    toolResultLine("get_weather", '{"temp":12}'),
+    '{"name":"get_weather","result":{"temp":12},"error":false}'
+  )
+  assert.equal(
+    toolResultLine("get_weather", "", "no such city"),
+    '{"name":"get_weather","result":"no such city","error":true}'
+  )
   assert.equal(toolResultFence(["a", "b"]), "```tool_result\na\nb\n```")
 })
 
@@ -294,14 +583,25 @@ const editCards = {
   description: "",
   inputSchema: {
     type: "object",
-    properties: { edits: { type: "array", items: { type: "object", properties: { action: { type: "string" }, card: { type: "string" } } } } },
+    properties: {
+      edits: {
+        type: "array",
+        items: {
+          type: "object",
+          properties: { action: { type: "string" }, card: { type: "string" } }
+        }
+      }
+    },
     required: ["edits"],
     additionalProperties: false
   }
 }
 
 /** The call a reader for `tools` reads from these pieces, and whether it says the call isn't the model's text. */
-function readWith(tools: Parameters<typeof toolCallReader>[0], pieces: Array<string>) {
+function readWith(
+  tools: Parameters<typeof toolCallReader>[0],
+  pieces: Array<string>
+) {
   const reader = toolCallReader(tools)
   for (const piece of pieces) {
     reader.push(piece)
@@ -311,10 +611,17 @@ function readWith(tools: Parameters<typeof toolCallReader>[0], pieces: Array<str
   return { call: reader.call, repaired: reader.repaired }
 }
 
-const edits = [{ action: "add", card: "Thoughtseize", count: 1, board: "mainboard" }]
+const edits = [
+  { action: "add", card: "Thoughtseize", count: 1, board: "mainboard" }
+]
 
 test("a copy of the schema's own \"required\" is dropped where it allows no other keys: Gemini Nano's", () => {
-  const { call, repaired } = readWith([editCards], [`\`\`\`tool_call\n${JSON.stringify({ name: "edit_cards", arguments: { edits, required: ["edits"] } })}\n\`\`\``])
+  const { call, repaired } = readWith(
+    [editCards],
+    [
+      `\`\`\`tool_call\n${JSON.stringify({ name: "edit_cards", arguments: { edits, required: ["edits"] } })}\n\`\`\``
+    ]
+  )
   assert.deepEqual(call, { name: "edit_cards", arguments: { edits } })
   assert.equal(repaired, true)
 })
@@ -322,14 +629,23 @@ test("a copy of the schema's own \"required\" is dropped where it allows no othe
 test("schema keywords copied into the arguments go too", () => {
   const { type, properties, additionalProperties } = editCards.inputSchema
   const args = { type, properties, edits, additionalProperties }
-  const { call } = readWith([editCards], [`\`\`\`tool_call\n${JSON.stringify({ name: "edit_cards", arguments: args })}\n\`\`\``])
+  const { call } = readWith(
+    [editCards],
+    [
+      `\`\`\`tool_call\n${JSON.stringify({ name: "edit_cards", arguments: args })}\n\`\`\``
+    ]
+  )
   assert.deepEqual(call?.arguments, { edits })
 })
 
-const fence = (name: string, args: unknown) => `\`\`\`tool_call\n${JSON.stringify({ name, arguments: args })}\n\`\`\``
+const fence = (name: string, args: unknown) =>
+  `\`\`\`tool_call\n${JSON.stringify({ name, arguments: args })}\n\`\`\``
 
 test("a key named like a schema keyword but not a copy of the schema's stays, for the schema's check to report", () => {
-  const { call, repaired } = readWith([editCards], [fence("edit_cards", { edits, required: ["cards"] })])
+  const { call, repaired } = readWith(
+    [editCards],
+    [fence("edit_cards", { edits, required: ["cards"] })]
+  )
   assert.deepEqual(call?.arguments, { edits, required: ["cards"] })
   assert.equal(repaired, false)
 })
@@ -338,9 +654,16 @@ test("a misspelled optional argument stays: dropped, the call would be valid and
   const listEvents = {
     name: "list_events",
     description: "",
-    inputSchema: { type: "object", properties: { calendarId: { type: "string" } }, additionalProperties: false }
+    inputSchema: {
+      type: "object",
+      properties: { calendarId: { type: "string" } },
+      additionalProperties: false
+    }
   }
-  for (const pieces of [[fence("list_events", { calendar_id: "work" })], [fence("list_events", { calendar_id: "work" }).slice(0, -4)]]) {
+  for (const pieces of [
+    [fence("list_events", { calendar_id: "work" })],
+    [fence("list_events", { calendar_id: "work" }).slice(0, -4)]
+  ]) {
     const { call, repaired } = readWith([listEvents], pieces)
     assert.deepEqual(call?.arguments, { calendar_id: "work" })
     assert.equal(repaired, false)
@@ -351,28 +674,59 @@ test("keys a patternProperties pattern allows stay, and copies of the schema sti
   const label = {
     name: "label",
     description: "",
-    inputSchema: { type: "object", patternProperties: { "^label_": { type: "string" } }, required: ["label_city"], additionalProperties: false }
+    inputSchema: {
+      type: "object",
+      patternProperties: { "^label_": { type: "string" } },
+      required: ["label_city"],
+      additionalProperties: false
+    }
   }
-  for (const pieces of [[fence("label", { label_city: "Paris" })], [fence("label", { label_city: "Paris" }).slice(0, -4)]]) {
-    assert.deepEqual(readWith([label], pieces).call?.arguments, { label_city: "Paris" })
+  for (const pieces of [
+    [fence("label", { label_city: "Paris" })],
+    [fence("label", { label_city: "Paris" }).slice(0, -4)]
+  ]) {
+    assert.deepEqual(readWith([label], pieces).call?.arguments, {
+      label_city: "Paris"
+    })
   }
-  assert.deepEqual(readWith([label], [fence("label", { label_city: "Paris", required: ["label_city"] })]).call?.arguments, { label_city: "Paris" })
+  assert.deepEqual(
+    readWith(
+      [label],
+      [fence("label", { label_city: "Paris", required: ["label_city"] })]
+    ).call?.arguments,
+    { label_city: "Paris" }
+  )
 })
 
 test("a call left in an open fence has its undeclared keys dropped too", () => {
-  const { call, repaired } = readWith([editCards], [`\`\`\`tool_call\n${JSON.stringify({ name: "edit_cards", arguments: { edits, required: ["edits"] } })}`])
+  const { call, repaired } = readWith(
+    [editCards],
+    [
+      `\`\`\`tool_call\n${JSON.stringify({ name: "edit_cards", arguments: { edits, required: ["edits"] } })}`
+    ]
+  )
   assert.deepEqual(call?.arguments, { edits })
   assert.equal(repaired, true)
 })
 
 test("a schema that allows other keys keeps them, and the call is the model's text", () => {
-  const { call, repaired } = readWith([weather], [`\`\`\`tool_call\n${JSON.stringify({ name: "get_weather", arguments: { city: "Paris", unit: "celsius" } })}\n\`\`\``])
+  const { call, repaired } = readWith(
+    [weather],
+    [
+      `\`\`\`tool_call\n${JSON.stringify({ name: "get_weather", arguments: { city: "Paris", unit: "celsius" } })}\n\`\`\``
+    ]
+  )
   assert.deepEqual(call?.arguments, { city: "Paris", unit: "celsius" })
   assert.equal(repaired, false)
 })
 
 test("a call with only declared keys is as written", () => {
-  const { call, repaired } = readWith([editCards], [`\`\`\`tool_call\n${JSON.stringify({ name: "edit_cards", arguments: { edits } })}\n\`\`\``])
+  const { call, repaired } = readWith(
+    [editCards],
+    [
+      `\`\`\`tool_call\n${JSON.stringify({ name: "edit_cards", arguments: { edits } })}\n\`\`\``
+    ]
+  )
   assert.deepEqual(call?.arguments, { edits })
   assert.equal(repaired, false)
 })
@@ -381,36 +735,69 @@ test("a copy of the schema is dropped whatever order its keys are in; arrays kee
   const listEvents = {
     name: "list_events",
     description: "",
-    inputSchema: { type: "object", properties: { calendarId: { type: "string" }, limit: { type: "integer" } }, required: ["calendarId", "limit"], additionalProperties: false }
+    inputSchema: {
+      type: "object",
+      properties: {
+        calendarId: { type: "string" },
+        limit: { type: "integer" }
+      },
+      required: ["calendarId", "limit"],
+      additionalProperties: false
+    }
   }
   const args = { calendarId: "work", limit: 5 }
-  for (const properties of [{ calendarId: { type: "string" }, limit: { type: "integer" } }, { limit: { type: "integer" }, calendarId: { type: "string" } }]) {
-    for (const pieces of [[fence("list_events", { ...args, properties })], [fence("list_events", { ...args, properties }).slice(0, -4)]]) {
+  for (const properties of [
+    { calendarId: { type: "string" }, limit: { type: "integer" } },
+    { limit: { type: "integer" }, calendarId: { type: "string" } }
+  ]) {
+    for (const pieces of [
+      [fence("list_events", { ...args, properties })],
+      [fence("list_events", { ...args, properties }).slice(0, -4)]
+    ]) {
       const { call, repaired } = readWith([listEvents], pieces)
       assert.deepEqual(call?.arguments, args)
       assert.equal(repaired, true)
     }
   }
-  assert.deepEqual(readWith([listEvents], [fence("list_events", { ...args, required: ["limit", "calendarId"] })]).call?.arguments, { ...args, required: ["limit", "calendarId"] })
+  assert.deepEqual(
+    readWith(
+      [listEvents],
+      [fence("list_events", { ...args, required: ["limit", "calendarId"] })]
+    ).call?.arguments,
+    { ...args, required: ["limit", "calendarId"] }
+  )
 })
 
 test("results of a tool called twice in a message name their call's arguments, so swapped results read differently; one call's result names none", async () => {
   const { toLanguageModelMessages } = await import("./messages.js")
   const calls = [
-    { id: "p", type: "function" as const, function: { name: "get_weather", arguments: '{"city":"Paris"}' } },
-    { id: "r", type: "function" as const, function: { name: "get_weather", arguments: '{"city":"Rome"}' } }
+    {
+      id: "p",
+      type: "function" as const,
+      function: { name: "get_weather", arguments: '{"city":"Paris"}' }
+    },
+    {
+      id: "r",
+      type: "function" as const,
+      function: { name: "get_weather", arguments: '{"city":"Rome"}' }
+    }
   ]
   const results = (paris: string, rome: string, reversed = false) => {
     const lines = [
       { role: "tool" as const, toolCallId: "p", content: paris },
       { role: "tool" as const, toolCallId: "r", content: rome }
     ]
-    return toLanguageModelMessages([{ role: "user", content: "Paris and Rome?" }, { role: "assistant", content: "", toolCalls: calls }, ...(reversed ? lines.reverse() : lines)])
+    return toLanguageModelMessages([
+      { role: "user", content: "Paris and Rome?" },
+      { role: "assistant", content: "", toolCalls: calls },
+      ...(reversed ? lines.reverse() : lines)
+    ])
   }
   const a = await results('{"temp":12}', '{"temp":28}')
   const b = await results('{"temp":28}', '{"temp":12}')
   assert.notDeepEqual(a, b)
-  const reversed = (await results('{"temp":12}', '{"temp":28}', true)).at(-1)?.content as string
+  const reversed = (await results('{"temp":12}', '{"temp":28}', true)).at(-1)
+    ?.content as string
   assert.equal(
     reversed,
     '```tool_result\n{"name":"get_weather","arguments":{"city":"Rome"},"result":{"temp":28},"error":false}\n{"name":"get_weather","arguments":{"city":"Paris"},"result":{"temp":12},"error":false}\n```'
@@ -420,18 +807,29 @@ test("results of a tool called twice in a message name their call's arguments, s
     { role: "assistant", content: "", toolCalls: calls.slice(0, 1) },
     { role: "tool", toolCallId: "p", content: '{"temp":12}' }
   ])
-  assert.equal(single.at(-1)?.content, '```tool_result\n{"name":"get_weather","result":{"temp":12},"error":false}\n```')
+  assert.equal(
+    single.at(-1)?.content,
+    '```tool_result\n{"name":"get_weather","result":{"temp":12},"error":false}\n```'
+  )
 })
 
 test("results of identical calls name their call's place in the message too, whatever order they come in", async () => {
   const { toLanguageModelMessages } = await import("./messages.js")
-  const calls = ["a", "b"].map((id) => ({ id, type: "function" as const, function: { name: "roll_die", arguments: "{}" } }))
+  const calls = ["a", "b"].map((id) => ({
+    id,
+    type: "function" as const,
+    function: { name: "roll_die", arguments: "{}" }
+  }))
   const replay = (first: string, second: string, reversed = false) => {
     const lines = [
       { role: "tool" as const, toolCallId: "a", content: first },
       { role: "tool" as const, toolCallId: "b", content: second }
     ]
-    return toLanguageModelMessages([{ role: "user", content: "Roll twice." }, { role: "assistant", content: "", toolCalls: calls }, ...(reversed ? lines.reverse() : lines)])
+    return toLanguageModelMessages([
+      { role: "user", content: "Roll twice." },
+      { role: "assistant", content: "", toolCalls: calls },
+      ...(reversed ? lines.reverse() : lines)
+    ])
   }
   assert.notDeepEqual(await replay("2", "6"), await replay("6", "2"))
   assert.equal(
@@ -440,8 +838,16 @@ test("results of identical calls name their call's place in the message too, wha
   )
   // Arguments that differ only in their keys' order are the same call too.
   const mixed = [
-    { id: "x", type: "function" as const, function: { name: "roll_die", arguments: '{"sides":6,"label":"a"}' } },
-    { id: "y", type: "function" as const, function: { name: "roll_die", arguments: '{"label":"a","sides":6}' } }
+    {
+      id: "x",
+      type: "function" as const,
+      function: { name: "roll_die", arguments: '{"sides":6,"label":"a"}' }
+    },
+    {
+      id: "y",
+      type: "function" as const,
+      function: { name: "roll_die", arguments: '{"label":"a","sides":6}' }
+    }
   ]
   const out = await toLanguageModelMessages([
     { role: "user", content: "Roll." },
