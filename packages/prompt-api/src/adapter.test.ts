@@ -52,16 +52,24 @@ const control = {
   /** Pieces written before the stream stopped. */
   written: 0,
   destroyed: 0,
+  /** The sessions destroyed, clones too, in order: one entry per destroy(). */
+  ended: [] as Array<EventTarget>,
   /** Download progress the browser reports on create. */
   progress: [0, 1] as Array<number>,
   /** Sessions made, in order. */
   sessions: [] as Array<EventTarget>,
   /** Sessions cloned from another, in order. */
   clones: [] as Array<EventTarget>,
+  /** The session each clone was cloned from. */
+  parents: new Map<EventTarget, EventTarget>(),
   /** append()'s calls: the messages, and the session they were added to. */
   appends: [] as Array<{ input: unknown; session: EventTarget }>,
-  /** measureContextUsage()'s calls: the input and the options. */
-  measures: [] as Array<{ input: unknown; options?: Record<string, unknown> }>
+  /** measureContextUsage()'s calls: the input, the options, and the session asked. */
+  measures: [] as Array<{
+    input: unknown
+    options?: Record<string, unknown>
+    session: EventTarget
+  }>
 }
 
 class FakeSession extends EventTarget {
@@ -73,6 +81,7 @@ class FakeSession extends EventTarget {
   readonly contextWindow = 9216
   destroy() {
     control.destroyed++
+    control.ended.push(this)
   }
   async clone(options: { signal?: AbortSignal } = {}) {
     options.signal?.throwIfAborted()
@@ -80,6 +89,7 @@ class FakeSession extends EventTarget {
     // A clone isn't a session the page made.
     control.sessions.pop()
     control.clones.push(clone)
+    control.parents.set(clone, this)
     return clone
   }
   async append(input: unknown, options: { signal?: AbortSignal } = {}) {
@@ -87,7 +97,7 @@ class FakeSession extends EventTarget {
     control.appends.push({ input, session: this })
   }
   async measureContextUsage(input: unknown, options?: Record<string, unknown>) {
-    control.measures.push({ input, ...(options && { options }) })
+    control.measures.push({ input, ...(options && { options }), session: this })
     return JSON.stringify(input).length
   }
   async prompt(input: unknown, options: Record<string, unknown> = {}) {
@@ -154,9 +164,11 @@ beforeEach(() => {
     beforePiece: noop,
     written: 0,
     destroyed: 0,
+    ended: [],
     progress: [0, 1],
     sessions: [],
     clones: [],
+    parents: new Map(),
     appends: [],
     measures: []
   })
@@ -194,7 +206,7 @@ const weather = {
   inputSchema: { type: "object", properties: { city: { type: "string" } } }
 }
 
-test("a reply streams as text, on a session the thread keeps", async () => {
+test("a reply streams as text, from a clone that goes on as the thread's session", async () => {
   const chunks = await run({
     systemPrompts: ["Be brief."],
     modelOptions: { topK: 3 }
@@ -219,7 +231,16 @@ test("a reply streams as text, on a session the thread keeps", async () => {
   assert.deepEqual(control.prompts[0].input, [
     { role: "user", content: "Weather in Paris?" }
   ])
-  assert.equal(control.destroyed, 0, "kept for the thread's next step")
+  // The thread's session isn't asked itself: a clone of it is, and the finished reply's clone is the thread's from here.
+  assert.equal(control.prompts.length, 1)
+  assert.equal(control.clones.length, 1)
+  assert.equal(control.prompts[0].session, control.clones[0])
+  assert.equal(control.parents.get(control.clones[0]), control.sessions[0])
+  assert.deepEqual(
+    control.ended,
+    [control.sessions[0]],
+    "the session it was cloned from ends; the clone is kept for the thread's next step"
+  )
 })
 
 test("tools go in the system prompt; a fenced call ends the step with TOOL_CALL events and tool_calls", async () => {
@@ -424,8 +445,11 @@ test("with the browser's own tool use, the session declares the tools and the sy
     assert.equal(
       (control.prompts[0].options.signal as AbortSignal).aborted,
       false,
-      "the turn runs to its end, so the session holds the call"
+      "the turn runs to its end, so the reply's clone holds the call"
     )
+    // A finished reply with the browser's own call goes on as the thread's session, as a text reply does.
+    assert.equal(control.prompts[0].session, control.clones[0])
+    assert.deepEqual(control.ended, [control.sessions[0]])
   })
 })
 
@@ -565,28 +589,42 @@ test("images are loaded as Blobs, and the session expects them", async () => {
   assert.ok(message.content[1].value instanceof Blob)
 })
 
-test("a failure ends with RUN_ERROR, with the error's own message, and frees the session", async () => {
+test("a failure ends with RUN_ERROR, with the error's own message, and frees the session and the reply's clone", async () => {
   control.promptFailure = new DOMException("too long", "QuotaExceededError")
   const chunks = await run()
   assert.deepEqual(typesOf(chunks), ["RUN_STARTED", "RUN_ERROR"])
   assert.equal(chunks[1].message, "too long")
-  assert.equal(control.destroyed, 1)
+  assert.equal(control.prompts[0].session, control.clones[0])
+  assert.deepEqual(
+    control.ended,
+    [control.clones[0], control.sessions[0]],
+    "the clone that failed, then the thread's session"
+  )
 
   control.promptFailure = undefined
   control.createFailure = new DOMException("click first", "NotAllowedError")
   assert.equal((await run()).at(-1)?.message, "click first")
 })
 
-test("an abort mid-reply ends with RUN_ERROR (code aborted) and keeps the thread's session", async () => {
+test("an abort mid-reply ends with RUN_ERROR (code aborted): the reply's clone ends, and the thread's session goes on", async () => {
   for (const key of ["abortController", "request"] as const) {
-    control.written = 0
-    control.destroyed = 0
+    Object.assign(control, {
+      written: 0,
+      prompts: [],
+      sessions: [],
+      clones: [],
+      ended: []
+    })
     const controller = new AbortController()
     control.pieces = ["a", "b", "c"]
     control.beforePiece = (index) => {
       if (index === 1) controller.abort(new Error("stop"))
     }
-    const chunks = await run(
+    const adapter = promptApiText("text")
+    const asked = [{ role: "user", content: "Weather in Paris?" }]
+    const chunks = await step(
+      adapter,
+      asked,
       key === "abortController"
         ? { abortController: controller }
         : { request: { signal: controller.signal } }
@@ -597,8 +635,17 @@ test("an abort mid-reply ends with RUN_ERROR (code aborted) and keeps the thread
       (chunks.at(-1)?.error as { code?: string } | undefined)?.code,
       "aborted"
     )
-    // Chrome drops a stopped turn whole, so the session is still good.
-    assert.equal(control.destroyed, 0)
+    // The stopped reply was a clone's, which ends with it: the thread's session read nothing of the step.
+    assert.equal(control.prompts[0].session, control.clones[0])
+    assert.deepEqual(control.ended, [control.clones[0]])
+
+    // The thread's session is still good: the next step asks another clone of it, with the message again.
+    control.beforePiece = noop
+    await step(adapter, asked)
+    assert.equal(control.sessions.length, 1, "the same session")
+    assert.equal(control.prompts[1].session, control.clones[1])
+    assert.equal(control.parents.get(control.clones[1]), control.sessions[0])
+    assert.deepEqual(control.prompts[1].input, asked)
   }
 })
 
@@ -613,13 +660,20 @@ const structured = (extra: Record<string, unknown> = {}) => ({
   outputSchema: schema
 })
 
-test("structured output: one prompt on the thread's session under responseConstraint, with the schema as given", async () => {
+test("structured output: one prompt under responseConstraint, with the schema as given, of a clone that goes on as the thread's session", async () => {
   const result = await promptApiText("text").structuredOutput(structured())
   assert.deepEqual(result.data, { city: "Tokyo" })
   assert.equal(result.rawText, '{"city":"Tokyo"}')
   assert.equal(control.prompts.length, 1)
   assert.equal(control.prompts[0].options.responseConstraint, schema)
-  assert.equal(control.destroyed, 0, "the thread keeps its session")
+  assert.equal(control.clones.length, 1)
+  assert.equal(control.prompts[0].session, control.clones[0])
+  assert.equal(control.parents.get(control.clones[0]), control.sessions[0])
+  assert.deepEqual(
+    control.ended,
+    [control.sessions[0]],
+    "the session it was cloned from ends; the thread keeps the clone"
+  )
 
   const value = await chat({
     adapter: promptApiText("text"),
@@ -652,7 +706,16 @@ test("structured output fails on an answer that isn't JSON, the browser's error,
     ),
     /stopped/
   )
-  assert.equal(control.destroyed, 3, "each failed session is freed")
+  // An answer that isn't JSON was its clone's, by then the thread's session; the browser's error left a clone
+  // and its session; the abort came before any clone.
+  assert.equal(control.sessions.length, 3)
+  assert.equal(control.clones.length, 2)
+  assert.equal(control.ended.length, 5)
+  assert.deepEqual(
+    new Set(control.ended),
+    new Set([...control.sessions, ...control.clones]),
+    "each failed session is freed, and each answer's clone, once"
+  )
 })
 
 test("availability is the browser's answer for the adapter's languages and inputs", async () => {
@@ -816,7 +879,7 @@ async function step(
   return chunks
 }
 
-test("a thread's next step prompts its kept session with only the new messages", async () => {
+test("a thread's next step prompts a clone of its kept session with only the new messages", async () => {
   const adapter = promptApiText("text")
   const first = [{ role: "user", content: "Weather in Paris?" }]
   await step(adapter, first)
@@ -829,7 +892,60 @@ test("a thread's next step prompts its kept session with only the new messages",
   assert.deepEqual(control.prompts[1].input, [
     { role: "user", content: "And tomorrow?" }
   ])
-  assert.equal(control.destroyed, 0)
+  assert.equal(control.prompts[1].session, control.clones[1])
+  // Each finished reply's clone took the thread over from the session it was cloned from.
+  assert.deepEqual(control.ended, [control.sessions[0], control.clones[0]])
+})
+
+test("a finished reply's clone goes on as the thread's session: the next step asks a clone of that clone", async () => {
+  const adapter = promptApiText("text")
+  const first = [{ role: "user", content: "Weather in Paris?" }]
+  await step(adapter, first)
+  const [made] = control.sessions
+  const [replied] = control.clones
+  assert.equal(control.prompts[0].session, replied)
+  assert.equal(control.parents.get(replied), made)
+  assert.deepEqual(control.ended, [made], "the first session ends")
+  // The adapter reads the clone as the thread's session.
+  Object.assign(replied, { contextUsage: 300 })
+  assert.equal(await adapter.contextUsage("thread"), 300)
+
+  const second = [
+    ...first,
+    { role: "assistant", content: "Hello there" },
+    { role: "user", content: "And tomorrow?" }
+  ]
+  await step(adapter, second)
+  assert.equal(control.creates.length, 1, "no new session")
+  assert.equal(control.clones.length, 2)
+  assert.equal(control.prompts[1].session, control.clones[1])
+  assert.equal(
+    control.parents.get(control.clones[1]),
+    replied,
+    "a clone of the first reply's clone, which holds the conversation so far"
+  )
+  assert.deepEqual(control.prompts[1].input, [
+    { role: "user", content: "And tomorrow?" }
+  ])
+  assert.equal(control.appends.length, 0)
+  // The second reply's clone is the thread's now, and the first reply's ends in turn.
+  assert.deepEqual(control.ended, [made, replied])
+  assert.equal(
+    control.ended.filter((session) => session === made).length,
+    1,
+    "the first session was destroyed once"
+  )
+
+  await step(adapter, [
+    ...second,
+    { role: "assistant", content: "Hello there" },
+    { role: "user", content: "Thanks" }
+  ])
+  assert.equal(control.parents.get(control.clones[2]), control.clones[1])
+  assert.deepEqual(control.prompts[2].input, [
+    { role: "user", content: "Thanks" }
+  ])
+  assert.deepEqual(control.ended, [made, replied, control.clones[1]])
 })
 
 test("an edited conversation or new settings start the thread's session over", async () => {
@@ -837,7 +953,14 @@ test("an edited conversation or new settings start the thread's session over", a
   await step(adapter, [{ role: "user", content: "Weather in Paris?" }])
   await step(adapter, [{ role: "user", content: "Weather in Rome?" }])
   assert.equal(control.creates.length, 2)
-  assert.equal(control.destroyed, 1)
+  // The thread's session was the first reply's clone: it ends, and a clone of the new session answers.
+  assert.deepEqual(control.ended, [
+    control.sessions[0],
+    control.clones[0],
+    control.sessions[1]
+  ])
+  assert.equal(control.prompts[1].session, control.clones[1])
+  assert.equal(control.parents.get(control.clones[1]), control.sessions[1])
   assert.deepEqual(control.prompts[1].input, [
     { role: "user", content: "Weather in Rome?" }
   ])
@@ -852,6 +975,11 @@ test("an edited conversation or new settings start the thread's session over", a
     control.creates.length,
     3,
     "a new system prompt is a new session"
+  )
+  assert.equal(control.parents.get(control.clones[2]), control.sessions[2])
+  assert.ok(
+    control.ended.includes(control.clones[1]),
+    "the thread's session before it ends"
   )
   assert.equal(
     (control.prompts[2].input as Array<unknown>).length,
@@ -903,6 +1031,71 @@ test("a step stopped at a tool call isn't in the session, so the next step sends
   assert.match(input[2].content, /```tool_result/)
 })
 
+test("tools by prompt: a reply stopped at its call is a clone's, which ends there; the thread's session reads the step with the call's result", async () => {
+  const adapter = promptApiText("text")
+  control.pieces = [
+    "Checking. ",
+    '```tool_call\n{"name": "get_weather", "arguments": {"city": "Paris"}}\n```',
+    "never read",
+    "never read"
+  ]
+  const asked = { role: "user", content: "Weather in Paris?" }
+  const chunks = await step(adapter, [asked], { tools: [weather] })
+  assert.equal(chunks.at(-1)?.finishReason, "tool_calls")
+  const [made] = control.sessions
+  const [stopped] = control.clones
+  assert.equal(control.prompts.length, 1)
+  assert.equal(control.prompts[0].session, stopped, "a clone is asked")
+  assert.equal(control.parents.get(stopped), made)
+  assert.equal((control.prompts[0].options.signal as AbortSignal).aborted, true)
+  // The stopped turn is nowhere the thread keeps: the clone that holds its prompt ends, and the session read nothing.
+  assert.deepEqual(control.ended, [stopped])
+  assert.equal(control.appends.length, 0)
+
+  control.pieces = ["Sunny."]
+  const id = String(chunks.find((c) => c.type === "TOOL_CALL_END")?.toolCallId)
+  await step(
+    adapter,
+    [
+      asked,
+      {
+        role: "assistant",
+        content: "Checking. ",
+        toolCalls: [
+          {
+            id,
+            type: "function",
+            function: { name: "get_weather", arguments: '{"city":"Paris"}' }
+          }
+        ]
+      },
+      { role: "tool", toolCallId: id, content: '{"temperature":20}' }
+    ],
+    { tools: [weather] }
+  )
+  assert.equal(control.creates.length, 1, "the same session")
+  // The session reads the question once, with the call as read and its result.
+  assert.equal(control.appends.length, 1)
+  assert.equal(control.appends[0].session, made)
+  assert.deepEqual(control.appends[0].input, [
+    asked,
+    {
+      role: "assistant",
+      content:
+        'Checking. \n```tool_call\n{"name":"get_weather","arguments":{"city":"Paris"}}\n```'
+    },
+    {
+      role: "user",
+      content:
+        '```tool_result\n{"name":"get_weather","result":{"temperature":20},"error":false}\n```'
+    }
+  ])
+  // The reply after the results is another clone's, of the same session, which was never asked itself.
+  assert.equal(control.parents.get(control.clones[1]), made)
+  assert.ok(control.prompts.every((p) => p.session !== made))
+  assert.ok(!control.ended.includes(made), "the thread's session goes on")
+})
+
 test("tools by prompt: a step after a tool's results asks for the reply, on a clone, so the thread's session holds no ask", async () => {
   const adapter = promptApiText("text")
   const asked = { role: "user", content: "Weather in Paris?" }
@@ -938,11 +1131,16 @@ test("tools by prompt: a step after a tool's results asks for the reply, on a cl
     { role: "user", content: "Now reply." }
   ])
   assert.equal(control.prompts[0].session, control.clones[0])
-  assert.ok(control.destroyed >= 1, "the clone ends with the reply")
+  assert.deepEqual(
+    control.ended,
+    [control.clones[0]],
+    "the clone ends with the reply, and the thread's session goes on"
+  )
   for (const { input } of control.appends)
     assert.doesNotMatch(JSON.stringify(input), /Now reply/)
 
-  // The next step goes on from the thread's session: it reads the reply (a clone's) and the new message, and no ask.
+  // The next step goes on from the thread's session: a clone of it reads the reply (the ended clone's) and the
+  // new message, and no ask.
   control.pieces = ["Rain tomorrow."]
   const next = [
     ...conversation,
@@ -951,19 +1149,24 @@ test("tools by prompt: a step after a tool's results asks for the reply, on a cl
   ]
   await step(adapter, next, { tools: [weather] })
   assert.equal(control.creates.length, 1, "the same session")
-  assert.equal(control.prompts[1].session, control.sessions[0])
+  assert.equal(control.prompts[1].session, control.clones[1])
+  assert.equal(control.parents.get(control.clones[1]), control.sessions[0])
   assert.deepEqual(control.prompts[1].input, [
     { role: "assistant", content: "Sunny, 20 degrees." },
     { role: "user", content: "And tomorrow?" }
   ])
+  // That reply finished, so its clone is the thread's session from here.
+  assert.deepEqual(control.ended, [control.clones[0], control.sessions[0]])
 })
 
 test("tools by prompt: a step after a user's message asks for nothing more", async () => {
   await run({ tools: [weather] })
+  assert.equal(control.prompts.length, 1)
   assert.deepEqual(control.prompts[0].input, [
     { role: "user", content: "Weather in Paris?" }
   ])
-  assert.equal(control.clones.length, 0)
+  assert.equal(control.clones.length, 1, "the reply's clone only")
+  assert.equal(control.prompts[0].session, control.clones[0])
   assert.equal(control.appends.length, 0)
 })
 
@@ -1035,15 +1238,22 @@ test("with the browser's own tool use, a step after a tool's results is prompted
         { role: "tool", toolCallId: "c1", content: '{"temperature":20}' }
       ]
     })
-    assert.equal(control.clones.length, 0)
+    // No session reads the results apart from the reply: a clone of the thread's is prompted with them, as any
+    // reply's is, and goes on as the thread's session.
+    assert.equal(control.appends.length, 0)
+    assert.equal(control.prompts.length, 1)
+    assert.equal(control.clones.length, 1)
+    assert.equal(control.prompts[0].session, control.clones[0])
     assert.equal((control.prompts[0].input as Array<unknown>).length, 3)
+    assert.deepEqual(control.ended, [control.sessions[0]])
   })
 })
 
 test("a thread's session reports an overflow to onContextOverflow", async () => {
   const overflows: Array<string> = []
   await run({}, { onContextOverflow: (event) => overflows.push(event.type) })
-  control.sessions.at(-1)?.dispatchEvent(new Event("contextoverflow"))
+  // The thread's session is its finished reply's clone.
+  control.clones.at(-1)?.dispatchEvent(new Event("contextoverflow"))
   assert.deepEqual(overflows, ["contextoverflow"])
 })
 
@@ -1053,7 +1263,9 @@ test("contextUsage and contextWindow are the thread's session's own; undefined w
   assert.equal(await adapter.contextWindow("a"), undefined)
   await step(adapter, [{ role: "user", content: "Hi" }], { threadId: "a" })
   await step(adapter, [{ role: "user", content: "Hi" }], { threadId: "b" })
-  Object.assign(control.sessions[0], { contextUsage: 300 })
+  // Thread a's session is its reply's clone: the session it was cloned from has ended.
+  Object.assign(control.sessions[0], { contextUsage: 500 })
+  Object.assign(control.clones[0], { contextUsage: 300 })
   assert.equal(await adapter.contextUsage("a"), 300)
   assert.equal(await adapter.contextUsage(), 120, "the thread used last")
   assert.equal(await adapter.contextWindow("a"), 9216)
@@ -1062,13 +1274,42 @@ test("contextUsage and contextWindow are the thread's session's own; undefined w
   assert.equal(await adapter.contextUsage("a"), undefined)
 })
 
+test("destroy() during a reply or a structured answer: its clone isn't kept, and every session ends once", async () => {
+  const adapter = promptApiText("text")
+  control.beforePiece = (index) => {
+    if (index === 1) void adapter.destroy()
+  }
+  const chunks: Array<Chunk> = []
+  for await (const chunk of adapter.chatStream(chatOptions())) chunks.push(chunk as Chunk)
+  assert.equal(textIn(chunks), "Hello there")
+  // The reply ran to its end on its clone, after the thread's session was closed: the clone isn't adopted.
+  assert.equal(await adapter.contextUsage("thread"), undefined)
+  assert.deepEqual(control.ended, [control.sessions[0], control.clones[0]])
+
+  Object.assign(control, { sessions: [], clones: [], ended: [], answers: [['{"city":', '"Tokyo"}']] })
+  const result = await adapter.structuredOutput(structured())
+  assert.deepEqual(result.data, { city: "Tokyo" })
+  assert.equal(await adapter.contextUsage("thread"), undefined)
+  assert.deepEqual(control.ended, [control.sessions[0], control.clones[0]])
+  await adapter.destroy()
+  assert.equal(control.ended.length, 2, "nothing is left for destroy() to close")
+})
+
 test("past four threads the least recently used session closes, and destroy() closes the rest", async () => {
   const adapter = promptApiText("text")
   for (const thread of ["a", "b", "c", "d", "e"])
     await step(adapter, [{ role: "user", content: "Hi" }], { threadId: thread })
-  assert.equal(control.destroyed, 1, "thread a's")
+  // Each thread's session is its reply's clone, the session it was cloned from ended.
+  const closed = () =>
+    control.ended.filter((session) => control.clones.includes(session))
+  assert.deepEqual(closed(), [control.clones[0]], "thread a's")
   await adapter.destroy()
-  assert.equal(control.destroyed, 5)
+  assert.deepEqual(new Set(closed()), new Set(control.clones))
+  assert.equal(
+    control.ended.length,
+    10,
+    "the five sessions made and their five clones, once each"
+  )
 })
 
 test("a call is emitted as it parses: chat() checks its arguments", async () => {
@@ -1149,11 +1390,20 @@ test("overlapping steps on a warm thread get sessions of their own", async () =>
     control.prompts[2].session,
     "never the same session at once"
   )
+  // One step has the thread's session, and asks a clone of it; the other's session is its own, asked itself.
+  assert.equal(control.creates.length, 2)
+  assert.equal(control.clones.length, 2)
+  assert.equal(control.parents.get(control.clones[1]), control.clones[0])
+  assert.deepEqual(
+    new Set(control.prompts.slice(1).map((p) => p.session)),
+    new Set([control.clones[1], control.sessions[1]])
+  )
   await adapter.destroy()
-  assert.equal(
-    control.destroyed,
-    control.creates.length,
-    "every session closed"
+  assert.equal(control.ended.length, 4)
+  assert.deepEqual(
+    new Set(control.ended),
+    new Set([...control.sessions, ...control.clones]),
+    "every session and clone closed, once"
   )
 })
 
@@ -1163,14 +1413,25 @@ test("overlapping steps on a cold thread: destroy() closes every session", async
     adapter.chatStream(chatOptions()),
     adapter.chatStream(chatOptions())
   )
-  await adapter.destroy()
+  // The thread's step asked a clone, which is the thread's session now; the other step asked its own session.
   assert.equal(control.creates.length, 2)
-  assert.equal(control.destroyed, 2)
+  assert.equal(control.clones.length, 1)
+  assert.deepEqual(
+    new Set(control.ended),
+    new Set(control.sessions),
+    "the session the clone took over from, and the step's own"
+  )
+  await adapter.destroy()
+  assert.equal(control.ended.length, 3)
+  assert.equal(control.ended.at(-1), control.clones[0])
 })
 
 test("promptCache retention none closes the session after the step; a key names the session to keep", async () => {
   await run({ promptCache: { retention: "none" } })
-  assert.equal(control.destroyed, 1)
+  // A session no thread keeps is asked itself: no clone.
+  assert.equal(control.clones.length, 0)
+  assert.equal(control.prompts[0].session, control.sessions[0])
+  assert.deepEqual(control.ended, [control.sessions[0]])
 
   const adapter = promptApiText("text")
   const first = [{ role: "user", content: "Weather in Paris?" }]
@@ -1239,9 +1500,12 @@ test("a reply reports its tokens: what the session held, and the prompt and the 
     completionTokens: reply,
     totalTokens: prompt + reply
   })
+  // The reply's clone, the thread's session now, measures them: the session it was cloned from has ended.
+  assert.equal(control.measures.length, 3)
+  assert.ok(control.measures.every((m) => m.session === control.clones[0]))
 
-  // The thread's kept session doesn't read what it holds again: only the new message.
-  Object.assign(control.sessions[0], { contextUsage: 300 })
+  // The thread's kept session (that clone) doesn't read what it holds again: only the new message.
+  Object.assign(control.clones[0], { contextUsage: 300 })
   const next = [
     ...first,
     { role: "assistant", content: "Hello there" },
@@ -1379,10 +1643,16 @@ test("omitResponseConstraintInput is a prompt's, not the session's: it doesn't c
     })
   )
   assert.equal(control.prompts.length, 2)
+  assert.equal(control.creates.length, 1)
   assert.equal(
+    control.parents.get(control.prompts[1].session),
     control.prompts[0].session,
-    control.prompts[1].session,
-    "the thread keeps its session"
+    "the thread keeps the first answer's clone as its session: the second answer's is a clone of it"
+  )
+  assert.deepEqual(
+    control.prompts[1].input,
+    [{ role: "user", content: "And tomorrow?" }],
+    "which holds the first answer"
   )
   assert.equal(control.prompts[0].options.omitResponseConstraintInput, true)
   assert.equal(
@@ -1422,6 +1692,73 @@ test("a structured answer that runs away in whitespace is stopped, and asked aga
     (e: Error & { code?: string }) =>
       e.code === "runaway" && /whitespace without end/.test(e.message)
   )
+})
+
+test("a runaway structured answer is asked again of another clone: the runaway's clone ends first", async () => {
+  const runaway = [
+    '{"cards":[{"name":"a"}',
+    ...Array.from({ length: 20 }, () => "    \n"),
+    "never read"
+  ]
+  control.answers = [runaway, ['{"city":', ' "Tokyo"}']]
+  // What had ended when the second answer began.
+  let endedBefore: Array<EventTarget> | undefined
+  control.beforePiece = (index) => {
+    if (control.prompts.length === 2 && index === 0)
+      endedBefore = [...control.ended]
+  }
+  const adapter = promptApiText("text")
+  const result = await adapter.structuredOutput(structured())
+  assert.deepEqual(result.data, { city: "Tokyo" })
+  const [made] = control.sessions
+  const [first, second] = control.clones
+  assert.equal(control.prompts.length, 2)
+  assert.equal(control.clones.length, 2, "a clone for each ask")
+  assert.equal(control.prompts[0].session, first)
+  assert.equal(control.prompts[1].session, second)
+  assert.equal(control.parents.get(first), made)
+  assert.equal(
+    control.parents.get(second),
+    made,
+    "a clone of the thread's session again, not of the runaway's"
+  )
+  assert.deepEqual(control.prompts[1].input, control.prompts[0].input)
+  assert.deepEqual(
+    endedBefore,
+    [first],
+    "the runaway's clone, which holds its stopped turn, ended before the second ask"
+  )
+  // The second answer finished: its clone is the thread's session, and the next step goes on from it.
+  assert.deepEqual(control.ended, [first, made])
+  control.beforePiece = noop
+  await adapter.structuredOutput(
+    structured({
+      messages: [
+        { role: "user", content: "Weather in Paris?" },
+        { role: "assistant", content: '{"city": "Tokyo"}' },
+        { role: "user", content: "And tomorrow?" }
+      ]
+    })
+  )
+  assert.equal(control.creates.length, 1)
+  assert.equal(control.parents.get(control.clones[2]), second)
+  assert.deepEqual(control.prompts[2].input, [
+    { role: "user", content: "And tomorrow?" }
+  ])
+
+  // Twice: neither clone goes on, and the failed step frees the thread's session too.
+  Object.assign(control, {
+    sessions: [],
+    clones: [],
+    ended: [],
+    answers: [runaway, runaway]
+  })
+  await assert.rejects(
+    adapter.structuredOutput(structured({ threadId: "again" })),
+    (e: Error & { code?: string }) => e.code === "runaway"
+  )
+  assert.equal(control.clones.length, 2)
+  assert.deepEqual(control.ended, [...control.clones, control.sessions[0]])
 })
 
 test("whitespace inside a string, and JSON's ordinary spacing, aren't a runaway", async () => {
@@ -1522,6 +1859,11 @@ test("the browser's own call stays the thread's history only as it was made: an 
       { tools: [weather] }
     )
     assert.equal(control.creates.length, 1, "the same session")
+    assert.equal(
+      control.parents.get(control.prompts[1].session),
+      control.prompts[0].session,
+      "a clone of the clone that made the call, the thread's session since"
+    )
     assert.equal(
       (control.prompts[1].input as Array<unknown>).length,
       1,
@@ -1691,7 +2033,10 @@ test("every step thinks on the thread's kept session, which reads only what's ne
     { role: "user", content: "Thanks" }
   ])
   assert.equal(control.creates.length, 1, "the same session without reasoning")
-  assert.equal(control.prompts[4].session, control.sessions[0])
+  // Without reasoning the reply's clone reads the messages itself, and goes on as the thread's session.
+  assert.equal(control.appends.length, 2, "nothing more is appended")
+  assert.equal(control.prompts[4].session, control.clones[4])
+  assert.equal(control.parents.get(control.clones[4]), control.sessions[0])
   assert.deepEqual(
     control.prompts[4].input,
     [
@@ -1700,6 +2045,10 @@ test("every step thinks on the thread's kept session, which reads only what's ne
     ],
     "what it hasn't read"
   )
+  assert.deepEqual(control.ended, [
+    ...control.clones.slice(0, 4),
+    control.sessions[0]
+  ])
 })
 
 test("where the browser has no append, the clones read the step's messages themselves, and the next step sends them again", async () => {
@@ -1737,13 +2086,15 @@ test("where the browser has no append, the clones read the step's messages thems
   }
 })
 
-test("reasoning off, or none: one prompt and no clone", async () => {
+test("reasoning off, or none: one prompt, of the reply's clone, and no draft", async () => {
   for (const extra of [{}, { reasoning: { level: "off", summary: true } }]) {
-    control.prompts = []
+    Object.assign(control, { prompts: [], clones: [] })
     const chunks = await run({ ...extra, threadId: JSON.stringify(extra) })
     assert.ok(!chunks.some((c) => c.type.startsWith("REASONING")))
     assert.equal(control.prompts.length, 1)
-    assert.equal(control.clones.length, 0)
+    assert.equal(control.clones.length, 1, "the reply's clone only")
+    assert.equal(control.prompts[0].session, control.clones[0])
+    assert.deepEqual(control.prompts[0].input, [asked])
     assert.equal(control.appends.length, 0)
   }
 })
@@ -2014,7 +2365,9 @@ test("budgetTokens stops the notes at that many streamed pieces, and the reply f
   })
   assert.ok(!none.some((c) => c.type.startsWith("REASONING")))
   assert.equal(control.prompts.length, 1)
-  assert.equal(control.clones.length, 0)
+  assert.equal(control.clones.length, 1, "the reply's clone only: no draft's")
+  assert.equal(control.prompts[0].session, control.clones[0])
+  assert.deepEqual(control.prompts[0].input, [asked])
   assert.equal(control.appends.length, 0)
 })
 
@@ -2223,14 +2576,16 @@ test("structured output with reasoning high: a clone drafts the notes, streamed 
       measured([answerInstruction()])
   )
 
-  // The answer was a clone's, so the thread's session doesn't hold it: the next step sends it.
+  // The answer's clone read the notes, so it ended with the answer and the thread's session doesn't hold it:
+  // the next step sends it, to a clone of that session.
   const next = [
     { role: "assistant", content: '{"city":"Tokyo"}' },
     { role: "user", content: "And tomorrow?" }
   ]
   await step(adapter, [asked, ...next])
   assert.equal(control.creates.length, 1, "the same session")
-  assert.equal(control.prompts[2].session, control.sessions[0])
+  assert.equal(control.prompts[2].session, control.clones[2])
+  assert.equal(control.parents.get(control.clones[2]), control.sessions[0])
   assert.deepEqual(control.prompts[2].input, next)
 })
 
@@ -2295,7 +2650,7 @@ test("structuredOutput() and chat() think first too; where the browser has no ap
   }
 })
 
-test("chat() with tools and reasoning high: a structured answer after a tool's results is the thread's session's, so the next step sends only what's new", async () => {
+test("chat() with tools and reasoning high: a structured answer after a tool's results is asked without notes, and its clone goes on as the thread's session, so the next step sends only what's new", async () => {
   const adapter = promptApiText("text")
   // The messages chat() gives the structured answer, to go on from.
   let finalized: Array<unknown> = []
@@ -2330,18 +2685,30 @@ test("chat() with tools and reasoning high: a structured answer after a tool's r
   assert.equal(control.creates.length, 2)
   const answer = control.prompts.at(-1)
   assert.deepEqual(answer?.options.responseConstraint, schema)
+  const answerer = control.clones.at(-1)
   assert.equal(
     answer?.session,
+    answerer,
+    "no notes: one clone, which answers the conversation itself"
+  )
+  assert.equal(
+    answerer && control.parents.get(answerer),
     control.sessions[1],
-    "no notes: the thread's own session answers, not a clone"
+    "a clone of the thread's new session"
   )
   assert.equal(
     (answer?.input as Array<unknown>).length,
     3,
     "the whole conversation"
   )
+  assert.equal(
+    control.ended.at(-1),
+    control.sessions[1],
+    "the session it was cloned from ends: the clone is the thread's"
+  )
+  assert.ok(answerer && !control.ended.includes(answerer))
 
-  // That session holds the answer and all before it, so a next step with its settings sends only the new message.
+  // That clone holds the answer and all before it, so a next step with its settings sends only the new message.
   const prompted = control.prompts.length
   const next = { role: "user", content: "And tomorrow?" }
   await step(
@@ -2350,13 +2717,17 @@ test("chat() with tools and reasoning high: a structured answer after a tool's r
     { threadId: "chat-tools-structured-reasoning" }
   )
   assert.equal(control.creates.length, 2, "the same session")
-  assert.equal(control.prompts[prompted].session, control.sessions[1])
+  assert.equal(
+    control.parents.get(control.prompts[prompted].session),
+    answerer,
+    "a clone of the answer's"
+  )
   assert.deepEqual(control.prompts[prompted].input, [next])
 })
 
-test("structured output without reasoning, or with it off: one prompt of the thread's session under the schema, and no clone", async () => {
+test("structured output without reasoning, or with it off: one prompt under the schema, of a clone that goes on as the thread's session, and no draft", async () => {
   for (const extra of [{}, { reasoning: { level: "off", summary: true } }]) {
-    Object.assign(control, { prompts: [] })
+    Object.assign(control, { prompts: [], clones: [], ended: [] })
     const chunks = await structuredStream(promptApiText("text"), {
       ...extra,
       threadId: JSON.stringify(extra)
@@ -2375,16 +2746,21 @@ test("structured output without reasoning, or with it off: one prompt of the thr
       raw: '{"city":"Tokyo"}'
     })
     assert.equal(control.prompts.length, 1)
+    assert.equal(control.clones.length, 1, "the answer's clone only")
+    assert.equal(control.prompts[0].session, control.clones[0])
     assert.equal(
-      control.prompts[0].session,
+      control.parents.get(control.clones[0]),
       control.sessions.at(-1),
-      "the thread's own session"
+      "a clone of the thread's session"
     )
     assert.deepEqual(control.prompts[0].input, [asked])
     assert.equal(control.prompts[0].options.responseConstraint, schema)
-    assert.equal(control.clones.length, 0)
     assert.equal(control.appends.length, 0)
-    assert.equal(control.destroyed, 0, "the thread keeps its session")
+    assert.deepEqual(
+      control.ended,
+      [control.sessions.at(-1)],
+      "the session it was cloned from ends; the thread keeps the clone"
+    )
     const usage = usageOf(chunks.at(-1)) as ReturnType<typeof usageOf> & {
       completionTokensDetails?: unknown
     }
@@ -2569,7 +2945,7 @@ test("clones report an overflow to onContextOverflow too: a reply after a tool's
   assert.deepEqual(overflows, ["contextoverflow"])
 })
 
-test("a call repaired at the reply's end isn't what the session holds: the thread's session starts over, and the next step sends the call as read", async () => {
+test("a call read at the reply's end isn't what the thread keeps: the reply's clone ends, the thread's session goes on, and the next step sends the call as read", async () => {
   const adapter = promptApiText("text")
   const asked = { role: "user", content: "Weather in Paris?" }
   control.pieces = [
@@ -2580,9 +2956,15 @@ test("a call repaired at the reply's end isn't what the session holds: the threa
   const end = chunks.find((c) => c.type === "TOOL_CALL_END")
   assert.deepEqual(end?.input, { city: "Paris" })
   assert.equal(
-    control.destroyed,
-    1,
-    "the session holds the call as the model wrote it, so it's closed"
+    (control.prompts[0].options.signal as AbortSignal).aborted,
+    false,
+    "the reply ran to its end"
+  )
+  assert.equal(control.prompts[0].session, control.clones[0])
+  assert.deepEqual(
+    control.ended,
+    [control.clones[0]],
+    "the clone holds the call as the model wrote it, so it ends; the thread's session isn't closed"
   )
   control.pieces = ["Sunny."]
   const id = String(end?.toolCallId)
@@ -2605,26 +2987,43 @@ test("a call repaired at the reply's end isn't what the session holds: the threa
     ],
     { tools: [weather] }
   )
-  assert.equal(control.creates.length, 2, "a new session")
+  assert.equal(control.creates.length, 1, "the same session")
   const sent = control.appends[0].input as Array<{
     role: string
     content: string
   }>
-  assert.equal(control.appends[0].session, control.sessions[1])
+  // The thread's session read nothing of the first step: it reads the question, the call as read and its result.
+  assert.equal(control.appends.length, 1)
+  assert.equal(control.appends[0].session, control.sessions[0])
+  assert.deepEqual(
+    sent.map((m) => m.role),
+    ["user", "assistant", "user"]
+  )
+  assert.deepEqual(sent[0], asked)
   assert.equal(
     sent[1].content,
     `\`\`\`tool_call\n{"name":"get_weather","arguments":{"city":"Paris"}}\n\`\`\``,
     "the call as read"
   )
+  assert.match(sent[2].content, /```tool_result/)
+  assert.equal(control.parents.get(control.clones[1]), control.sessions[0])
+  assert.ok(!control.ended.includes(control.sessions[0]))
 
-  // A whole call in a fence left open (Edge's Aion) needs no repair: the session goes on.
-  Object.assign(control, { creates: [], destroyed: 0 })
+  // A whole call in a fence left open (Edge's Aion) is read at the reply's end too: the clone holds it without
+  // its id, so it ends as well, and the thread's session goes on.
+  Object.assign(control, { creates: [], sessions: [], clones: [], ended: [] })
   control.pieces = [
     "```tool_call\n",
     '{"name": "get_weather", "arguments": {"city": "Paris"}}'
   ]
-  await step(adapter, [asked], { tools: [weather], threadId: "whole" })
-  assert.equal(control.destroyed, 0)
+  const whole = await step(adapter, [asked], {
+    tools: [weather],
+    threadId: "whole"
+  })
+  assert.equal(whole.at(-1)?.finishReason, "tool_calls")
+  assert.equal(control.creates.length, 1)
+  assert.deepEqual(control.ended, [control.clones[0]])
+  assert.equal(await adapter.contextUsage("whole"), 120, "kept for the thread")
 })
 
 test("promptCache retention none: a step after a tool's results asks the step's own session for the reply, with no clone", async () => {
