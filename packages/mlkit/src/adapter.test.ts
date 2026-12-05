@@ -797,6 +797,62 @@ test("the last of the thinking, which ML Kit sends after the answer's first piec
   assert.equal(textIn(one), "Hi!")
 })
 
+test("thinking that has shown only its label still comes before the answer", async () => {
+  native.replies = [
+    [
+      { type: "thought", text: "thought\n" },
+      { type: "delta", text: "Hi" },
+      { type: "thought", text: "A greeting is enough." },
+      { type: "delta", text: "!" },
+      { type: "done", text: "Hi!", finishReason: "stop" }
+    ]
+  ]
+  const chunks = await run(mlkitText({ native }), {
+    reasoning: { level: "high" }
+  })
+  assert.deepEqual(typesOf(chunks), [
+    "RUN_STARTED",
+    "REASONING_START",
+    "REASONING_MESSAGE_START",
+    "REASONING_MESSAGE_CONTENT",
+    "REASONING_MESSAGE_END",
+    "REASONING_END",
+    "TEXT_MESSAGE_START",
+    "TEXT_MESSAGE_CONTENT",
+    "TEXT_MESSAGE_END",
+    "RUN_FINISHED"
+  ])
+  assert.equal(reasoningIn(chunks), "A greeting is enough.")
+  assert.equal(textIn(chunks), "Hi!")
+})
+
+test("a response that fails keeps the answer it had, held or not, and ends its blocks before the error", async () => {
+  native.replies = [
+    [
+      { type: "thought", text: "A greeting" },
+      { type: "delta", text: "Hi" },
+      { type: "error", code: "busy", message: "Out of quota" }
+    ]
+  ]
+  const chunks = await run(mlkitText({ native }), {
+    reasoning: { level: "high" }
+  })
+  assert.deepEqual(typesOf(chunks), [
+    "RUN_STARTED",
+    "REASONING_START",
+    "REASONING_MESSAGE_START",
+    "REASONING_MESSAGE_CONTENT",
+    "REASONING_MESSAGE_END",
+    "REASONING_END",
+    "TEXT_MESSAGE_START",
+    "TEXT_MESSAGE_CONTENT",
+    "TEXT_MESSAGE_END",
+    "RUN_ERROR"
+  ])
+  assert.equal(textIn(chunks), "Hi")
+  assert.equal(chunks.at(-1)?.code, "busy")
+})
+
 test("thinking is off unless asked for: reasoning off, or none", async () => {
   const adapter = mlkitText({ native })
   await run(adapter)
