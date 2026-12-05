@@ -215,3 +215,55 @@ test("each drafted call repairs at most one call of a batch", () => {
     "two different drafts each call could follow: as written"
   )
 })
+
+test("a draft repairs a call of a batch only where its other strings agree, and drafts are the same in any key order", () => {
+  const email = (to: string, subject: string) => ({
+    name: "send_email",
+    arguments: JSON.stringify({ to, subject })
+  })
+  const none = () => false
+  const wrapped = "ctrl46alice@example.comctrl46"
+  assert.deepEqual(
+    callsWithoutControlTokens(
+      [email(wrapped, "Monday"), email(wrapped, "Tuesday")],
+      none,
+      {
+        notes: [
+          "send_email{to:<ctrl46>alice@example.com<ctrl46>,subject:<ctrl46>Monday<ctrl46>}",
+          "send_email{to:<ctrl46>alice@example.com<ctrl46>,subject:<ctrl46>Tuesday<ctrl46>}"
+        ]
+      }
+    ),
+    [
+      '{"to":"alice@example.com","subject":"Monday"}',
+      '{"to":"alice@example.com","subject":"Tuesday"}'
+    ],
+    "each subject picks its draft"
+  )
+  assert.deepEqual(
+    callsWithoutControlTokens([email(wrapped, "Friday")], none, {
+      notes: [
+        "send_email{to:<ctrl46>alice@example.com<ctrl46>,subject:<ctrl46>Monday<ctrl46>}"
+      ]
+    }),
+    [JSON.stringify({ to: wrapped, subject: "Friday" })],
+    "a draft whose subject is another isn't this call's"
+  )
+  assert.deepEqual(
+    callsWithoutControlTokens(
+      [email(wrapped, "Monday"), email(wrapped, "Monday")],
+      none,
+      {
+        notes: [
+          "send_email{to:<ctrl46>alice@example.com<ctrl46>,subject:<ctrl46>Monday<ctrl46>}",
+          "send_email{subject:<ctrl46>Monday<ctrl46>,to:<ctrl46>alice@example.com<ctrl46>}"
+        ]
+      }
+    ),
+    [
+      '{"to":"alice@example.com","subject":"Monday"}',
+      '{"to":"alice@example.com","subject":"Monday"}'
+    ],
+    "the same draft with its keys in another order: drafted twice"
+  )
+})

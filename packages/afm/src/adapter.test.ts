@@ -2640,6 +2640,57 @@ test("one drafted save repairs at most one save of a batch: the one written clea
   )
 })
 
+test("two drafted emails to one recipient: each call is repaired with the draft its subject matches", async () => {
+  const sendEmail = {
+    name: "send_email",
+    description: "Sends an email",
+    inputSchema: {
+      type: "object",
+      properties: { to: { type: "string" }, subject: { type: "string" } }
+    }
+  }
+  const editing = new EditingNative()
+  editing.replies = [
+    [
+      {
+        type: "done",
+        text: "send_email{to:<ctrl46>alice@example.com<ctrl46>,subject:<ctrl46>Monday<ctrl46>} send_email{subject:<ctrl46>Tuesday<ctrl46>,to:<ctrl46>alice@example.com<ctrl46>}"
+      }
+    ],
+    [
+      {
+        type: "toolCalls",
+        calls: [
+          {
+            id: "c1",
+            name: "send_email",
+            arguments:
+              '{"to":"ctrl46alice@example.comctrl46","subject":"Monday"}'
+          },
+          {
+            id: "c2",
+            name: "send_email",
+            arguments:
+              '{"to":"ctrl46alice@example.comctrl46","subject":"Tuesday"}'
+          }
+        ]
+      }
+    ]
+  ]
+  const chunks = await run(afmText({ native: editing }), {
+    ...high,
+    tools: [sendEmail],
+    messages: [user("Email Alice about Monday, and about Tuesday")]
+  })
+  assert.deepEqual(
+    chunks.filter((c) => c.type === "TOOL_CALL_END").map((c) => c.input),
+    [
+      { to: "alice@example.com", subject: "Monday" },
+      { to: "alice@example.com", subject: "Tuesday" }
+    ]
+  )
+})
+
 // A step that takes a session another step holds waits on it forever: the timeout fails the test instead.
 test(
   "two steps with the same results for a repaired call: one resumes the session, the other doesn't take it too",

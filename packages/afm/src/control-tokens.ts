@@ -336,9 +336,11 @@ export function argumentsWithoutControlTokens(
  * A batch of calls' arguments without the control tokens the step's notes
  * leaked (see `argumentsWithoutControlTokens`), each drafted call the evidence
  * for at most one call. A call that already holds a draft's strings as drafted
- * takes that draft first; a draft another call could be repaired to as well
- * repairs neither, and a call that two different drafts would repair stays as
- * the model wrote it. So `save{name:<ctrl46>report<ctrl46>}` drafted once, with
+ * takes that draft first. A draft is a call's only where repairing the call
+ * with it leaves every string the draft holds as drafted, so a draft whose
+ * subject is another doesn't repair the call's recipient. A draft another call
+ * could be repaired to as well repairs neither, and a call that two different
+ * drafts would repair stays as the model wrote it. So `save{name:<ctrl46>report<ctrl46>}` drafted once, with
  * the calls `report` and `ctrl46reportctrl46`, leaves the second as written.
  */
 export function callsWithoutControlTokens(
@@ -349,22 +351,27 @@ export function callsWithoutControlTokens(
   const repair = (call: { arguments: string }, drafts: Array<Drafted>) =>
     argumentsWithoutControlTokens(call.arguments, kept, { ...turn, drafts })
   const bare = calls.map((call) => repair(call, []))
-  // Drafts with the same tool and strings are one kind, of as many calls as the notes draft it.
+  // Drafts with the same tool and strings, in whatever order the notes write the keys, are one kind,
+  // of as many calls as the notes draft it.
   const kinds = new Map<string, { draft: DraftedCall; left: number }>()
   for (const draft of turn.notes.flatMap(drafted)) {
     if (!draft.strings.length) continue
-    const key = JSON.stringify(draft)
+    const key = JSON.stringify([
+      draft.tool,
+      draft.strings.map((string) => JSON.stringify(string)).sort()
+    ])
     const kind = kinds.get(key)
     if (kind) kind.left += 1
     else kinds.set(key, { draft, left: 1 })
   }
-  const parsed = calls.map((call) => {
+  const parse = (json: string) => {
     try {
-      return JSON.parse(call.arguments) as unknown
+      return JSON.parse(json) as unknown
     } catch {
       return undefined
     }
-  })
+  }
+  const parsed = calls.map((call) => parse(call.arguments))
   const at = (value: unknown, path: Path) =>
     path.reduce<unknown>(
       (inside, part) =>
@@ -380,14 +387,21 @@ export function callsWithoutControlTokens(
     for (const kind of kinds.values()) {
       if (kind.draft.tool !== call.name) continue
       // Written as drafted: this call followed the draft, which no other call takes.
-      if (
-        kind.draft.strings.every(
-          (draft) => at(parsed[index], draft.path) === draft.inner
-        )
-      )
-        kind.left -= 1
-      else if (repair(call, kind.draft.strings) !== bare[index])
-        kindsOf[index].push(kind)
+      const agrees = (args: unknown) =>
+        kind.draft.strings.every((draft) => {
+          const value = at(args, draft.path)
+          // A drafted string that holds a token of its own reaches the call without the leaked ones.
+          return (
+            value === draft.inner ||
+            value === withoutControlTokens(draft.inner, turn.tokens)
+          )
+        })
+      if (agrees(parsed[index])) kind.left -= 1
+      else {
+        const repaired = repair(call, kind.draft.strings)
+        if (repaired !== bare[index] && agrees(parse(repaired)))
+          kindsOf[index].push(kind)
+      }
     }
   }
   return calls.map((call, index) => {
