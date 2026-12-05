@@ -1330,6 +1330,52 @@ test("destroy() while a stream is paused at RUN_STARTED: resumed, it makes no se
   assert.equal((adapter as unknown as { live: Set<unknown> }).live.size, 0)
 })
 
+test("destroy() while a structured stream is paused, at RUN_STARTED or before its answer's events: resumed, it ends in a run error", async () => {
+  const live = (adapter: ReturnType<typeof promptApiText>) =>
+    (adapter as unknown as { live: Set<unknown> }).live.size
+  for (const pause of ["RUN_STARTED", "TEXT_MESSAGE_START"]) {
+    Object.assign(control, { creates: [], clones: [] })
+    const adapter = promptApiText("text")
+    const stream = adapter
+      .structuredOutputStream(structured())
+      [Symbol.asyncIterator]()
+    const seen: Array<Chunk> = []
+    for (;;) {
+      const next = await stream.next()
+      seen.push(next.value as Chunk)
+      if (next.done || (next.value as Chunk).type === pause) break
+    }
+    await adapter.destroy()
+    const rest: Array<Chunk> = []
+    for (let next = await stream.next(); !next.done; next = await stream.next())
+      rest.push(next.value as Chunk)
+    assert.deepEqual(typesOf(rest), ["RUN_ERROR"], pause)
+    assert.equal(
+      [...seen, ...rest].some((c) => c.name === "structured-output.complete"),
+      false
+    )
+    assert.equal(await adapter.contextUsage("thread"), undefined)
+    assert.equal(live(adapter), 0)
+    if (pause === "RUN_STARTED") {
+      assert.equal(control.creates.length, 0, "no session made")
+      assert.equal(control.clones.length, 0)
+    }
+  }
+
+  // Closed at RUN_STARTED: nothing is made, and nothing stays registered.
+  Object.assign(control, { creates: [] })
+  const adapter = promptApiText("text")
+  for (let i = 0; i < 8; i++) {
+    const stream = adapter
+      .structuredOutputStream(structured())
+      [Symbol.asyncIterator]()
+    await stream.next()
+    await stream.return?.()
+  }
+  assert.equal(control.creates.length, 0)
+  assert.equal(live(adapter), 0)
+})
+
 test("a stream closed at its first event, or mid-reply, leaves no step under way", async () => {
   const adapter = promptApiText("text")
   const live = () => (adapter as unknown as { live: Set<unknown> }).live.size

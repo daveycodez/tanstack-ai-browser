@@ -1231,17 +1231,65 @@ export class PromptApiTextAdapter extends BaseTextAdapter<
     const { threadId } = chatOptions
     const messageId = nextId("msg")
     const model = this.model
-    yield {
-      type: EventType.RUN_STARTED,
-      runId,
-      threadId,
-      model,
-      timestamp: Date.now()
-    }
-    let result: StructuredOutputResult<unknown>
+    // Under way from RUN_STARTED to RUN_FINISHED, as a reply's stream is (see chatStream): destroy() stops it at
+    // any event, and closing it unregisters it (finally).
+    const life = this.life(signalOf(chatOptions))
+    const { signal } = life
     try {
+      yield {
+        type: EventType.RUN_STARTED,
+        runId,
+        threadId,
+        model,
+        timestamp: Date.now()
+      }
+      // Resumed after destroy() (or the caller's abort): no session is made.
+      signal.throwIfAborted()
       // With reasoning, the working notes come first, as reasoning events.
-      result = yield* this.answerStructured(options)
+      const result = yield* this.answerStructured(options, life)
+      const events: Array<AdapterYieldChunk> = [
+        {
+          type: EventType.TEXT_MESSAGE_START,
+          messageId,
+          role: "assistant",
+          model,
+          timestamp: Date.now()
+        },
+        {
+          type: EventType.TEXT_MESSAGE_CONTENT,
+          messageId,
+          delta: result.rawText,
+          model,
+          timestamp: Date.now()
+        },
+        {
+          type: EventType.TEXT_MESSAGE_END,
+          messageId,
+          model,
+          timestamp: Date.now()
+        },
+        {
+          type: EventType.CUSTOM,
+          name: "structured-output.complete",
+          value: { object: result.data, raw: result.rawText },
+          model,
+          timestamp: Date.now()
+        },
+        {
+          type: EventType.RUN_FINISHED,
+          runId,
+          threadId,
+          model: result.model ?? model,
+          timestamp: Date.now(),
+          finishReason: "stop",
+          ...(result.usage && { usage: result.usage })
+        }
+      ]
+      for (const event of events) {
+        // Nothing more once destroy() has stopped the stream, its events left unread.
+        signal.throwIfAborted()
+        yield event
+      }
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error)
       const own = (error as { code?: unknown } | undefined)?.code
@@ -1264,43 +1312,8 @@ export class PromptApiTextAdapter extends BaseTextAdapter<
         ...(code && { code }),
         error: { message, ...(code && { code }) }
       }
-      return
-    }
-    yield {
-      type: EventType.TEXT_MESSAGE_START,
-      messageId,
-      role: "assistant",
-      model,
-      timestamp: Date.now()
-    }
-    yield {
-      type: EventType.TEXT_MESSAGE_CONTENT,
-      messageId,
-      delta: result.rawText,
-      model,
-      timestamp: Date.now()
-    }
-    yield {
-      type: EventType.TEXT_MESSAGE_END,
-      messageId,
-      model,
-      timestamp: Date.now()
-    }
-    yield {
-      type: EventType.CUSTOM,
-      name: "structured-output.complete",
-      value: { object: result.data, raw: result.rawText },
-      model,
-      timestamp: Date.now()
-    }
-    yield {
-      type: EventType.RUN_FINISHED,
-      runId,
-      threadId,
-      model: result.model ?? model,
-      timestamp: Date.now(),
-      finishReason: "stop",
-      ...(result.usage && { usage: result.usage })
+    } finally {
+      this.live.delete(life)
     }
   }
 
@@ -1330,10 +1343,12 @@ export class PromptApiTextAdapter extends BaseTextAdapter<
    * the answer comes under the schema with the notes in hand, as a reply's does.
    */
   private async *answerStructured(
-    options: StructuredOutputOptions<PromptApiTextModelOptions>
+    options: StructuredOutputOptions<PromptApiTextModelOptions>,
+    // The stream's, which unregisters it itself; else the answer's own.
+    outer?: Life
   ): AsyncGenerator<AdapterYieldChunk, StructuredOutputResult<unknown>> {
     const { chatOptions, outputSchema } = options
-    const life = this.life(signalOf(chatOptions))
+    const life = outer ?? this.life(signalOf(chatOptions))
     const { signal } = life
     let step: Awaited<ReturnType<typeof this.begin>> | undefined
     let failed = false
@@ -1482,7 +1497,7 @@ export class PromptApiTextAdapter extends BaseTextAdapter<
       failed = true
       throw error
     } finally {
-      this.live.delete(life)
+      if (!outer) this.live.delete(life)
       if (step)
         this.end(step.key, Promise.resolve(step.session), step.kept, failed)
     }
