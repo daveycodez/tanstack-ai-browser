@@ -81,8 +81,8 @@ const samePath = (a: Path, b: Path) =>
 type Drafted = { path: Path; n: string; inner: string }
 
 /** A call the notes draft: its tool and the strings it holds. */
-/** A drafted value that isn't a token-delimited string (`id:1`, `done:true`, `"Smith, Alice"`), as it reads. */
-type Scalar = { path: Path; text: string }
+/** A drafted value that isn't a token-delimited string, with its JSON type: `id:1`, `done:true`, `id:"001"`. */
+type Scalar = { path: Path; value: string | number | boolean | null }
 
 /** A call the notes draft: its tool, the strings it holds, and its other values. */
 type DraftedCall = {
@@ -168,13 +168,21 @@ function drafted(notes: string): Array<DraftedCall> {
         } catch {
           // Not JSON's escapes: as written.
         }
-        scalars.push({ path, text })
+        scalars.push({ path, value: text })
       } else {
         // Another value: a number, true, a word.
         const begin = at
         while (at < notes.length && !/[,}\]]/.test(notes[at])) at += 1
         const text = notes.slice(begin, at).trim()
-        if (text) scalars.push({ path, text })
+        let value: Scalar["value"] = text
+        try {
+          const read = JSON.parse(text) as unknown
+          if (read === null || typeof read !== "object")
+            value = read as Scalar["value"]
+        } catch {
+          // A bare word: text.
+        }
+        if (text) scalars.push({ path, value })
       }
     }
     const object = (path: Path): void => {
@@ -356,14 +364,15 @@ export function argumentsWithoutControlTokens(
 /**
  * A batch of calls' arguments without the control tokens the step's notes
  * leaked (see `argumentsWithoutControlTokens`), each drafted call the evidence
- * for at most one call. A call that already holds a draft's strings as drafted
- * takes that draft first. A draft is a call's only where repairing the call
- * with it leaves every string the draft holds as drafted, so a draft whose
- * subject is another doesn't repair the call's recipient, and its other values
- * (a record's `id:1`) hold too. A call written as several drafts takes only
- * the one that writes the most of its values. A draft another call
- * could be repaired to as well repairs neither, and a call that two different
- * drafts would repair stays as the model wrote it. So `save{name:<ctrl46>report<ctrl46>}` drafted once, with
+ * for at most one call. A draft is a call's where the call is written as it,
+ * or where repairing the call with it leaves every value the draft writes as
+ * drafted: its strings, and its other values with their types (a record's
+ * `id:1`, not `id:"001"`), so a draft whose subject is another doesn't repair
+ * the call's recipient. Drafts are given to calls across the whole batch, as
+ * many calls as can have one, and a call is repaired only where every such
+ * assignment repairs it with the same draft: a draft another call could take
+ * as well repairs neither, and a call that two different drafts would repair
+ * stays as the model wrote it. So `save{name:<ctrl46>report<ctrl46>}` drafted once, with
  * the calls `report` and `ctrl46reportctrl46`, leaves the second as written.
  */
 export function callsWithoutControlTokens(
@@ -378,7 +387,7 @@ export function callsWithoutControlTokens(
   // of as many calls as the notes draft it.
   const kinds = new Map<string, { draft: DraftedCall; left: number }>()
   for (const draft of turn.notes.flatMap(drafted)) {
-    if (!draft.strings.length) continue
+    if (!draft.strings.length && !draft.scalars.length) continue
     const key = JSON.stringify([
       draft.tool,
       draft.strings.map((string) => JSON.stringify(string)).sort(),
@@ -404,10 +413,8 @@ export function callsWithoutControlTokens(
           : undefined,
       value
     )
-  const kindsOf = calls.map(
-    () => [] as Array<{ draft: DraftedCall; left: number }>
-  )
-  // Whether arguments hold every value a draft writes: its strings, and its other values (a record's id).
+  // Whether arguments hold every value a draft writes: its strings, and its other values with their
+  // types (a record's id 1 isn't "001").
   const agrees = (draft: DraftedCall, args: unknown) =>
     draft.strings.every((string) => {
       const value = at(args, string.path)
@@ -417,39 +424,67 @@ export function callsWithoutControlTokens(
         value === withoutControlTokens(string.inner, turn.tokens)
       )
     }) &&
-    draft.scalars.every((scalar) => {
-      const value = at(args, scalar.path)
-      return typeof value === "string"
-        ? value === scalar.text
-        : typeof value === "number"
-          ? value === Number(scalar.text)
-          : (typeof value === "boolean" || value === null) &&
-            String(value) === scalar.text
-    })
-  const size = (draft: DraftedCall) =>
-    draft.strings.length + draft.scalars.length
-  for (const [index, call] of calls.entries()) {
-    const ofTool = [...kinds.values()].filter(
-      (kind) => kind.draft.tool === call.name
-    )
-    // Written as drafted: this call followed the draft, which no other call takes. A call that holds
-    // several drafts' values took the one that writes the most of them (each one that writes as many).
-    const clean = ofTool.filter((kind) => agrees(kind.draft, parsed[index]))
-    if (clean.length) {
-      const most = Math.max(...clean.map((kind) => size(kind.draft)))
-      for (const kind of clean) if (size(kind.draft) === most) kind.left -= 1
-      continue
-    }
-    for (const kind of ofTool) {
+    draft.scalars.every((scalar) => at(args, scalar.path) === scalar.value)
+  const list = [...kinds.values()]
+  // Each call's drafts: one it's written as (clean), or one it's repaired to that its values then hold.
+  const options = calls.map((call, index) =>
+    list.flatMap((kind, k) => {
+      if (kind.draft.tool !== call.name) return []
+      if (agrees(kind.draft, parsed[index])) return [{ k, repairs: false }]
+      if (!kind.draft.strings.length) return []
       const repaired = repair(call, kind.draft.strings)
-      if (repaired !== bare[index] && agrees(kind.draft, parse(repaired)))
-        kindsOf[index].push(kind)
+      return repaired !== bare[index] && agrees(kind.draft, parse(repaired))
+        ? [{ k, repairs: true }]
+        : []
+    })
+  )
+  // The batch's assignments of drafts to calls, each draft to as many calls as the notes draft it, that
+  // give the most calls a draft. A call is repaired only where every one of them repairs it with the
+  // same draft. A batch too large to search is passed on as the model wrote it.
+  const left = list.map((kind) => kind.left)
+  const chosen: Array<number> = calls.map(() => -1)
+  let best = -1
+  let outcomes: Array<Set<string>> = []
+  let budget = 20000
+  const search = (index: number, matched: number): void => {
+    if ((budget -= 1) < 0) throw new Error("too many assignments")
+    const reachable = options
+      .slice(index)
+      .filter((found) => found.length).length
+    if (matched + reachable < best) return
+    if (index === calls.length) {
+      if (matched > best) {
+        best = matched
+        outcomes = calls.map(() => new Set())
+      }
+      chosen.forEach((option, at) => {
+        const picked = options[at][option]
+        outcomes[at].add(
+          picked?.repairs ? String(picked.k) : option === -1 ? "none" : "clean"
+        )
+      })
+      return
     }
+    for (const [option, { k }] of options[index].entries()) {
+      if (!left[k]) continue
+      left[k] -= 1
+      chosen[index] = option
+      search(index + 1, matched + 1)
+      left[k] += 1
+    }
+    chosen[index] = -1
+    search(index + 1, matched)
+  }
+  try {
+    search(0, 0)
+  } catch {
+    return bare
   }
   return calls.map((call, index) => {
-    const [kind, ...others] = kindsOf[index]
-    if (!kind || others.length) return bare[index]
-    const takers = kindsOf.filter((found) => found.includes(kind)).length
-    return takers <= kind.left ? repair(call, kind.draft.strings) : bare[index]
+    const [only, ...others] = outcomes[index] ?? []
+    const k = Number(only)
+    return others.length || !Number.isInteger(k)
+      ? bare[index]
+      : repair(call, list[k].draft.strings)
   })
 }

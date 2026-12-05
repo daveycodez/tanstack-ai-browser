@@ -2691,7 +2691,7 @@ test("two drafted emails to one recipient: each call is repaired with the draft 
   )
 })
 
-test("a draft for another record, or one a clean call already followed, doesn't repair a call", async () => {
+test("a draft for another record (by value or by type), or one a clean call already followed, doesn't repair a call", async () => {
   const tool = (name: string, keys: Array<string>) => ({
     name,
     description: name,
@@ -2720,7 +2720,38 @@ test("a draft for another record, or one a clean call already followed, doesn't 
         { to: "alice@example.com", subject: "Tuesday" }
       ],
       [tool("send_email", ["to", "subject"])]
-    ]
+    ],
+    [
+      'update{id:"001",title:<ctrl46>report<ctrl46>}',
+      ['{"id":1,"title":"ctrl46reportctrl46"}'],
+      "Title record 1 ctrl46reportctrl46",
+      [{ id: 1, title: "ctrl46reportctrl46" }],
+      [tool("update", ["id", "title"])]
+    ],
+    ...(
+      [
+        [
+          '{"to":"alice@example.com","subject":"Monday","priority":"normal"}',
+          '{"to":"ctrl46alice@example.comctrl46","subject":"Tuesday","priority":"normal"}'
+        ],
+        [
+          '{"to":"ctrl46alice@example.comctrl46","subject":"Tuesday","priority":"normal"}',
+          '{"to":"alice@example.com","subject":"Monday","priority":"normal"}'
+        ]
+      ] as const
+    ).map(
+      (order) =>
+        [
+          "send_email{to:<ctrl46>alice@example.com<ctrl46>,subject:<ctrl46>Monday<ctrl46>} send_email{to:<ctrl46>alice@example.com<ctrl46>,priority:normal}",
+          order,
+          "Email Alice about Monday, and about Tuesday, at normal priority",
+          order.map((args) => ({
+            ...JSON.parse(args),
+            to: "alice@example.com"
+          })),
+          [tool("send_email", ["to", "subject", "priority"])]
+        ] as const
+    )
   ] as const) {
     const editing = new EditingNative()
     editing.replies = [

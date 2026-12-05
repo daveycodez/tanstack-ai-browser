@@ -327,3 +327,50 @@ test("a draft's other values must hold too, and a clean call takes only the draf
     "Monday takes its own draft, leaving the recipient-only one for Tuesday"
   )
 })
+
+test("drafted values keep their types, and drafts are given out across the whole batch", () => {
+  const none = () => false
+  assert.deepEqual(
+    callsWithoutControlTokens(
+      [{ name: "update", arguments: '{"id":1,"title":"ctrl46reportctrl46"}' }],
+      none,
+      { notes: ['update{id:"001",title:<ctrl46>report<ctrl46>}'] }
+    ),
+    ['{"id":1,"title":"ctrl46reportctrl46"}'],
+    'record "001" isn\'t record 1'
+  )
+  assert.deepEqual(
+    callsWithoutControlTokens(
+      [
+        {
+          name: "update",
+          arguments: '{"id":"001","title":"ctrl46reportctrl46"}'
+        }
+      ],
+      none,
+      { notes: ['update{id:"001",title:<ctrl46>report<ctrl46>}'] }
+    ),
+    ['{"id":"001","title":"report"}'],
+    'record "001" is'
+  )
+  const email = (to: string, subject: string) => ({
+    name: "send_email",
+    arguments: JSON.stringify({ to, subject, priority: "normal" })
+  })
+  const notes = [
+    "send_email{to:<ctrl46>alice@example.com<ctrl46>,subject:<ctrl46>Monday<ctrl46>} send_email{to:<ctrl46>alice@example.com<ctrl46>,priority:normal}"
+  ]
+  const monday = email("alice@example.com", "Monday")
+  const tuesday = email("ctrl46alice@example.comctrl46", "Tuesday")
+  const fixed = email("alice@example.com", "Tuesday").arguments
+  assert.deepEqual(
+    callsWithoutControlTokens([monday, tuesday], none, { notes }),
+    [monday.arguments, fixed],
+    "Monday could take either draft; Tuesday only the priority one"
+  )
+  assert.deepEqual(
+    callsWithoutControlTokens([tuesday, monday], none, { notes }),
+    [fixed, monday.arguments],
+    "in either order"
+  )
+})
