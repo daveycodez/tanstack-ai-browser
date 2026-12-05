@@ -1317,10 +1317,7 @@ test("destroy() while a reply's events are left unread: no tool call follows, on
   const fence =
     '```tool_call\n{"name": "get_weather", "arguments": {"city": "Paris"}}\n```'
   // The call's text in the reply's first piece, or in its second.
-  for (const pieces of [
-    ["Checking. ", fence],
-    [`Checking. ${fence}`]
-  ]) {
+  for (const pieces of [["Checking. ", fence], [`Checking. ${fence}`]]) {
     control.pieces = pieces
     const adapter = promptApiText("text")
     const chunks: Array<Chunk> = []
@@ -1819,7 +1816,11 @@ test("promptCache retention none: the step's own session answers under the schem
   assert.deepEqual(result.data, { city: "Tokyo" })
   assert.equal(control.clones.length, 0)
   assert.equal(control.prompts[0].session, control.sessions[0])
-  assert.deepEqual(control.ended, [control.sessions[0]], "closed after the step")
+  assert.deepEqual(
+    control.ended,
+    [control.sessions[0]],
+    "closed after the step"
+  )
 
   const runaway = [
     '{"cards":[{"name":"a"}',

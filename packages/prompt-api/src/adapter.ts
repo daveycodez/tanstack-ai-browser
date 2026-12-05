@@ -1374,14 +1374,7 @@ export class PromptApiTextAdapter extends BaseTextAdapter<
         const draftInput = [...before, answerInstruction()]
         // No tool reader: a structured answer has no tools, so all the draft writes is notes.
         const ended = yield* this.reasoned(
-          this.draft(
-            session,
-            draftInput,
-            life,
-            thinking.budget,
-            max,
-            undefined
-          )
+          this.draft(session, draftInput, life, thinking.budget, max, undefined)
         )
         draft = { input: draftInput, ...ended }
         // The cap covers the notes and the answer together: notes that reached it leave no answer.
