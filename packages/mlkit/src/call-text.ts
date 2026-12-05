@@ -31,9 +31,14 @@ export function callTextFilter() {
       }
       // The end of the text may be the opening token's start: it waits for the next chunk.
       let keep = Math.min(OPENING.length - 1, all.length)
-      while (keep > 0 && !OPENING.startsWith(all.slice(all.length - keep))) keep--
+      while (keep > 0 && !OPENING.startsWith(all.slice(all.length - keep)))
+        keep--
       held = all.slice(all.length - keep)
       return all.slice(0, all.length - keep)
+    },
+    /** Whether text is held back, until `end` says whether it was a call. */
+    get holding(): boolean {
+      return held !== ""
     },
     end(calledTools: boolean): string {
       const rest = calledTools && inCall ? "" : held

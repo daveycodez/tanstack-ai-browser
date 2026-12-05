@@ -136,7 +136,7 @@ Gemini Nano writes a call as text between control tokens (`<ctrl42>call:get_weat
 
 ### Thinking
 
-Where the model has thinking mode, `chat()`'s `reasoning` level turns it on (`"high"`) or off, and the model's thoughts come as reasoning events before its answer. `modelOptions.enableThinking` does the same for one request. Where the model has none, both are left off. The thinking opens with the word "thought" on a line of its own, the channel's name, which the adapter leaves out. Thinking takes time: on a Pixel 10 Pro, "What is 17 * 23?" took 6.6 s with it on, where one-line replies without it took 0.3 to 0.5 s.
+Where the model has thinking mode, `chat()`'s `reasoning` level turns it on (`"high"`) or off, and the model's thoughts come as reasoning events before its answer. `modelOptions.enableThinking` does the same for one request. Where the model has none, both are left off. The thinking opens with the word "thought" on a line of its own, the channel's name, which the adapter leaves out. ML Kit can send thinking after the answer's first piece (on a Pixel 10 Pro, its last chunk), so with thinking on the adapter holds that piece for one event, and the reasoning ends before the text starts. Thinking takes time: on a Pixel 10 Pro, "What is 17 * 23?" took 6.6 s with it on, where one-line replies without it took 0.3 to 0.5 s.
 
 ### Images
 
