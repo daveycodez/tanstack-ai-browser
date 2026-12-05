@@ -2578,6 +2578,43 @@ test("a step's notes that never close a string don't keep the next step's draft 
   assert.deepEqual(end?.input, { name: "report" })
 })
 
+test("an earlier step's draft doesn't repair a later step's call", async () => {
+  const editing = new EditingNative()
+  editing.replies = [
+    [{ type: "done", text: "save{name:<ctrl46>report<ctrl46>}" }],
+    [
+      {
+        type: "toolCalls",
+        calls: [{ id: "c1", name: "save", arguments: '{"name":"report"}' }]
+      }
+    ],
+    [{ type: "done", text: "Now the second file." }],
+    [
+      {
+        type: "toolCalls",
+        calls: [
+          { id: "c2", name: "save", arguments: '{"name":"ctrl46reportctrl46"}' }
+        ]
+      }
+    ]
+  ]
+  const asked = "Save report, then the same name with ctrl46 on both sides"
+  const adapter = afmText({ native: editing })
+  const first = await run(adapter, {
+    ...high,
+    tools: [save],
+    messages: [user(asked)]
+  })
+  const saved = first.find((c) => c.type === "TOOL_CALL_ARGS")?.delta
+  const second = await run(adapter, {
+    ...high,
+    tools: [save],
+    messages: savedThen(saved, "ok").map((m, i) => (i === 0 ? user(asked) : m))
+  })
+  const end = second.find((c) => c.type === "TOOL_CALL_END")
+  assert.deepEqual(end?.input, { name: "ctrl46reportctrl46" })
+})
+
 // A step that takes a session another step holds waits on it forever: the timeout fails the test instead.
 test(
   "two steps with the same results for a repaired call: one resumes the session, the other doesn't take it too",

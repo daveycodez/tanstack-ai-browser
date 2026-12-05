@@ -172,8 +172,6 @@ type Thread = {
   thought?: {
     prompts: number
     message: string | undefined
-    /** The turn's notes as the model wrote them, each step's, control tokens and all: what its calls may have copied (control-tokens.ts). */
-    notes?: Array<string>
   }
   /** Calls waiting for results whose control tokens came out: their arguments as `chat()` got them, by call id. */
   repaired: Map<string, string>
@@ -883,7 +881,6 @@ export class AfmTextAdapter extends BaseTextAdapter<
       const endNotes = function* (): Generator<AdapterYieldChunk> {
         if (!notes) return
         yield* showNote(shown.flush())
-        if (thread.thought) (thread.thought.notes ??= []).push(notes)
         yield {
           type: EventType.REASONING_MESSAGE_END,
           messageId: reasoningId,
@@ -1110,9 +1107,9 @@ export class AfmTextAdapter extends BaseTextAdapter<
           // In a turn with notes, the calls' arguments without the control tokens the notes leaked (control-tokens.ts):
           // tokens the conversation doesn't hold, and wrappers the notes draft as a call's delimiters around the
           // same value. Values the conversation holds as they are (the user's, a tool's result) stay.
+          // Only this step's notes: a call is checked against the draft it followed, not an earlier step's.
           const held =
-            thread.thought &&
-            event.calls.some((call) => call.arguments.includes("ctrl"))
+            notes && event.calls.some((call) => call.arguments.includes("ctrl"))
               ? heldBy(options)
               : undefined
           const calls = event.calls.map((call) => {
@@ -1122,7 +1119,7 @@ export class AfmTextAdapter extends BaseTextAdapter<
               held.values,
               {
                 tokens: held.tokens,
-                notes: thread.thought?.notes ?? [],
+                notes,
                 tool: call.name
               }
             )
