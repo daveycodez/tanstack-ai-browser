@@ -79,7 +79,7 @@ function parametersOf(tool: Pick<Tool, "inputSchema">): Array<string> {
 /**
  * The tools and their format, and nothing else: the tools as JSON, one a
  * line (name, description and schema, as given), how a call is written (one a reply:
- * the adapter reads the first) and how results come back. When to call a
+ * the adapter reads the first) and that its result comes back. When to call a
  * tool, and how to answer, are the caller's system prompt's to say, as with
  * a model whose chat template lists its tools.
  *
@@ -88,6 +88,26 @@ function parametersOf(tool: Pick<Tool, "inputSchema">): Array<string> {
  * inputs, which failed the tool's schema. Its arguments are `{}`, valid JSON
  * as a copied call must be (`{...}` would be read as text), and the words
  * before it say `{}` is for a tool with no parameters.
+ *
+ * Results get a sentence and no example. Shown a sample ```tool_result fence
+ * after the call's, Gemini Nano (Chrome 158) wrote that fence itself, with a
+ * result it made up, in place of the call: 16 replies of 20 to a question a
+ * tool answers, asked after a greeting (17 of 20 with the sample above the
+ * call's format, so not for being read last). With the sentence, none of 20
+ * was that fence and 19 were the call. The sentence is worded for two things
+ * the sample also did:
+ *
+ * - It says a result comes back, a call at a time. Told nothing of results,
+ *   Gemini Nano stopped chaining calls: asked for the weather where the user
+ *   is, it called the weather tool with "my location" as the city (8 runs of
+ *   10), where it otherwise asks for the location first (17 of 20 with the
+ *   sample, 16 of 20 with the sentence). Told only "The tool’s result comes
+ *   back in the next message.", it got the location and then made up the
+ *   weather (14 of 20).
+ * - It spells the fence as the example opens, ```tool_call, as the sample's
+ *   sentence spelled its own. With the fence only named (`tool_call`), Aion
+ *   (Edge 159) wrote its calls in a ```json fence, as `{"tool_call": {…}}`,
+ *   which isn't a call as the reader reads one (10 of 10).
  */
 function toolInstructions(tools: ReadonlyArray<Tool>) {
   const definitions = tools.map((tool) => ({ name: tool.name, description: tool.description, parameters: tool.inputSchema ?? { type: "object", properties: {} } }))
@@ -101,11 +121,7 @@ To call a tool, write one JSON object in a \`tool_call\` fence. Use the tool’s
 {"name": "tool_name", "arguments": {}}
 \`\`\`
 
-Tool results come back in a \`\`\`tool_result fence, a line of JSON each:
-
-\`\`\`tool_result
-{"name": "tool_name", "result": {...}, "error": false}
-\`\`\``
+Call one tool at a time, in a \`\`\`tool_call fence: each tool’s result comes back in the next message.`
 }
 
 /** The system prompt: the caller's, then the tools and their format; unchanged without tools. */

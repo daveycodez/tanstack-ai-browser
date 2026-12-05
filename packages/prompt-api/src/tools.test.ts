@@ -272,7 +272,12 @@ test("the system prompt is the caller's, then the tools and their format, with n
   // No parameter names to copy: the tools' own are the only ones in the prompt.
   assert.doesNotMatch(prompt, /param1|value1/)
   assert.doesNotMatch(prompt, /"id"/, "no ids to copy")
-  assert.match(prompt, /Tool results come back in a ```tool_result fence, a line of JSON each:\n\n```tool_result\n\{"name": "tool_name", "result": \{\.\.\.\}, "error": false\}\n```$/)
+  // Results get a sentence, the block's last words, and no example: shown a sample fence, Gemini Nano wrote one itself in place of the call.
+  assert.ok(
+    prompt.endsWith('{"name": "tool_name", "arguments": {}}\n```\n\nCall one tool at a time, in a ```tool_call fence: each tool’s result comes back in the next message.')
+  )
+  assert.doesNotMatch(prompt, /tool_result/, "no result fence to copy")
+  assert.equal(prompt.match(/^```/gm)?.length, 2, "the call's example is the only fence")
   // The format only: no persona, and nothing on when to call a tool or how to answer.
   assert.doesNotMatch(prompt, /You are|helpful|If no tool|reasoning|Important/i)
   assert.equal(

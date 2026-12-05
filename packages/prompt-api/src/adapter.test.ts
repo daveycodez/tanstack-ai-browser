@@ -183,6 +183,9 @@ test("tools go in the system prompt; a fenced call ends the step with TOOL_CALL 
   const chunks = await run({ tools: [weather], systemPrompts: ["Be brief."] })
   const system = String((control.creates[0].initialPrompts as Array<{ content: string }>)[0].content)
   assert.match(system, /^Be brief\.\n\n# Tools\n\{"name":"get_weather"/)
+  // The session reads how a call is written and that its result comes back, with no result fence to copy.
+  assert.match(system, /```tool_call\n\{"name": "tool_name", "arguments": \{\}\}\n```\n\nCall one tool at a time, in a ```tool_call fence: each tool’s result comes back in the next message\.$/)
+  assert.doesNotMatch(system, /tool_result/)
   assert.deepEqual(typesOf(chunks), [
     "RUN_STARTED",
     "TEXT_MESSAGE_START",
