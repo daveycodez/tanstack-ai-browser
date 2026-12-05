@@ -61,30 +61,39 @@ export function controlTokenFilter(kept: ReadonlySet<string> = new Set()) {
   }
 }
 
-/** A string value without control tokens: inside it, or wrapped around it. */
-function cleaned(value: string): string {
+type Keep = { values: (text: string) => boolean; tokens: ReadonlySet<string> }
+
+/**
+ * A string value without control tokens wrapped around it, or inside it but
+ * for the ones in `keep.tokens`. A value that unwraps to one `keep.values`
+ * keeps (a path the user asked for, wrapped) is that value, as it is.
+ */
+function cleaned(value: string, keep: Keep): string {
   const unwrapped = value.replace(WRAPPED, "$2")
-  return withoutControlTokens(unwrapped)
+  if (unwrapped !== value && keep.values(unwrapped)) return unwrapped
+  return withoutControlTokens(unwrapped, keep.tokens)
 }
 
-function walk(value: unknown, kept: (text: string) => boolean): unknown {
-  if (typeof value === "string") return kept(value) ? value : cleaned(value)
-  if (Array.isArray(value)) return value.map((item) => walk(item, kept))
+function walk(value: unknown, keep: Keep): unknown {
+  if (typeof value === "string")
+    return keep.values(value) ? value : cleaned(value, keep)
+  if (Array.isArray(value)) return value.map((item) => walk(item, keep))
   if (value && typeof value === "object")
     return Object.fromEntries(
-      Object.entries(value).map(([key, item]) => [key, walk(item, kept)])
+      Object.entries(value).map(([key, item]) => [key, walk(item, keep)])
     )
   return value
 }
 
 /**
  * A call's arguments (JSON) without control tokens in their string values,
- * but for the values `kept` keeps. Arguments that have none, or that aren't
- * JSON, are returned as the model wrote them.
+ * but for the values `kept` keeps and the tokens in `tokens`. Arguments that
+ * have none, or that aren't JSON, are returned as the model wrote them.
  */
 export function argumentsWithoutControlTokens(
   json: string,
-  kept: (value: string) => boolean = () => false
+  kept: (value: string) => boolean = () => false,
+  tokens: ReadonlySet<string> = new Set()
 ): string {
   if (!json.includes("ctrl")) return json
   let parsed: unknown
@@ -93,7 +102,13 @@ export function argumentsWithoutControlTokens(
   } catch {
     return json
   }
-  const repaired = walk(parsed, kept)
+  // Arguments nested deeper than the call stack are passed on as the model wrote them.
+  let repaired: unknown
+  try {
+    repaired = walk(parsed, { values: kept, tokens })
+  } catch {
+    return json
+  }
   return JSON.stringify(repaired) === JSON.stringify(parsed)
     ? json
     : JSON.stringify(repaired)

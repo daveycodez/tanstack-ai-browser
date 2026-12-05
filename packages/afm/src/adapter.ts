@@ -294,18 +294,20 @@ function decodedStrings(text: string): Array<string> {
   } catch {
     return []
   }
+  // Walked with a stack of its own, not by recursion: JSON nested deeper than the call stack is still JSON.
   const found: Array<string> = []
-  const walk = (value: unknown) => {
+  const left: Array<unknown> = [parsed]
+  while (left.length > 0) {
+    const value = left.pop()
     if (typeof value === "string") found.push(value)
-    else if (Array.isArray(value)) value.forEach(walk)
+    else if (Array.isArray(value)) for (const item of value) left.push(item)
     else if (value && typeof value === "object")
       for (const [key, item] of Object.entries(value)) {
         // A key is text a tool returned too: a directory listing keyed by path.
         found.push(key)
-        walk(item)
+        left.push(item)
       }
   }
-  walk(parsed)
   return found
 }
 
@@ -320,10 +322,13 @@ function conversationStrings(messages: ReadonlyArray<ModelMessage>) {
   return [...texts, ...texts.flatMap(decodedStrings)]
 }
 
-/** Whether `value` is in a conversation as it is (see `conversationStrings`). */
-function holdsValue(messages: ReadonlyArray<ModelMessage>) {
+/** What a conversation holds that a call's values keep: its strings (see `conversationStrings`), and its control tokens. */
+function heldBy(messages: ReadonlyArray<ModelMessage>) {
   const all = conversationStrings(messages)
-  return (value: string) => all.some((text) => text.includes(value))
+  return {
+    values: (value: string) => all.some((text) => text.includes(value)),
+    tokens: controlTokensIn(all.join("\n"))
+  }
 }
 
 /** The control tokens a conversation holds itself: the user's or a tool's, not a leak. */
@@ -828,8 +833,11 @@ export class AfmTextAdapter extends BaseTextAdapter<
       const reasoningId = nextId("reasoning")
       let notes = ""
       // The notes as the model wrote them (`notes`), and as they're shown and handed on: without control
-      // tokens (control-tokens.ts), but for those the conversation holds itself.
-      const supplied = suppliedTokens(options.messages)
+      // tokens (control-tokens.ts), but for those the conversation holds itself. (A step without notes
+      // has none to look for.)
+      const supplied: ReadonlySet<string> = thinking
+        ? suppliedTokens(options.messages)
+        : new Set()
       const shown = controlTokenFilter(supplied)
       const handed = (text: string) => withoutControlTokens(text, supplied)
       const showNote = function* (delta: string): Generator<AdapterYieldChunk> {
@@ -1099,12 +1107,13 @@ export class AfmTextAdapter extends BaseTextAdapter<
           // In a turn whose notes leaked control tokens, the calls' arguments without them (control-tokens.ts),
           // but for values the conversation holds as they are: the user's, or a tool's result passed on.
           const leaked = !!thread.thought?.leaked
-          const said = leaked ? holdsValue(options.messages) : undefined
+          const held = leaked ? heldBy(options.messages) : undefined
           const calls = event.calls.map((call) => {
-            if (!leaked) return call
+            if (!held) return call
             const args = argumentsWithoutControlTokens(
               call.arguments,
-              (value) => !!said?.(value)
+              held.values,
+              held.tokens
             )
             if (args === call.arguments) return call
             thread.repaired.set(call.id, args)

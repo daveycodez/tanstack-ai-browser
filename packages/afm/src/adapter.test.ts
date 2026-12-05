@@ -2054,6 +2054,64 @@ test("a token the conversation holds is kept; another one the notes leak still c
   assert.deepEqual(end?.input, { folder: "notes" })
 })
 
+for (const [label, wrapped] of [
+  ["bracketed", "<ctrl46>reports/<ctrl17>/notes<ctrl46>"],
+  ["bracketless", "ctrl46reports/<ctrl17>/notesctrl46"]
+] as const) {
+  test(`a path the user asked for, a token in it, wrapped in a leaked one (${label}): the wrapper comes out, the path stays`, async () => {
+    const editing = new EditingNative()
+    editing.replies = [
+      [
+        {
+          type: "done",
+          text: "open{path:<ctrl46>reports/<ctrl17>/notes<ctrl46>}"
+        }
+      ],
+      [
+        {
+          type: "toolCalls",
+          calls: [
+            {
+              id: "c1",
+              name: "open",
+              arguments: JSON.stringify({ path: wrapped })
+            }
+          ]
+        }
+      ]
+    ]
+    const open = {
+      name: "open",
+      description: "Opens a file",
+      inputSchema: { type: "object", properties: { path: { type: "string" } } }
+    }
+    const chunks = await run(afmText({ native: editing }), {
+      ...high,
+      tools: [open],
+      messages: [user("Open reports/<ctrl17>/notes")]
+    })
+    assert.equal(reasoningIn(chunks), "open{path:reports/<ctrl17>/notes}")
+    const end = chunks.find((c) => c.type === "TOOL_CALL_END")
+    assert.deepEqual(end?.input, { path: "reports/<ctrl17>/notes" })
+  })
+}
+
+test("a message of JSON nested deeper than the call stack is answered: with reasoning off, and with it", async () => {
+  const deep = "[".repeat(20000) + "]".repeat(20000)
+  for (const extra of [{}, high]) {
+    const editing = new EditingNative()
+    editing.replies = [
+      [{ type: "done", text: "Notes." }],
+      [{ type: "done", text: "Nested arrays." }]
+    ]
+    const chunks = await run(afmText({ native: editing }), {
+      ...extra,
+      messages: [user(deep)]
+    })
+    assert.ok(!chunks.some((c) => c.type === "RUN_ERROR"))
+  }
+})
+
 // A step that takes a session another step holds waits on it forever: the timeout fails the test instead.
 test(
   "two steps with the same results for a repaired call: one resumes the session, the other doesn't take it too",

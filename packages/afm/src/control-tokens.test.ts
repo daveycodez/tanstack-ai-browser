@@ -87,3 +87,9 @@ test("tokens in `kept` stay in text and in a stream; the others come out", () =>
     "x <ctrl17> y"
   )
 })
+
+test("arguments nested deeper than the call stack come through as written", () => {
+  const deep =
+    '{"a":' + "[".repeat(20000) + '"ctrl46xctrl46"' + "]".repeat(20000) + "}"
+  assert.equal(argumentsWithoutControlTokens(deep), deep)
+})
