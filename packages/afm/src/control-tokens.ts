@@ -63,87 +63,135 @@ type Keep = {
   values: (text: string) => boolean
   /** Whether a token is one the notes leaked: theirs, not the conversation's. */
   leaked: (token: string) => boolean
-  /** Whether the notes draft `inner` wrapped in `<ctrl{n}>` as the call's string at `place` (see `drafts`). */
-  shown: (n: string, inner: string, place: Place) => boolean
+  /** Whether the notes draft `inner` wrapped in `<ctrl{n}>` as the call's string at `path` (see `drafted`). */
+  shown: (n: string, inner: string, path: Path) => boolean
   /** The token numbers a value may start or end with (see `argumentsWithoutControlTokens`). */
   markers: (value: string) => Iterable<string>
   /** Whether there are notes to show it: without them, only a wrapper on both sides comes off. */
   drafted: boolean
 }
 
-/** Where a string value is in a call's arguments: under a key, or an item of an array. */
-type Place = { key?: string; item: boolean }
+/** Where a value is in a call's arguments: its keys and array positions, from the top. */
+type Path = ReadonlyArray<string>
+
+/** A string a drafted call holds: where, in which token, and its text. */
+type Drafted = { path: Path; n: string; inner: string }
 
 const escaped = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")
 
 /**
- * The calls to `tool` the notes draft in the framework's call format, each its
- * text between its braces (`add_to_cart{…}`): braces count only outside its
- * strings, which a token opens and the same token closes. With no tool named,
- * the notes whole.
+ * The strings of the calls to `tool` (any tool, with none named) the notes draft
+ * in the framework's call format, `add_to_cart{items:[{name:<ctrl46>apple<ctrl46>}]}`:
+ * keys quoted or not, a string between a token and the same token, objects,
+ * arrays and other values. A call is read as far as it can be.
  */
-function drafts(notes: string, tool: string | undefined): Array<string> {
-  if (tool === undefined) return [notes]
-  const found: Array<string> = []
-  const start = new RegExp(`(?<![\\w.])${escaped(tool)}\\s*\\{`, "g")
-  for (const match of notes.matchAll(start)) {
-    const from = match.index + match[0].length
-    let depth = 1
-    let at = from
-    let string: string | undefined
-    while (at < notes.length && depth > 0) {
-      const token = /^<ctrl\d+>/.exec(notes.slice(at, at + 12))?.[0]
-      if (token) {
-        string =
-          string === undefined ? token : string === token ? undefined : string
-        at += token.length
-        continue
-      }
-      if (string === undefined) {
-        if (notes[at] === "{") depth += 1
-        else if (notes[at] === "}") depth -= 1
-      }
-      at += 1
+function drafted(notes: string, tool: string | undefined): Array<Drafted> {
+  const found: Array<Drafted> = []
+  const name = tool === undefined ? "[\\w.-]+" : escaped(tool)
+  for (const match of notes.matchAll(
+    new RegExp(`(?<![\\w.-])${name}\\s*\\{`, "g")
+  )) {
+    let at = match.index + match[0].length
+    const spaces = () => {
+      while (at < notes.length && /\s/.test(notes[at])) at += 1
     }
-    found.push(notes.slice(from, depth === 0 ? at - 1 : at))
+    const fail = () => {
+      throw new Error("not the call format")
+    }
+    const value = (path: Path): void => {
+      spaces()
+      const token = /^<ctrl(\d+)>/.exec(notes.slice(at, at + 16))
+      if (token) {
+        // It ends at the same token where the call goes on after it: a string may hold that token too.
+        let end = notes.indexOf(token[0], at + token[0].length)
+        while (
+          end !== -1 &&
+          !/^\s*(?:[,}\]]|$)/.test(notes.slice(end + token[0].length))
+        )
+          end = notes.indexOf(token[0], end + token[0].length)
+        if (end === -1) fail()
+        found.push({
+          path,
+          n: token[1],
+          inner: notes.slice(at + token[0].length, end)
+        })
+        at = end + token[0].length
+      } else if (notes[at] === "{") {
+        at += 1
+        object(path)
+      } else if (notes[at] === "[") {
+        at += 1
+        spaces()
+        if (notes[at] === "]") {
+          at += 1
+          return
+        }
+        for (let index = 0; ; index += 1) {
+          value([...path, String(index)])
+          spaces()
+          if (notes[at] === ",") at += 1
+          else if (notes[at] === "]") {
+            at += 1
+            return
+          } else fail()
+        }
+      } else {
+        // Another value: a number, true, a word.
+        while (at < notes.length && !/[,}\]]/.test(notes[at])) at += 1
+      }
+    }
+    const object = (path: Path): void => {
+      spaces()
+      if (notes[at] === "}") {
+        at += 1
+        return
+      }
+      for (;;) {
+        spaces()
+        let key: string
+        if (notes[at] === '"') {
+          const end = notes.indexOf('"', at + 1)
+          if (end === -1) fail()
+          key = notes.slice(at + 1, end)
+          at = end + 1
+        } else {
+          const word = /^[^\s:,{}[\]"]+/.exec(notes.slice(at))
+          if (!word) fail()
+          key = (word as RegExpExecArray)[0]
+          at += key.length
+        }
+        spaces()
+        if (notes[at] !== ":") fail()
+        at += 1
+        value([...path, key])
+        spaces()
+        if (notes[at] === ",") at += 1
+        else if (notes[at] === "}") {
+          at += 1
+          return
+        } else fail()
+      }
+    }
+    try {
+      object([])
+    } catch {
+      // What was read before stays.
+    }
   }
   return found
 }
 
 /**
- * Whether `draft` holds `wrapped` as a drafted call's string at `place`: after
- * its whole key and a colon, spaces around it and the key quoted or not
- * (`name:<ctrl46>apple<ctrl46>`, `"name": <ctrl46>apple<ctrl46>`), or as an
- * array's item (`[<ctrl46>apple<ctrl46>,`).
- */
-function holdsAt(draft: string, wrapped: string, place: Place): boolean {
-  const keyed =
-    place.key === undefined
-      ? undefined
-      : new RegExp(`(?:^|[{,\\[\\s])"?${escaped(place.key)}"?\\s*:\\s*$`)
-  for (
-    let at = draft.indexOf(wrapped);
-    at !== -1;
-    at = draft.indexOf(wrapped, at + 1)
-  ) {
-    const before = draft.slice(0, at)
-    if (keyed?.test(before)) return true
-    if (place.item && /[[,]\s*$/.test(before)) return true
-  }
-  return false
-}
-
-/**
  * A string value without the control tokens the notes leaked. A wrapper comes
- * off only where the notes draft the same text with it in the same call, at
- * the same key (see `drafts`, `holdsAt`): a leaked token, on both sides or one
- * (as the iPhone copied "ctrl46alice@example.com" and "ctrl46Meeting moved
- * ctrl46"), or a token of the conversation's own on both sides around text
- * `keep.values` keeps (a path the user asked for, with a token of theirs in
- * it). Text `keep.values` keeps is returned as it is; tokens the conversation
- * supplied stay everywhere else.
+ * off only where the notes draft the same text with it in a call to the same
+ * tool, at the same place in its arguments (see `drafted`): a leaked token, on
+ * both sides or one (as the iPhone copied "ctrl46alice@example.com" and
+ * "ctrl46Meeting moved ctrl46"), or a token of the conversation's own on both
+ * sides around text `keep.values` keeps (a path the user asked for, with a
+ * token of theirs in it). Text `keep.values` keeps is returned as it is;
+ * tokens the conversation supplied stay everywhere else.
  */
-function cleaned(value: string, keep: Keep, place: Place): string {
+function cleaned(value: string, keep: Keep, path: Path): string {
   const withoutLeaked = (text: string) =>
     text.replace(TOKEN, (token) => (keep.leaked(token) ? "" : token))
   for (const n of keep.markers(value)) {
@@ -156,7 +204,8 @@ function cleaned(value: string, keep: Keep, place: Place): string {
     if (oneSide ? !opens && !closes : !opens || !closes) continue
     const inner = value.replace(open, "").replace(close, "")
     for (const text of new Set([inner, inner.trim()])) {
-      if (!text || !keep.shown(n, text, place)) continue
+      // An empty string only where notes draft it so: `title:<ctrl46><ctrl46>`.
+      if ((!text && !keep.drafted) || !keep.shown(n, text, path)) continue
       if (keep.values(text)) return text
       if (leaked) return withoutLeaked(text)
     }
@@ -164,16 +213,18 @@ function cleaned(value: string, keep: Keep, place: Place): string {
   return withoutLeaked(value)
 }
 
-function walk(value: unknown, keep: Keep, place: Place): unknown {
+function walk(value: unknown, keep: Keep, path: Path): unknown {
   if (typeof value === "string")
-    return keep.values(value) ? value : cleaned(value, keep, place)
+    return keep.values(value) ? value : cleaned(value, keep, path)
   if (Array.isArray(value))
-    return value.map((item) => walk(item, keep, { ...place, item: true }))
+    return value.map((item, index) =>
+      walk(item, keep, [...path, String(index)])
+    )
   if (value && typeof value === "object")
     return Object.fromEntries(
       Object.entries(value).map(([key, item]) => [
         key,
-        walk(item, keep, { key, item: false })
+        walk(item, keep, [...path, key])
       ])
     )
   return value
@@ -203,17 +254,21 @@ export function argumentsWithoutControlTokens(
     return json
   }
   const written = notes === undefined ? undefined : controlTokensIn(notes)
-  const calls = notes === undefined ? [] : drafts(notes, tool)
+  const strings = notes === undefined ? [] : drafted(notes, tool)
   const numbers = (found: Iterable<string>) =>
     [...found].map((token) => token.slice(5, -1))
   const keep: Keep = {
     values: kept,
     leaked: (token) =>
       !tokens.has(token) && (written === undefined || written.has(token)),
-    shown: (n, inner, place) =>
+    shown: (n, inner, path) =>
       notes === undefined ||
-      calls.some((draft) =>
-        holdsAt(draft, `<ctrl${n}>${inner}<ctrl${n}>`, place)
+      strings.some(
+        (draft) =>
+          draft.n === n &&
+          draft.inner === inner &&
+          draft.path.length === path.length &&
+          draft.path.every((part, index) => part === path[index])
       ),
     markers: (value) =>
       written === undefined
@@ -229,7 +284,7 @@ export function argumentsWithoutControlTokens(
   // Arguments nested deeper than the call stack are passed on as the model wrote them.
   let repaired: unknown
   try {
-    repaired = walk(parsed, keep, { item: false })
+    repaired = walk(parsed, keep, [])
   } catch {
     return json
   }

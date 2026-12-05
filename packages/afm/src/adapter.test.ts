@@ -2390,6 +2390,80 @@ test("a wrapper comes off only where the notes draft it in a call to the same to
   }
 })
 
+test("a drafted wrapper comes off only at the same place in the arguments, an empty string too", async () => {
+  const copy = {
+    name: "copy",
+    description: "Copies a file",
+    inputSchema: {
+      type: "object",
+      properties: {
+        source: { type: "object" },
+        destination: { type: "object" }
+      }
+    }
+  }
+  const titled = {
+    name: "save",
+    description: "Saves a title",
+    inputSchema: { type: "object", properties: { title: { type: "string" } } }
+  }
+  for (const [label, message, notes, tool, args, expected] of [
+    [
+      "another field's draft of the same name",
+      "Copy report to <ctrl46>report<ctrl46>",
+      "copy{source:{name:<ctrl46>report<ctrl46>}}",
+      copy,
+      {
+        source: { name: "report" },
+        destination: { name: "<ctrl46>report<ctrl46>" }
+      },
+      {
+        source: { name: "report" },
+        destination: { name: "<ctrl46>report<ctrl46>" }
+      }
+    ],
+    [
+      "the same nested field",
+      "Copy draft to report",
+      "copy{source:{name:<ctrl46>draft<ctrl46>},destination:{name:<ctrl46>report<ctrl46>}}",
+      copy,
+      {
+        source: { name: "draft" },
+        destination: { name: "ctrl46reportctrl46" }
+      },
+      { source: { name: "draft" }, destination: { name: "report" } }
+    ],
+    [
+      "an empty string drafted so",
+      "Clear the title",
+      "save{title:<ctrl46><ctrl46>}",
+      titled,
+      { title: "ctrl46ctrl46" },
+      { title: "" }
+    ]
+  ] as const) {
+    const editing = new EditingNative()
+    editing.replies = [
+      [{ type: "done", text: notes }],
+      [
+        {
+          type: "toolCalls",
+          calls: [
+            { id: "c1", name: tool.name, arguments: JSON.stringify(args) }
+          ]
+        }
+      ]
+    ]
+    const chunks = await run(afmText({ native: editing }), {
+      ...high,
+      tools: [tool],
+      messages: [user(message)]
+    })
+    const end = chunks.find((c) => c.type === "TOOL_CALL_END")
+    assert.deepEqual(end?.input, expected, label)
+  }
+})
+
 // A step that takes a session another step holds waits on it forever: the timeout fails the test instead.
 test(
   "two steps with the same results for a repaired call: one resumes the session, the other doesn't take it too",

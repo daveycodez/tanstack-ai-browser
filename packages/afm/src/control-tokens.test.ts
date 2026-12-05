@@ -129,3 +129,29 @@ test("with notes, a wrapper comes off only where they draft it as a call's delim
     '{"to":"ctrl46alice@example.com"}'
   )
 })
+
+test("drafted arrays match by position", () => {
+  assert.equal(
+    argumentsWithoutControlTokens(
+      '{"items":["ctrl46actrl46","ctrl46bctrl46"]}',
+      () => false,
+      {
+        notes: "add{items:[<ctrl46>a<ctrl46>, <ctrl46>b<ctrl46>]}",
+        tool: "add"
+      }
+    ),
+    '{"items":["a","b"]}'
+  )
+  assert.equal(
+    argumentsWithoutControlTokens(
+      '{"items":["x","ctrl46actrl46"]}',
+      () => false,
+      {
+        notes: "add{items:[<ctrl46>a<ctrl46>]}",
+        tool: "add"
+      }
+    ),
+    '{"items":["x","ctrl46actrl46"]}',
+    "drafted first, written second: not the same place"
+  )
+})
