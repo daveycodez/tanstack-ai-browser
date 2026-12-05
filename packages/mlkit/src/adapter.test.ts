@@ -826,6 +826,34 @@ test("thinking that has shown only its label still comes before the answer", asy
   assert.equal(textIn(chunks), "Hi!")
 })
 
+test("with thinking on, thinking that starts after the answer's first piece still comes before the answer", async () => {
+  native.replies = [
+    [
+      { type: "delta", text: "Hi" },
+      { type: "thought", text: "thought\nA greeting is enough." },
+      { type: "delta", text: "!" },
+      { type: "done", text: "Hi!", finishReason: "stop" }
+    ]
+  ]
+  const chunks = await run(mlkitText({ native }), {
+    reasoning: { level: "high" }
+  })
+  assert.deepEqual(typesOf(chunks), [
+    "RUN_STARTED",
+    "REASONING_START",
+    "REASONING_MESSAGE_START",
+    "REASONING_MESSAGE_CONTENT",
+    "REASONING_MESSAGE_END",
+    "REASONING_END",
+    "TEXT_MESSAGE_START",
+    "TEXT_MESSAGE_CONTENT",
+    "TEXT_MESSAGE_END",
+    "RUN_FINISHED"
+  ])
+  assert.equal(reasoningIn(chunks), "A greeting is enough.")
+  assert.equal(textIn(chunks), "Hi!")
+})
+
 test("a response that fails keeps the answer it had, held or not, and ends its blocks before the error", async () => {
   native.replies = [
     [
