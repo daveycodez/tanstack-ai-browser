@@ -5,7 +5,9 @@
 import { createRequire } from "node:module"
 import { fileURLToPath } from "node:url"
 
-const addon = createRequire(import.meta.url)(fileURLToPath(new URL("../electron/afm.node", import.meta.url)))
+const addon = createRequire(import.meta.url)(
+  fileURLToPath(new URL("../electron/afm.node", import.meta.url))
+)
 
 // The addon's events don't keep Node running (in Electron the app does): this does, until the caller exits.
 setInterval(() => undefined, 1000)
@@ -33,7 +35,6 @@ export const native = {
   submitToolResult: call("submitToolResult"),
   trimTranscript: call("trimTranscript"),
   rewriteTurn: call("rewriteTurn"),
-  finishToolCalls: call("finishToolCalls"),
   cancel: call("cancel"),
   deleteSession: call("deleteSession"),
   async addListener(_name, listener) {

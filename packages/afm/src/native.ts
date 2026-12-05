@@ -30,10 +30,8 @@ export type NativeAvailability = {
    * notes in the session until one is made anyway.
    */
   editsTranscript?: boolean
-  /** Whether a response can be ended at its tool calls (`finishToolCalls`). */
-  stopsAtToolCalls?: boolean
-  /** Whether `finishToolCalls` puts a result's `arguments` in its call's place in the conversation. */
-  rewritesToolCalls?: boolean
+  /** Whether `rewriteTurn` puts a tool's output back in its result's place (`outputs`). */
+  rewritesToolOutputs?: boolean
 }
 
 /**
@@ -120,8 +118,6 @@ export type NativeEvent = { sessionId: string; turn: number } & (
     }
   | { type: "done"; text: string; usage?: NativeUsage }
   | { type: "error"; code: string; message: string }
-  /** The response was ended at its tool calls (`finishToolCalls`): their results are in the session's conversation, after them. */
-  | { type: "stopped" }
 )
 
 /**
@@ -187,32 +183,16 @@ export interface AfmNative {
    * is the user's message (`prompt`; none where it's left out), the turn's tool calls
    * and their results, and its last response: its other prompts and responses go.
    * Between responses. Not in every host's native side.
+   *
+   * `outputs` (`availability().rewritesToolOutputs`): by call id, a tool's output as the
+   * tool gave it, for a result that went into the session with more after it (the notes
+   * about it). With `outputs`, `prompts` can be 0: a turn that began with a tool's results.
    */
   rewriteTurn?(options: {
     sessionId: string
     prompts: number
     prompt?: string
-  }): Promise<void>
-  /**
-   * Ends a session's response at the tool calls it waits on, instead of returning their
-   * results into it (`availability().stopsAtToolCalls`). A `stopped` event follows, with
-   * the results in the conversation after the calls; the session's next prompt then
-   * comes where the response would have gone on to its answer. Not in every host's
-   * native side.
-   *
-   * `prompts` and `prompt`, where another session takes the session's place for it
-   * (before iOS/macOS 27): the turn's last `prompts` prompts aren't in that session, and
-   * `prompt` (the user's message) is where the first of them was; what they were
-   * answered with stays.
-   *
-   * A result's `arguments` (JSON), where the tool was run with other arguments than the
-   * model's (control-tokens.ts): its call holds them in the conversation, as the tool got them.
-   */
-  finishToolCalls?(options: {
-    sessionId: string
-    results: Array<{ callId: string; output: string; arguments?: string }>
-    prompts?: number
-    prompt?: string
+    outputs?: Record<string, string>
   }): Promise<void>
   /** A tool's result: the session's waiting call returns it, and the response goes on. */
   submitToolResult(options: {
@@ -257,8 +237,6 @@ export const Afm: AfmNative = {
     (await capacitor()).plugin.trimTranscript?.(options),
   rewriteTurn: async (options) =>
     (await capacitor()).plugin.rewriteTurn?.(options),
-  finishToolCalls: async (options) =>
-    (await capacitor()).plugin.finishToolCalls?.(options),
   cancel: async (options) => (await capacitor()).plugin.cancel(options),
   deleteSession: async (options) =>
     (await capacitor()).plugin.deleteSession(options),

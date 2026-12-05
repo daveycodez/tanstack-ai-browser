@@ -55,9 +55,11 @@ import type {
   UnavailableReason
 } from "./native.js"
 import {
+  afterResults,
   answerInstruction,
   draftInstruction,
   draftPrompt,
+  keptReply,
   REPLY_PROMPT,
   thoughtsPrompt
 } from "./reasoning.js"
@@ -175,6 +177,12 @@ type Thread = {
   }
   /** Calls waiting for results whose control tokens came out: their arguments as `chat()` got them, by call id. */
   repaired: Map<string, string>
+  /**
+   * Results this turn handed to the session with notes after them (see the
+   * notes about a tool's results): each one's output as the tool gave it, by
+   * call id, put back in its place once the turn's reply is done.
+   */
+  handed: Map<string, string>
 }
 
 const KEPT_SESSIONS = 4
@@ -446,15 +454,14 @@ export class AfmTextAdapter extends BaseTextAdapter<
   }
 
   private readonly sampling: AfmSampling | undefined
-  private abilities:
-    Promise<{ edits: boolean; stops: boolean; rewrites: boolean }> | undefined
+  private abilities: Promise<{ edits: boolean; restores: boolean }> | undefined
 
   /** What the native side can do to a session's conversation, asked once. */
   private able() {
     const trims = typeof this.native.trimTranscript === "function"
-    const finishes = typeof this.native.finishToolCalls === "function"
+    const rewrites = typeof this.native.rewriteTurn === "function"
     return (this.abilities ??=
-      trims || finishes
+      trims || rewrites
         ? this.native
             .availability(
               this.guardrails ? { guardrails: this.guardrails } : undefined
@@ -462,20 +469,11 @@ export class AfmTextAdapter extends BaseTextAdapter<
             .then(
               (answer) => ({
                 edits: trims && answer.editsTranscript === true,
-                stops: finishes && answer.stopsAtToolCalls === true,
-                rewrites:
-                  finishes &&
-                  answer.stopsAtToolCalls === true &&
-                  answer.rewritesToolCalls === true
+                restores: rewrites && answer.rewritesToolOutputs === true
               }),
-              () => ({ edits: false, stops: false, rewrites: false })
+              () => ({ edits: false, restores: false })
             )
-        : Promise.resolve({ edits: false, stops: false, rewrites: false }))
-  }
-
-  /** Whether the native side, ending a response at its tool calls, puts other arguments in a call's place. */
-  private async rewritesToolCalls() {
-    return (await this.able()).rewrites
+        : Promise.resolve({ edits: false, restores: false }))
   }
 
   /** Whether the native side takes entries back out of a session's own conversation (iOS/macOS 27). */
@@ -483,9 +481,9 @@ export class AfmTextAdapter extends BaseTextAdapter<
     return (await this.able()).edits
   }
 
-  /** Whether the native side can end a response at its tool calls, with their results in the session's conversation after them. */
-  private async stopsAtToolCalls() {
-    return (await this.able()).stops
+  /** Whether `rewriteTurn` puts a tool's output back in its result's place (`outputs`). */
+  private async restoresToolOutputs() {
+    return (await this.able()).restores
   }
   private readonly includeSchemaInPrompt: boolean | undefined
 
@@ -633,6 +631,7 @@ export class AfmTextAdapter extends BaseTextAdapter<
       written: "",
       waiting: new Set(),
       repaired: new Map(),
+      handed: new Map(),
       busy: true
     }
     const instructions = instructionsOf(options)
@@ -698,19 +697,11 @@ export class AfmTextAdapter extends BaseTextAdapter<
             !!m.toolCallId &&
             held.waiting.has(m.toolCallId)
         )
-      // A call whose control tokens came out is put in the session's conversation as the tool got it only
-      // where the response is ended at the calls (a thinking step's, see `stops`) by a native side that
-      // writes other arguments in. Elsewhere the session still holds the model's arguments: a new session
-      // holds the conversation as chat() has it.
+      // A call whose control tokens came out isn't resumed: the session holds the model's arguments, and a
+      // new session holds the conversation as chat() has it, with the arguments the tool got.
       const rewrites = [...held.waiting].some((id) => held.repaired.has(id))
-      // Held while the native side is asked, so that no other step takes the session meanwhile.
-      held.busy = true
-      const rewritten =
-        rewrites &&
-        !!thinkingOf(options, this.model) &&
-        !!held.thought &&
-        (await this.rewritesToolCalls())
-      if (results.length === held.waiting.size && (!rewrites || rewritten)) {
+      if (results.length === held.waiting.size && !rewrites) {
+        held.busy = true
         this.paused.delete(key)
         return {
           key,
@@ -721,7 +712,6 @@ export class AfmTextAdapter extends BaseTextAdapter<
         }
       }
       // Not resumed: the session is let go, and ended below.
-      held.busy = false
     }
     // A new message to the session's finished response.
     const last = options.messages.at(-1)
@@ -797,8 +787,6 @@ export class AfmTextAdapter extends BaseTextAdapter<
       let draftUsage: NativeUsage | undefined
       let first: NativeEvent | undefined
       const thinking = thinkingOf(options, model)
-      // Whether a response can be ended at its tool calls, for notes about their results.
-      const canStop = thinking ? await this.stopsAtToolCalls() : false
       const { temperature, maximumResponseTokens: max } =
         options.modelOptions ?? {}
       // A new message starts a new turn: nothing of an earlier turn's thinking is left to take out.
@@ -908,10 +896,6 @@ export class AfmTextAdapter extends BaseTextAdapter<
               throw Object.assign(new Error(event.message), {
                 code: event.code
               })
-            else if (event.type === "stopped")
-              throw new Error(
-                "The notes' response was ended at tool calls nobody asked it to end at"
-              )
             else {
               // Any of the notes not sent as deltas.
               if (event.type === "done" && event.text.startsWith(notes))
@@ -934,74 +918,67 @@ export class AfmTextAdapter extends BaseTextAdapter<
           : max === undefined
             ? thinking.budget
             : Math.min(thinking.budget, max)
-      // Whether the notes and their prompt come back out of the session before the reply: where the session's
-      // own conversation can be changed (iOS/macOS 27), which keeps what it has read. Elsewhere they stay for
-      // the reply: taking them out would be another session, and AFM 2 Core (an iPad on iOS 26) did far worse
-      // handed its notes back in a prompt than left with them as its own turn (6 of 42 cases to 25).
+      // Which OS's wording the notes get (see reasoning.ts): iOS/macOS 27's, where the session's own
+      // conversation can be changed, or the one before it. On both the notes stay in the session for the reply,
+      // as its own turn, and the turn's clean-up takes them out once it's done.
       const takes = thinking ? await this.editsTranscript() : false
-      // A tool's results get notes where the turn began with them, in this session, and the native side can
-      // end the response that waits for the results at its calls: the notes are then a response of their own,
-      // as a message's are. (Handed back into the waiting response with the ask for notes after them, the
-      // results were just answered: a Mac's model wrote its answer as the notes 12 times in 12.)
-      const stops = !!step.results && !!thinking && !!thread.thought && canStop
       let drafted: Drafted | undefined
       let message: string | undefined
       if (step.results) {
-        if (stops && thread.thought) {
-          const ending = thread.queue as EventQueue
-          // A call whose control tokens came out is in the session's conversation as the tool got it.
-          const { repaired } = thread
-          const results = step.results.map((result) => {
-            const callId = result.toolCallId as string
-            const args = repaired.get(callId)
-            return {
-              callId,
-              output: contentText(result.content),
-              ...(args !== undefined && { arguments: args })
-            }
-          })
-          // Where the notes stayed in the session, so did the turn's asks. A native side that makes a new session
-          // here (before iOS/macOS 27) leaves them out of it: the user's message, then the notes and the calls.
-          const { prompts, message: asked } = thread.thought
-          const tidies = !takes && prompts > 0
-          await this.native.finishToolCalls?.({
-            sessionId: thread.sessionId,
-            results,
-            ...(tidies && {
-              prompts,
-              ...(asked !== undefined && { prompt: asked })
-            })
-          })
-          if (tidies) thread.thought.prompts = asked !== undefined ? 1 : 0
-          for (const result of results) {
-            thread.waiting.delete(result.callId)
-            repaired.delete(result.callId)
-          }
-          const ended = await ending.next(signal)
-          if (ended.type === "error")
-            throw Object.assign(new Error(ended.message), { code: ended.code })
-          if (ended.type !== "stopped")
-            throw new Error(
-              `The response went on (${ended.type}) instead of ending at its tool calls`
-            )
-          // The results are in the session's conversation, after the calls: the instruction alone asks about them.
-          drafted = yield* readNotes(
-            await respond(
-              draftPrompt(undefined, draftInstruction(options.messages, takes)),
-              draftTokens,
-              "disallowed"
-            )
+        // Notes about a tool's results are drafted in a session of their own, holding the conversation so far,
+        // and handed to the waiting response after the last result: it goes on from the results and the notes
+        // as it would from the results alone, and can still make another call (see reasoning.ts).
+        let after = ""
+        if (thinking) {
+          const side = await this.open(
+            options,
+            offeredTools(options),
+            "",
+            toNativeMessages(options.messages)
           )
-        } else {
-          for (const result of step.results) {
-            const callId = result.toolCallId as string
-            thread.waiting.delete(callId)
-            await this.native.submitToolResult({
-              sessionId: thread.sessionId,
-              callId,
-              output: contentText(result.content)
+          try {
+            const queue = new EventQueue()
+            side.turn = 1
+            side.queue = queue
+            this.queues.set(side.sessionId, side)
+            await this.native.respond({
+              sessionId: side.sessionId,
+              turn: 1,
+              prompt: draftPrompt(
+                undefined,
+                draftInstruction(options.messages, takes)
+              ),
+              options: {
+                ...(temperature !== undefined && { temperature }),
+                ...(draftTokens !== undefined && {
+                  maximumResponseTokens: draftTokens
+                }),
+                ...(this.samplingOf(options) && {
+                  sampling: this.samplingOf(options)
+                }),
+                toolCallingMode: "disallowed"
+              }
             })
+            // A call the notes' response made all the same (before iOS/macOS 27 the framework can't be told
+            // not to) is left in that session: the waiting response gets the results alone.
+            const ended = yield* readNotes(queue)
+            draftUsage = ended.usage
+            if (ended.type === "done") after = handed(notes)
+          } finally {
+            this.close(side)
           }
+        }
+        for (const [index, result] of step.results.entries()) {
+          const callId = result.toolCallId as string
+          const output = contentText(result.content)
+          const notesAfter = after && index === step.results.length - 1
+          thread.waiting.delete(callId)
+          if (notesAfter) thread.handed.set(callId, output)
+          await this.native.submitToolResult({
+            sessionId: thread.sessionId,
+            callId,
+            output: notesAfter ? afterResults(output, after, takes) : output
+          })
         }
       } else if (!thinking) {
         await respond(step.prompt ?? "", max, toolCallingModeOf(options))
@@ -1045,20 +1022,10 @@ export class AfmTextAdapter extends BaseTextAdapter<
           }
           return
         }
-        // The notes and their prompt come out, and the reply is to the message with the notes. Where they
-        // stay (see `takes`), the reply is asked for after them.
-        if (takes) {
-          await this.native.trimTranscript?.({
-            sessionId: thread.sessionId,
-            entries: 2
-          })
-          if (thread.thought) thread.thought.prompts -= 1
-        }
-        await respond(
-          takes ? thoughtsPrompt(message, handed(notes)) : REPLY_PROMPT,
-          left,
-          toolCallingModeOf(options)
-        )
+        // The notes stay in the session as its own turn, and the reply is asked for after them. Taken out and
+        // handed back under the message, notes AFM 3 Core wrote from memory were trusted as facts, and AFM 2 Core
+        // (an iPad on iOS 26) did far worse with them handed back than left as its own turn (6 of 42 cases to 25).
+        await respond(keptReply(message), left, toolCallingModeOf(options))
       }
 
       // This step's text (its assistant message), and the events that write it.
@@ -1154,19 +1121,38 @@ export class AfmTextAdapter extends BaseTextAdapter<
             ...keys,
             messageKey({ role: "assistant", content: text })
           ]
-          // A thinking turn's notes, out of the session's conversation: the message as the user sent it,
-          // then the reply. (A native side that can't leaves them in, as they were.)
-          if (thread.thought) {
-            const { prompts, message } = thread.thought
-            thread.thought = undefined
-            if (prompts > 0) {
-              await this.native
+          // A thinking turn's notes, out of the session's conversation: the message as the user sent it, the
+          // tool calls and their results as the tools gave them, then the reply. (A native side that can't
+          // take them out leaves them in, as they were.) Notes in a result that the native side can't put
+          // back, or a rewrite that fails, end the session: the next turn's reads the conversation as chat()
+          // has it, without them.
+          const { prompts = 0, message } = thread.thought ?? {}
+          const outputs = Object.fromEntries(thread.handed)
+          const handedSome = thread.handed.size > 0
+          thread.thought = undefined
+          thread.handed.clear()
+          // (A session no thread keeps ends with the step: nothing to take out of it.)
+          if (step.kept && (prompts > 0 || handedSome)) {
+            const rewritten =
+              (!handedSome || (await this.restoresToolOutputs())) &&
+              (await this.native
                 .rewriteTurn?.({
                   sessionId: thread.sessionId,
                   prompts,
-                  ...(message !== undefined && { prompt: message })
+                  ...(message !== undefined && { prompt: message }),
+                  ...(handedSome && { outputs })
                 })
-                ?.catch(() => undefined)
+                ?.then(
+                  () => true,
+                  () => false
+                ))
+            if (rewritten === false || (handedSome && !rewritten)) {
+              this.close(thread)
+              if (this.threads.get(step.key) === thread)
+                this.threads.delete(step.key)
+              if (this.paused.get(step.key) === thread)
+                this.paused.delete(step.key)
+              discarded = true
             }
           }
           const usage = thinkingUsageOf(draftUsage, event.usage)
@@ -1180,10 +1166,6 @@ export class AfmTextAdapter extends BaseTextAdapter<
             ...(usage && { usage })
           }
           return
-        } else if (event.type === "stopped") {
-          throw new Error(
-            "The response was ended at tool calls nobody asked it to end at"
-          )
         } else {
           throw Object.assign(new Error(event.message), { code: event.code })
         }

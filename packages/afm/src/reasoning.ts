@@ -1,50 +1,59 @@
 /**
  * Thinking for Apple's model, which has no reasoning of its own: with
  * `chat({ reasoning: "high" })`, a step first drafts working notes and then
- * replies with them in hand. Two responses of the thread's own session, the
- * adapter's doing, not reasoning of the model's. A turn thinks at the user's
- * message, and again at each tool's results:
+ * replies with them in hand: the adapter's doing, not reasoning of the
+ * model's. A turn thinks at the user's message, and again at each tool's
+ * results:
  *
- * - At the message, `draftPrompt` asks for the notes.
- * - At a tool's results, the framework would go straight on with the response
- *   that called the tool. So that response is ended at its calls instead, the
- *   results are put into the session's conversation after them, and the
- *   session is prompted again, with the instruction alone. (The results can't
- *   be handed back into the waiting response with the instruction after them:
- *   a Mac's model answered them, its answer as the notes 12 times in 12.)
+ * - At the message, `draftPrompt` asks the thread's own session for the notes.
+ * - At a tool's results, a session of their own drafts them: one made for
+ *   them, holding the conversation so far. They're then handed to the response
+ *   that waits for the results, after the last one (`afterResults`). It goes
+ *   on from the results and the notes as it would from the results alone: it
+ *   answers, or calls a tool again.
  * - Once the turn's reply is done, all its notes come out: the session's
  *   conversation then holds the message as the user sent it, the tool calls
- *   and their results, and the reply, as a chat history without reasoning
- *   does, and a later turn doesn't read earlier notes.
+ *   and their results as the tools gave them, and the reply, as a chat history
+ *   without reasoning does, and a later turn doesn't read earlier notes.
  *
- * The notes' prompts have one format on every OS; their wording, and what
- * comes between the notes and the reply, depend on whether a session's own
- * transcript can be changed (`draftInstruction` has the two wordings):
+ * The notes about a tool's results were asked for in the thread's own session
+ * before: the response was ended at its calls, and the notes were a turn of
+ * their own. The prompt that came after them was then taken as the user's
+ * word. With "Notes:" and the notes as that prompt, AFM 3 Core (an iPhone on
+ * iOS 27) acted on its notes again: it added and removed cards until it ran out
+ * of rounds. With `REPLY_PROMPT`, AFM 2 Core (an iPad on iOS 26) answered
+ * without the second call a request needed. In a deck builder, asked what a
+ * card does and then to add one, the iPhone passed 8 of 10, 7 of 8 and 4 of 7
+ * turns that way, and 10, 10 and 10 of 10 with the handover; the iPad 9 of 10,
+ * 8 of 9 and 3 of 8, and 9 of 10, 9 of 9 and 9 of 9. Handed back into the
+ * waiting response, the ask for notes was answered instead (a Mac's model
+ * wrote its answer as the notes 12 times in 12). Handed back from a session
+ * of their own, the notes aren't an ask. The cost is that session: it reads
+ * the conversation from the start each time.
  *
- * - From iOS/macOS 27 it can, and keeps what it has read. The notes and their
- *   prompt come back out, and the reply is to `thoughtsPrompt`: the message
- *   once more, with the notes after it. A turn's earlier instructions are
- *   never in the session, and its notes always are. On a Mac, after 1,800
- *   tokens of conversation, the notes about a tool's results started 1.4-1.5 s
- *   in, as in a session nothing was ended in (1.3-1.5 s), and after a turn
- *   1,787 of the next turn's 1,840 tokens were cached.
- * - Before 27 it can't, and a session can't be copied: another session would
- *   have to take its place, and read the conversation from the start (an iPad
- *   on iOS 26, a 2,700-token conversation: 2.2 s to the first token where the
- *   session that had read it took 0.76 s). So the notes stay where the model
- *   wrote them, and `REPLY_PROMPT` asks for the reply. A tool's results need a
- *   new session anyway, to hold them: that one is made without the turn's asks
- *   so far, with the user's message, the notes and the calls. The framework
- *   also can't be told not to call tools there, so the notes' response can
- *   come back as a tool call, which is then the step's.
+ * The notes' prompts have one format on every OS, and on every OS the notes
+ * at a message stay where the model wrote them, as its own turn, and the
+ * user's message prompts the reply again (`keptReply`). Taken back out on iOS
+ * and macOS 27 and handed to the reply under the message (`thoughtsPrompt`),
+ * the notes were trusted as they were: AFM 3 Core Advanced (a Mac) passed on
+ * facts its notes made up from memory, and AFM 3 Core (an iPhone) called a
+ * tool to "thanks, that's all for now" in 5 of 10, to 0 of 10 with the notes
+ * left in. Before 27 a session's transcript can't be changed, and the
+ * framework can't be told not to call tools, so the notes' response can come
+ * back as a tool call, which is then the step's.
  *
- * The two were tried the other way round on that iPad (AFM 2 Core, 42 cases
+ * Their wording depends on whether a session's own transcript can be changed,
+ * which says which OS, and so which models, run (`draftInstruction`).
+ *
+ * The two ways were tried the other way round on an iPad (AFM 2 Core, 42 cases
  * with tools): handed its notes back in a prompt, in a new session each time,
  * it passed 6, with four or more tool calls in 31; left with them as its own
  * turn, 25 and 26, and 27 without notes at all.
  *
- * A native side without these calls (another host's) keeps the notes in the
- * session too, and the reply is asked for with `REPLY_PROMPT`.
+ * A native side that can't put a tool's output back (`rewriteTurn` without
+ * `outputs`) ends the session after a turn whose notes went in with a result:
+ * the next turn's session reads the conversation as chat() has it. One
+ * without `rewriteTurn` leaves the notes at a message in its conversation.
  */
 import type { ModelMessage } from "@tanstack/ai"
 
@@ -54,43 +63,19 @@ import type { ModelMessage } from "@tanstack/ai"
  * results above it (asked about the message again, the model plans the call
  * it has just made).
  *
- * There are two wordings, by what the OS runs. From iOS/macOS 27 (`edits`:
- * the session's transcript can be changed) the models are AFM 3's, and the
- * words are the ones settled on the smallest of them, AFM 3 Core; before it,
- * AFM 2 Core has the words settled on it. Each did worse on the other's: with
- * AFM 3 Core's words AFM 2 Core (an iPad on iOS 26) passed 20 and 20 of 42
- * cases with tools, to 26 and 29 with the words it had then, calling a tool
- * in 5 or 6 of the 6 that needed none.
+ * At a message there are two wordings, by what the OS runs: from iOS/macOS
+ * 27 (`edits`: the session's transcript can be changed) the models are AFM
+ * 3's, and before it AFM 2 Core's.
  *
- * AFM 3 Core's ask, at a message: what the user is asking and whether that
- * needs something the model can't know or do itself, which a tool gets. The
- * model (an iPhone on iOS 27, five tools, today's date in its instructions)
- * writes back whatever the ask offers it:
- *
- * - "what's needed, what you already have, and what to do next": it invented
- *   needs to fill it ("What's needed: current time, location, and weather
- *   info" for "Hi") and called `get_current_time`, to "Hi" 4 times in 4.
- * - "whether you can answer directly or need a tool": "I can answer this
- *   directly… no tools are needed", then a call, in 5 of the 7 turns that
- *   called one.
- * - "whether answering it needs one of your tools, and which": a web search
- *   for a prime, a translation and why the sky is blue, 3 of 10 turns that
- *   needed no tool.
- * - "which of your tools you'll call for it, or none": the call itself written
- *   out in the notes, in 5 of 10 turns.
- * - As it is: a call in 1 of 30 turns that needed none, and the right tool in
- *   30 of 32 that needed one.
- *
- * After a tool's results it asks whether to answer with them or which
- * different call would add what's missing. Asked "what to do next", the model
- * found a next step every time and searched five times for one answer; asked
- * "whether they are enough to answer or another tool is needed", it made one
- * search four times over, its notes the same each time. As it is, none of 32
- * turns made more than three calls.
- *
- * "Don't call tools" stays, though iOS 27 keeps the notes' response from
- * calling: without it the model called more (a tool in 2 of 10 turns that
- * needed none, and two turns that never finished searching).
+ * AFM 3's ask, at a message, is a sentence or two on what the model will do
+ * about it, and whether that takes a tool or just a reply. Asked instead
+ * "will you answer directly or call a tool?" (AFM 2 Core's ask), AFM 3 Core
+ * (an iPhone) took "can you add one?" for a question to answer, and added
+ * nothing in 4 of 8; asked this way, 0 of 10. Asked "which tools, if any, will
+ * you call for it?", it missed 3 of 8, and asked how it would reply, "with
+ * words alone or by calling a tool first", it called tools to "Hi" in 6 of 10.
+ * After a tool's results AFM 3's ask is what the results say, and whether to
+ * answer now or call another tool.
  *
  * AFM 2 Core's ask is for a sentence or two of thinking: what the user wants
  * and whether it will answer directly or call a tool, and after a tool's
@@ -113,9 +98,7 @@ export function draftInstruction(
 }
 
 const MESSAGE_INSTRUCTION =
-  "Write notes for yourself, not to the user, before replying to the user's message below: what they're asking, and whether it needs something you can't know or do yourself, like anything current or recent, that one of your tools gets, and which. Don't call tools or write the reply yet."
-const AFTER_TOOL_INSTRUCTION =
-  "Now write notes for yourself, not to the user, before replying to the user's latest message: what the tool results above tell you, and whether to answer with them or which different call would add what's missing. Don't call tools or write the reply yet."
+  "Before replying to the user's message below, think it through in a sentence or two: what will you do about it, and does that take a tool or just a reply? Write only that. Don't call tools or write the reply yet."
 /**
  * What asks for the notes before a structured answer (`chat({ outputSchema })`):
  * its session has no tools, so the ask is about the answer alone. Two wordings
@@ -135,27 +118,59 @@ const ANSWER_INSTRUCTION =
   "Write notes for yourself, not to the user, before replying to the user's message below: what they're asking, and how you'll work out the answer. Don't write the reply yet."
 const KEPT_ANSWER_INSTRUCTION =
   "Before replying to the user's message below, reason through the answer itself, step by step, in a few sentences, and end with the answer you'll give and why. Write only that. Don't write the reply yet."
-/** Before iOS/macOS 27, where the notes stay in the session. */
+/**
+ * Before iOS/macOS 27, at a message, the ask is about the message as it is:
+ * asked "what do they want", AFM 2 Core (an iPad on iOS 26) wrote what it
+ * guessed they wanted, and answered that.
+ */
 const KEPT_MESSAGE_INSTRUCTION =
-  "Before replying to the user's message below, think it through in a sentence or two: what do they want, and will you answer directly or call a tool? Write only that. Don't call tools or write the reply yet."
-const KEPT_AFTER_TOOL_INSTRUCTION =
+  "Before replying to the user's message below, think it through in a sentence or two: what are they saying or asking, without adding anything they didn't say, and will you answer directly or call a tool? Write only that. Don't call tools or write the reply yet."
+const AFTER_TOOL_INSTRUCTION =
   "Before replying, think it through in a sentence or two: what do the tool results above tell you, and will you answer now or call another tool? Write only that. Don't call tools or write the reply yet."
+/**
+ * Before iOS/macOS 27, after a tool's results, the ask is about what the user
+ * asked for, not the next call: asked "will you answer now or call another
+ * tool?", AFM 2 Core (an iPad on iOS 26) found another call to make, and asked
+ * what a card does, it looked the card up and then added it, or others, in 5
+ * of 10; asked this way, 1 of 10.
+ */
+const KEPT_AFTER_TOOL_INSTRUCTION =
+  "Before replying, think it through in a sentence or two: what do the tool results above tell you, and is anything the user asked for still not done? Write only that. Don't call tools or write the reply yet."
 
 /**
- * The reply's prompt where the draft stays in the session (before iOS/macOS
- * 27, or a native side that can't take it out). The session holds the notes as the model's own
- * response just before it, so they aren't sent again. It doesn't mention
- * tools: ending "or required tool call", it had AFM 3 Core (an iPhone 16 Pro
- * Max) call `get_current_time` to answer "Hello", twice in a row, after notes
- * that said no tool was needed. Without that, the model still calls a tool
- * when the reply needs one (a search question: 4 times in 4).
+ * The reply's prompt after the notes at a message: the user's message again,
+ * as a step without notes is prompted. The session holds the notes as the model's
+ * own response just before it, so they aren't sent again. Asked "Now reply."
+ * instead, AFM 2 Core (an iPad on iOS 26) answered from what it knew: asked
+ * what a card does, it skipped the lookup in 5 of 8 turns, and in 0 of 10
+ * with the message again.
  *
- * The same ask as the Prompt API adapter's. Against "Now produce the final
- * response.", with a handful of tools: on AFM 2 Core (an iPad on iOS 26) 8 of
- * 18 runs passed to the longer ask's 5, and on a Mac's AFM 3 Core Advanced
- * with the draft kept in the session, 24 of 27 to 21.
+ * `REPLY_PROMPT` where there's no message: a turn that began with a tool's
+ * results, and a structured answer's.
+ */
+export const keptReply = (message: string | undefined) =>
+  message ?? REPLY_PROMPT
+
+/**
+ * The ask for a reply without a message to repeat. It doesn't mention tools:
+ * ending "or required tool call", it had AFM 3 Core (an iPhone 16 Pro Max) call
+ * `get_current_time` to answer "Hello", twice in a row, after notes that said
+ * no tool was needed.
  */
 export const REPLY_PROMPT = "Now reply."
+
+/**
+ * A tool's output with the notes about it after it, as the waiting response
+ * gets the last result of a step that thinks. From iOS/macOS 27 (`edits`) the
+ * label says the notes are a plan: under a bare "Notes:", AFM 3 Core Advanced
+ * (a Mac) read notes that said what to do next ("I'll add it to the
+ * mainboard") as done, and said so without the call, where with the label it
+ * made the call. AFM 2 Core (an iPad on iOS 26) did the opposite: with a label
+ * like that it went on calling tools (3.9 and 4.6 calls a turn, and the card
+ * added in 4 of 7 and 4 of 8), and under "Notes:" added it in 8 of 8 with 1.1.
+ */
+export const afterResults = (output: string, notes: string, edits: boolean) =>
+  `${output}\n\n${edits ? "Your notes (a plan: nothing in them is done until a tool call does it):" : "Notes:"}\n${notes}`
 
 /**
  * The notes' prompt: one user message, the instruction under "Instructions:"

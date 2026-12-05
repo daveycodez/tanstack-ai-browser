@@ -7,9 +7,11 @@ import type { TextOptions } from "@tanstack/ai"
 import { afmText } from "./adapter.js"
 import { AFM_MODEL_REASONING, SystemLanguageModel } from "./index.js"
 import {
+  afterResults,
   answerInstruction,
   draftInstruction,
   draftPrompt,
+  keptReply,
   REPLY_PROMPT,
   thoughtsPrompt
 } from "./reasoning.js"
@@ -1071,11 +1073,12 @@ type Respond = {
 }
 
 test("the draft's instruction repeats nothing of the conversation, and asks about a tool's results after them; its prompt pairs it with the message", () => {
-  // Where a session's transcript can be changed (iOS/macOS 27): AFM 3 Core's words.
+  // Where a session's transcript can be changed (iOS/macOS 27): AFM 3 Core's words at a message.
   assert.equal(
     draftInstruction(asked as never, true),
-    "Write notes for yourself, not to the user, before replying to the user's message below: what they're asking, and whether it needs something you can't know or do yourself, like anything current or recent, that one of your tools gets, and which. Don't call tools or write the reply yet."
+    "Before replying to the user's message below, think it through in a sentence or two: what will you do about it, and does that take a tool or just a reply? Write only that. Don't call tools or write the reply yet."
   )
+  // After a tool's results.
   assert.equal(
     draftInstruction(
       [
@@ -1085,12 +1088,12 @@ test("the draft's instruction repeats nothing of the conversation, and asks abou
       ] as never,
       true
     ),
-    "Now write notes for yourself, not to the user, before replying to the user's latest message: what the tool results above tell you, and whether to answer with them or which different call would add what's missing. Don't call tools or write the reply yet."
+    "Before replying, think it through in a sentence or two: what do the tool results above tell you, and will you answer now or call another tool? Write only that. Don't call tools or write the reply yet."
   )
-  // Where it can't (before 27): AFM 2 Core's.
+  // Where it can't (before 27): AFM 2 Core's at a message and after a tool's results.
   assert.equal(
     draftInstruction(asked as never, false),
-    "Before replying to the user's message below, think it through in a sentence or two: what do they want, and will you answer directly or call a tool? Write only that. Don't call tools or write the reply yet."
+    "Before replying to the user's message below, think it through in a sentence or two: what are they saying or asking, without adding anything they didn't say, and will you answer directly or call a tool? Write only that. Don't call tools or write the reply yet."
   )
   assert.equal(
     draftInstruction(
@@ -1101,9 +1104,22 @@ test("the draft's instruction repeats nothing of the conversation, and asks abou
       ] as never,
       false
     ),
-    "Before replying, think it through in a sentence or two: what do the tool results above tell you, and will you answer now or call another tool? Write only that. Don't call tools or write the reply yet."
+    "Before replying, think it through in a sentence or two: what do the tool results above tell you, and is anything the user asked for still not done? Write only that. Don't call tools or write the reply yet."
   )
   assert.equal(REPLY_PROMPT, "Now reply.")
+  // The reply's prompt after the notes at a message: the message again, or `REPLY_PROMPT` without one.
+  assert.equal(keptReply("Hi"), "Hi")
+  assert.equal(keptReply(undefined), "Now reply.")
+  // A tool's output with the notes about it after it, as the waiting response gets the last result: labelled
+  // a plan where a session's transcript can be changed (iOS/macOS 27), plain "Notes:" before it.
+  assert.equal(
+    afterResults("20C", "It is 20 degrees.", true),
+    "20C\n\nYour notes (a plan: nothing in them is done until a tool call does it):\nIt is 20 degrees."
+  )
+  assert.equal(
+    afterResults("20C", "It is 20 degrees.", false),
+    "20C\n\nNotes:\nIt is 20 degrees."
+  )
   // The instruction, a blank line, the user's message under it. Without a message, the instruction alone.
   assert.equal(
     draftPrompt("Hi", "Think."),
@@ -1180,7 +1196,8 @@ test("reasoning high: the thread's session drafts working notes with tool callin
     temperature: 0.2,
     toolCallingMode: "disallowed"
   })
-  assert.equal(reply.prompt, REPLY_PROMPT)
+  // The notes stay in the session (this native side can't take them out), and the user's message asks for the reply.
+  assert.equal(reply.prompt, "Weather in Paris?")
   assert.deepEqual(reply.options, { temperature: 0.2 })
   // The step's tokens are both responses', the notes' as reasoning tokens.
   const usage = chunks.at(-1)?.usage as Record<string, unknown>
@@ -1231,7 +1248,7 @@ test("the thread's next message goes on in the same session, with or without rea
     drafting("And tomorrow?", second),
     "only the new message"
   )
-  assert.equal(responds[3].prompt, REPLY_PROMPT)
+  assert.equal(responds[3].prompt, "And tomorrow?", "the message again")
   assert.equal(
     responds[4].prompt,
     "Thanks",
@@ -1253,7 +1270,7 @@ test("reasoning off, or none: the thread's session answers the message, as witho
   }
 })
 
-test("a thinking step's tool call waits like any other: the step with its result resumes the response, without notes", async () => {
+test("a thinking step's tool call waits like any other: the step with its result resumes the response, the notes about it after the result", async () => {
   const call = { id: "c1", name: "get_weather", arguments: '{"city":"Paris"}' }
   native.replies = [
     NOTES,
@@ -1263,7 +1280,8 @@ test("a thinking step's tool call waits like any other: the step with its result
         calls: [call],
         usage: { inputTokens: 110, outputTokens: 9 }
       }
-    ]
+    ],
+    [{ type: "done", text: "It is 20 degrees." }]
   ]
   native.resumes = [
     [
@@ -1304,25 +1322,26 @@ test("a thinking step's tool call waits like any other: the step with its result
     { role: "tool", toolCallId: "c1", content: "20C" }
   ]
   const answered = await run(adapter, { ...high, tools: [weather], messages })
-  assert.ok(
-    !answered.some((c) => c.type.startsWith("REASONING")),
-    "the framework goes on with the response"
-  )
+  assert.equal(reasoningIn(answered), "It is 20 degrees.")
   assert.equal(textIn(answered), "Sunny, 20 degrees.")
+  const [thread, side] = native.named("createSession")
   assert.deepEqual(native.named("submitToolResult"), [
     {
-      sessionId: native.named("createSession")[0].sessionId,
+      sessionId: thread.sessionId,
       callId: "c1",
-      output: "20C"
+      output: afterResults("20C", "It is 20 degrees.", false)
     }
   ])
-  assert.equal(native.named("createSession").length, 1)
-  assert.equal(
-    native.named("respond").length,
-    2,
-    "the draft and the reply, no more"
+  assert.deepEqual(
+    respondedIn(native),
+    [thread.sessionId, thread.sessionId, side.sessionId],
+    "the draft and the reply, then the notes about the result in a session of their own: the waiting response goes on"
   )
-  assert.equal(native.named("deleteSession").length, 0)
+  // This native side can't put the tool's output back without the notes: the thread's session ends with the turn.
+  assert.deepEqual(
+    native.named("deleteSession").map((d) => d.sessionId),
+    [side.sessionId, thread.sessionId]
+  )
 })
 
 test("a conversation that ends in a tool's result, in a new session: the instruction alone asks for notes about the result", async () => {
@@ -1365,7 +1384,7 @@ test("a conversation that ends in a tool's result, in a new session: the instruc
   )
   assert.match(
     responds[0].prompt,
-    /what do the tool results above tell you, and will you answer now/
+    /what do the tool results above tell you, and is anything the user asked for still not done/
   )
   assert.equal(responds[1].prompt, REPLY_PROMPT)
 })
@@ -1381,7 +1400,8 @@ test("a tool call the draft makes all the same is the step's: no reply is asked 
         ],
         usage: { inputTokens: 100, outputTokens: 12 }
       }
-    ]
+    ],
+    [{ type: "done", text: "It is 20 degrees." }]
   ]
   native.resumes = [[{ type: "done", text: "Sunny." }]]
   const adapter = afmText({ native })
@@ -1422,8 +1442,16 @@ test("a tool call the draft makes all the same is the step's: no reply is asked 
     ]
   })
   assert.equal(textIn(answered), "Sunny.")
-  assert.equal(native.named("submitToolResult").length, 1)
-  assert.equal(native.named("respond").length, 1)
+  const [thread, side] = native.named("createSession")
+  assert.deepEqual(
+    native.named("submitToolResult").map((s) => [s.sessionId, s.callId]),
+    [[thread.sessionId, "d1"]]
+  )
+  assert.deepEqual(
+    respondedIn(native),
+    [thread.sessionId, side.sessionId],
+    "the thread's session is asked for nothing more: the notes about the result are another session's"
+  )
 })
 
 test("budgetTokens caps the notes; maximumResponseTokens covers the notes and the reply together", async () => {
@@ -1534,14 +1562,17 @@ test("chat() takes reasoning for the model and streams its notes", async () => {
   assert.equal(textIn(chunks), "Hello there")
 })
 
-/** A native side that changes a session's own conversation, as iOS/macOS 27's does: the notes come out before the reply. */
+/**
+ * A native side that changes a session's own conversation, as iOS/macOS 27's does: a structured answer's notes come
+ * out before the answer, and once a turn is done its notes come out and a tool's output handed on with notes after
+ * it is put back.
+ */
 class EditingNative extends FakeNative {
   override answer: NativeAvailability = {
     available: true,
     contextSize: 4096,
     editsTranscript: true,
-    stopsAtToolCalls: true,
-    rewritesToolCalls: true
+    rewritesToolOutputs: true
   }
   async trimTranscript(options: Record<string, unknown>) {
     this.calls.push(["trimTranscript", options])
@@ -1549,20 +1580,13 @@ class EditingNative extends FakeNative {
   async rewriteTurn(options: Record<string, unknown>) {
     this.calls.push(["rewriteTurn", options])
   }
-  async finishToolCalls(
-    options: { sessionId: string } & Record<string, unknown>
-  ) {
-    this.calls.push(["finishToolCalls", options])
-    this.play(options.sessionId, [{ type: "stopped" }])
-  }
 }
 /** The same calls where a session's own conversation can't be changed (before iOS/macOS 27): another session takes its place. */
 class RebuildingNative extends EditingNative {
   override answer: NativeAvailability = {
     available: true,
     contextSize: 4096,
-    stopsAtToolCalls: true,
-    rewritesToolCalls: true
+    rewritesToolOutputs: true
   }
 }
 const WEATHER_CALL = {
@@ -1585,33 +1609,31 @@ const withResult = [
   },
   { role: "tool", toolCallId: "c1", content: '{"temperature":"20C"}' }
 ]
+/** The ask for notes after a tool's results, from iOS/macOS 27. */
 const AFTER_TOOL =
-  "Now write notes for yourself, not to the user, before replying to the user's latest message: what the tool results above tell you, and whether to answer with them or which different call would add what's missing. Don't call tools or write the reply yet."
-/** The same ask where the notes stay in the session (before iOS/macOS 27). */
-const KEPT_AFTER_TOOL =
   "Before replying, think it through in a sentence or two: what do the tool results above tell you, and will you answer now or call another tool? Write only that. Don't call tools or write the reply yet."
+/** The ask for notes after a tool's results, before iOS/macOS 27. */
+const KEPT_AFTER_TOOL =
+  "Before replying, think it through in a sentence or two: what do the tool results above tell you, and is anything the user asked for still not done? Write only that. Don't call tools or write the reply yet."
 /** A native side's calls that shape a session's conversation, with what tells them apart. */
 const shaping = (side: FakeNative) =>
   side.calls
     .filter(([name]) =>
-      [
-        "respond",
-        "trimTranscript",
-        "finishToolCalls",
-        "submitToolResult",
-        "rewriteTurn"
-      ].includes(name)
+      ["respond", "trimTranscript", "submitToolResult", "rewriteTurn"].includes(
+        name
+      )
     )
     .map(([name, options]) => [
       name,
       name === "rewriteTurn"
         ? options.prompts
-        : name === "finishToolCalls"
-          ? (options.results as Array<{ output: string }>)[0]?.output
-          : (options.prompt ?? options.entries ?? options.output)
+        : (options.prompt ?? options.entries ?? options.output)
     ])
+/** The session each of a native side's responses was asked of, in turn. */
+const respondedIn = (side: FakeNative) =>
+  side.named("respond").map((r) => r.sessionId)
 
-test("where a session's own conversation can be changed (iOS/macOS 27), the draft is taken back out and the reply is to the message with its notes", async () => {
+test("where a session's own conversation can be changed (iOS/macOS 27), the draft stays in the session too and the reply is to the message again; the turn's end takes the notes out", async () => {
   const editing = new EditingNative()
   editing.replies = [
     NOTES,
@@ -1624,24 +1646,22 @@ test("where a session's own conversation can be changed (iOS/macOS 27), the draf
   assert.equal(reasoningIn(chunks), "Needs the weather.")
   assert.equal(textIn(chunks), "Hello there")
   const [session] = editing.named("createSession")
-  // The draft, then its two entries (the prompt and the notes) out, then the reply.
+  // The draft, then the reply after it, prompted with the message again: nothing is taken out between them.
   assert.deepEqual(
     editing.calls
       .filter(([name]) => name === "respond" || name === "trimTranscript")
       .map(([name, options]) => [name, options.prompt ?? options.entries]),
     [
       ["respond", drafting("Weather in Paris?", asked, true)],
-      ["trimTranscript", 2],
-      ["respond", "Message:\nWeather in Paris?\n\nNotes:\nNeeds the weather."]
+      ["respond", "Weather in Paris?"]
     ]
   )
-  assert.deepEqual(editing.named("trimTranscript"), [
-    { sessionId: session.sessionId, entries: 2 }
-  ])
-  // Once the reply is done, the turn's one prompt is the message as the user sent it: the notes aren't in the conversation.
+  assert.equal(editing.named("trimTranscript").length, 0, "the notes stay")
+  // Once the reply is done, the turn's two prompts (the draft's and the reply's) become the message as the user
+  // sent it: the notes aren't in the conversation.
   assert.deepEqual(editing.calls.at(-1), [
     "rewriteTurn",
-    { sessionId: session.sessionId, prompts: 1, prompt: "Weather in Paris?" }
+    { sessionId: session.sessionId, prompts: 2, prompt: "Weather in Paris?" }
   ])
   assert.equal(
     editing.named("deleteSession").length,
@@ -1649,7 +1669,8 @@ test("where a session's own conversation can be changed (iOS/macOS 27), the draf
     "the thread's own session, kept"
   )
 
-  // The next message, in the same session: its draft out again, and the native side asked what it can do only once.
+  // The next message, in the same session: its notes kept for the reply again, and the native side asked what it
+  // can do only once.
   const second = [
     ...asked,
     { role: "assistant", content: "Hello there" },
@@ -1657,22 +1678,22 @@ test("where a session's own conversation can be changed (iOS/macOS 27), the draf
   ]
   await run(adapter, { ...high, messages: second })
   assert.equal(editing.named("createSession").length, 1)
-  assert.equal(editing.named("trimTranscript").length, 2)
+  assert.equal(editing.named("trimTranscript").length, 0)
   assert.equal(
     (editing.named("respond") as Array<Respond>)[3].prompt,
-    "Message:\nAnd tomorrow?\n\nNotes:\nTomorrow now."
+    "And tomorrow?"
   )
   assert.deepEqual(
     editing.named("rewriteTurn").map((r) => [r.prompts, r.prompt]),
     [
-      [1, "Weather in Paris?"],
-      [1, "And tomorrow?"]
+      [2, "Weather in Paris?"],
+      [2, "And tomorrow?"]
     ]
   )
   assert.equal(editing.named("availability").length, 1)
 })
 
-test("a tool's results get notes of their own (iOS/macOS 27): the response is ended at its calls, the results put in after them, and the session prompted again", async () => {
+test("a tool's results get notes of their own (iOS/macOS 27): drafted in a session made for them, holding the conversation, then handed to the waiting response after the result", async () => {
   const editing = new EditingNative()
   editing.replies = [
     NOTES,
@@ -1683,11 +1704,30 @@ test("a tool's results get notes of their own (iOS/macOS 27): the response is en
         usage: { inputTokens: 110, outputTokens: 9 }
       }
     ],
-    [{ type: "done", text: "It is 20 degrees." }],
-    [{ type: "done", text: "Sunny, 20 degrees." }]
+    [
+      {
+        type: "done",
+        text: "It is 20 degrees.",
+        usage: { inputTokens: 150, outputTokens: 6 }
+      }
+    ]
   ]
-  const adapter = afmText({ native: editing })
-  const called = await run(adapter, { ...high, tools: [weather] })
+  editing.resumes = [
+    [
+      { type: "delta", text: "Sunny, 20 degrees." },
+      {
+        type: "done",
+        text: "Sunny, 20 degrees.",
+        usage: { inputTokens: 160, outputTokens: 4 }
+      }
+    ]
+  ]
+  const adapter = afmText({ native: editing, guardrails: "default" })
+  const called = await run(adapter, {
+    ...high,
+    tools: [weather],
+    modelOptions: { temperature: 0.2 }
+  })
   assert.equal(called.at(-1)?.finishReason, "tool_calls")
   assert.equal(
     editing.named("rewriteTurn").length,
@@ -1698,6 +1738,7 @@ test("a tool's results get notes of their own (iOS/macOS 27): the response is en
   const answered = await run(adapter, {
     ...high,
     tools: [weather],
+    modelOptions: { temperature: 0.2 },
     messages: withResult
   })
   assert.equal(
@@ -1706,47 +1747,81 @@ test("a tool's results get notes of their own (iOS/macOS 27): the response is en
     "notes about the result"
   )
   assert.equal(textIn(answered), "Sunny, 20 degrees.")
-  assert.equal(
-    editing.named("submitToolResult").length,
-    0,
-    "the results don't go back into the response"
-  )
+  assert.equal(answered.at(-1)?.finishReason, "stop")
+  // The step's tokens are the notes' and the reply's, the notes' as reasoning tokens.
+  const usage = answered.at(-1)?.usage as Record<string, unknown>
+  assert.equal(usage.promptTokens, 310)
+  assert.equal(usage.completionTokens, 10)
+  assert.deepEqual(usage.completionTokensDetails, { reasoningTokens: 6 })
   assert.deepEqual(shaping(editing), [
     ["respond", drafting("Weather in Paris?", asked, true)],
-    ["trimTranscript", 2],
-    ["respond", "Message:\nWeather in Paris?\n\nNotes:\nNeeds the weather."],
-    ["finishToolCalls", '{"temperature":"20C"}'],
-    // The results are in the conversation: the instruction alone asks about them.
+    // The notes at the message stay, and the reply is to the message again.
+    ["respond", "Weather in Paris?"],
+    // The session made for the notes holds the results: the instruction alone asks about them.
     ["respond", `Instructions:\n${AFTER_TOOL}`],
-    ["trimTranscript", 2],
-    ["respond", "Notes:\nIt is 20 degrees."],
-    // The message's prompt and the one with the notes about the result: the turn's two.
+    // The result goes back into the waiting response, the notes after it under the plan's label.
+    [
+      "submitToolResult",
+      afterResults('{"temperature":"20C"}', "It is 20 degrees.", true)
+    ],
+    // The turn's two prompts (the draft's and the reply's) become the message, and the result is as the tool gave it.
     ["rewriteTurn", 2]
   ])
+  const [thread, side] = editing.named("createSession")
+  assert.equal(editing.named("createSession").length, 2)
+  // The session for the notes: the thread's instructions, tools and guardrails, and the conversation as chat() has it.
+  assert.deepEqual(side.tools, thread.tools)
+  assert.equal(side.guardrails, "default")
+  assert.deepEqual(side.messages, [
+    { role: "user", text: "Weather in Paris?" },
+    {
+      role: "assistant",
+      text: "",
+      toolCalls: [WEATHER_CALL]
+    },
+    {
+      role: "tool",
+      toolCallId: "c1",
+      name: "get_weather",
+      text: '{"temperature":"20C"}'
+    }
+  ])
   const responds = editing.named("respond") as Array<Respond>
-  assert.equal(
-    responds[2].options.toolCallingMode,
-    "disallowed",
+  assert.deepEqual(respondedIn(editing), [
+    thread.sessionId,
+    thread.sessionId,
+    side.sessionId
+  ])
+  assert.deepEqual(
+    responds[2].options,
+    { temperature: 0.2, toolCallingMode: "disallowed" },
     "notes call no tool"
   )
   assert.deepEqual(
-    editing.named("finishToolCalls"),
-    [
-      {
-        sessionId: editing.named("createSession")[0].sessionId,
-        results: [{ callId: "c1", output: '{"temperature":"20C"}' }]
-      }
-    ],
-    "nothing to leave out: the notes came out already"
+    editing.named("deleteSession"),
+    [{ sessionId: side.sessionId }],
+    "the notes' session ends once they're written; the thread's is kept"
   )
-  assert.deepEqual(editing.named("rewriteTurn"), [
+  assert.deepEqual(editing.named("submitToolResult"), [
     {
-      sessionId: editing.named("createSession")[0].sessionId,
-      prompts: 2,
-      prompt: "Weather in Paris?"
+      sessionId: thread.sessionId,
+      callId: "c1",
+      output: afterResults('{"temperature":"20C"}', "It is 20 degrees.", true)
     }
   ])
-  assert.equal(editing.named("createSession").length, 1)
+  assert.deepEqual(editing.named("rewriteTurn"), [
+    {
+      sessionId: thread.sessionId,
+      prompts: 2,
+      prompt: "Weather in Paris?",
+      outputs: { c1: '{"temperature":"20C"}' }
+    }
+  ])
+  assert.ok(
+    editing.calls.findIndex(([name]) => name === "deleteSession") <
+      editing.calls.findIndex(([name]) => name === "submitToolResult"),
+    "the notes' session is ended before the results go in"
+  )
 })
 
 for (const level of ["minimal", "high"] as const) {
@@ -1794,8 +1869,8 @@ for (const level of ["minimal", "high"] as const) {
     const responds = editing.named("respond") as Array<Respond>
     assert.equal(
       responds[1].prompt,
-      `Message:\nAdd 2 apples to my cart\n\nNotes:\n${clean}`,
-      "the notes as handed back"
+      "Add 2 apples to my cart",
+      "the notes stay in the session, and the reply is to the message again"
     )
     const args = chunks.find((c) => c.type === "TOOL_CALL_ARGS")
     assert.equal(args?.delta, '{"items":[{"quantity":2,"name":"apple"}]}')
@@ -1806,7 +1881,7 @@ for (const level of ["minimal", "high"] as const) {
       "no token anywhere in the step's events"
     )
 
-    // The results step: the call is in the session's conversation as the tool got it.
+    // The results step: a new session holds the call as the tool got it (the old one holds the model's arguments).
     await run(adapter, {
       reasoning,
       tools: [cart],
@@ -1826,18 +1901,26 @@ for (const level of ["minimal", "high"] as const) {
         { role: "tool", toolCallId: "c1", content: "ok" }
       ]
     })
-    assert.deepEqual(
-      editing.named("finishToolCalls").map((call) => call.results),
-      [
-        [
+    assert.equal(editing.named("submitToolResult").length, 0, "not resumed")
+    const [first, second] = editing.named("createSession")
+    assert.deepEqual(editing.named("deleteSession")[0], {
+      sessionId: first.sessionId
+    })
+    assert.deepEqual(second.messages, [
+      { role: "user", text: "Add 2 apples to my cart" },
+      {
+        role: "assistant",
+        text: "",
+        toolCalls: [
           {
-            callId: "c1",
-            output: "ok",
+            id: "c1",
+            name: "add_to_cart",
             arguments: '{"items":[{"quantity":2,"name":"apple"}]}'
           }
         ]
-      ]
-    )
+      },
+      { role: "tool", toolCallId: "c1", name: "add_to_cart", text: "ok" }
+    ])
   })
 }
 
@@ -2538,7 +2621,11 @@ test("a step's notes that never close a string don't keep the next step's draft 
         calls: [{ id: "c1", name: "log", arguments: '{"message":"started"}' }]
       }
     ],
-    [{ type: "done", text: "save{name:<ctrl46>report<ctrl46>}" }],
+    // The notes about the log's result, in a session of their own.
+    [{ type: "done", text: "save{name:<ctrl46>report<ctrl46>}" }]
+  ]
+  // The waiting response, given the result and the notes, makes the next call.
+  editing.resumes = [
     [
       {
         type: "toolCalls",
@@ -2576,6 +2663,7 @@ test("a step's notes that never close a string don't keep the next step's draft 
   })
   const end = second.find((c) => c.type === "TOOL_CALL_END")
   assert.deepEqual(end?.input, { name: "report" })
+  assert.equal(editing.named("submitToolResult").length, 1, "resumed")
 })
 
 test("an earlier step's draft doesn't repair a later step's call", async () => {
@@ -2588,7 +2676,9 @@ test("an earlier step's draft doesn't repair a later step's call", async () => {
         calls: [{ id: "c1", name: "save", arguments: '{"name":"report"}' }]
       }
     ],
-    [{ type: "done", text: "Now the second file." }],
+    [{ type: "done", text: "Now the second file." }]
+  ]
+  editing.resumes = [
     [
       {
         type: "toolCalls",
@@ -2613,6 +2703,7 @@ test("an earlier step's draft doesn't repair a later step's call", async () => {
   })
   const end = second.find((c) => c.type === "TOOL_CALL_END")
   assert.deepEqual(end?.input, { name: "ctrl46reportctrl46" })
+  assert.equal(editing.named("submitToolResult").length, 1, "resumed")
 })
 
 test("one drafted save repairs at most one save of a batch: the one written clean takes it", async () => {
@@ -2841,7 +2932,7 @@ test("a call no draft of its own supports reaches the tool as written, and other
 
 // A step that takes a session another step holds waits on it forever: the timeout fails the test instead.
 test(
-  "two steps with the same results for a repaired call: one resumes the session, the other doesn't take it too",
+  "two steps with the same results for a repaired call: each goes to a session of its own, and the old one ends once",
   { timeout: 5000 },
   async () => {
     const editing = new EditingNative()
@@ -2862,34 +2953,28 @@ test(
     const args = first.find((c) => c.type === "TOOL_CALL_ARGS")?.delta
     const step = { ...high, tools: [save], messages: savedThen(args, "ok") }
     const both = await Promise.all([run(adapter, step), run(adapter, step)])
-    assert.equal(editing.named("finishToolCalls").length, 1)
-    for (const chunks of both)
+    for (const chunks of both) {
       assert.ok(!chunks.some((c) => c.type === "RUN_ERROR"))
+      assert.equal(chunks.at(-1)?.finishReason, "stop")
+    }
+    assert.equal(editing.named("submitToolResult").length, 0, "not resumed")
+    const [old, ...fresh] = editing.named("createSession")
+    assert.equal(fresh.length, 2)
+    const deleted = editing.named("deleteSession").map((d) => d.sessionId)
+    assert.equal(deleted.filter((id) => id === old.sessionId).length, 1)
+    // One new session is the thread's, kept; the other, no thread's, ends with its step.
+    assert.equal(
+      fresh.filter((session) => deleted.includes(session.sessionId)).length,
+      1
+    )
   }
 )
 
-test("a repaired call's results that can't be written after it in the session (no notes this step, or no ending at calls) go to a new session holding the conversation", async () => {
+test("a repaired call's results go to a new session holding the conversation, with the call as the tool got it: with notes or without, on either OS", async () => {
   for (const [label, native, second] of [
     ["reasoning off for the results", new EditingNative(), {}],
-    [
-      "a native side that can't end a response at its calls",
-      Object.assign(new EditingNative(), {
-        answer: { available: true, contextSize: 4096, editsTranscript: true }
-      }),
-      high
-    ],
-    [
-      "a native side that ends it there but can't put other arguments in",
-      Object.assign(new EditingNative(), {
-        answer: {
-          available: true,
-          contextSize: 4096,
-          editsTranscript: true,
-          stopsAtToolCalls: true
-        }
-      }),
-      high
-    ]
+    ["notes about the results (iOS/macOS 27)", new EditingNative(), high],
+    ["notes about the results (before 27)", new RebuildingNative(), high]
   ] as const) {
     native.replies = [
       LEAKY_NOTES,
@@ -2914,9 +2999,13 @@ test("a repaired call's results that can't be written after it in the session (n
     })
     assert.equal(textIn(answered), "Saved the record.", label)
     assert.equal(native.named("submitToolResult").length, 0, label)
-    assert.equal(native.named("finishToolCalls").length, 0, label)
     const sessions = native.named("createSession")
     assert.equal(sessions.length, 2, label)
+    assert.deepEqual(
+      native.named("deleteSession"),
+      [{ sessionId: sessions[0].sessionId }],
+      `${label}: the session that holds the model's arguments ends`
+    )
     assert.ok(
       JSON.stringify(sessions[1].messages).includes(
         '{\\"name\\":\\"record\\"}'
@@ -2924,6 +3013,13 @@ test("a repaired call's results that can't be written after it in the session (n
       `${label}: the new session holds the call as the tool got it`
     )
     assert.ok(!JSON.stringify(sessions[1].messages).includes("ctrl"), label)
+    // Its notes, if any, are its own, asked of it like a turn that began with a tool's result.
+    assert.ok(
+      respondedIn(native)
+        .slice(2)
+        .every((id) => id === sessions[1].sessionId),
+      label
+    )
   }
 })
 
@@ -2973,10 +3069,8 @@ test("a conversation that holds control tokens itself keeps them, in the notes a
   })
   assert.equal(reasoningIn(chunks), "Search for <ctrl46>.")
   const responds = editing.named("respond") as Array<Respond>
-  assert.equal(
-    responds[1].prompt,
-    "Message:\nSearch for the text <ctrl46>\n\nNotes:\nSearch for <ctrl46>."
-  )
+  // The notes stay in the session as written, and the reply is to the message again, its token and all.
+  assert.equal(responds[1].prompt, "Search for the text <ctrl46>")
   const end = chunks.find((c) => c.type === "TOOL_CALL_END")
   assert.deepEqual(end?.input, { query: "<ctrl46>" })
 })
@@ -2989,10 +3083,11 @@ test("before iOS/macOS 27 the notes stay in the session for the reply, and all o
   assert.equal(reasoningIn(chunks), "Needs the weather.")
   assert.equal(textIn(chunks), "Hello there")
   const [session] = old.named("createSession")
-  // The notes' prompt, its notes left where they are, and the ask for the reply: the turn's two prompts become the message.
+  // The notes' prompt, its notes left where they are, and the user's message again for the reply: the turn's two
+  // prompts become the message.
   assert.deepEqual(shaping(old), [
     ["respond", drafting("Weather in Paris?", asked)],
-    ["respond", REPLY_PROMPT],
+    ["respond", "Weather in Paris?"],
     ["rewriteTurn", 2]
   ])
   assert.equal(
@@ -3010,9 +3105,9 @@ test("before iOS/macOS 27 a tool's results get notes too, and the session made f
   old.replies = [
     NOTES,
     [{ type: "toolCalls", calls: [WEATHER_CALL] }],
-    [{ type: "done", text: "It is 20 degrees." }],
-    [{ type: "done", text: "Sunny, 20 degrees." }]
+    [{ type: "done", text: "It is 20 degrees." }]
   ]
+  old.resumes = [[{ type: "done", text: "Sunny, 20 degrees." }]]
   const adapter = afmText({ native: old })
   await run(adapter, { ...high, tools: [weather] })
   const answered = await run(adapter, {
@@ -3028,34 +3123,54 @@ test("before iOS/macOS 27 a tool's results get notes too, and the session made f
   assert.equal(textIn(answered), "Sunny, 20 degrees.")
   assert.deepEqual(shaping(old), [
     ["respond", drafting("Weather in Paris?", asked)],
-    ["respond", REPLY_PROMPT],
-    ["finishToolCalls", '{"temperature":"20C"}'],
-    // The results are in the conversation: the instruction alone asks about them, and the notes stay for the reply.
+    ["respond", "Weather in Paris?"],
+    // The session made for the notes holds the results: the instruction alone asks about them.
     ["respond", `Instructions:\n${KEPT_AFTER_TOOL}`],
-    ["respond", REPLY_PROMPT],
-    // The message (all that's left of the prompts before the results), the ask for notes about them and the ask for the reply.
-    ["rewriteTurn", 3]
+    [
+      "submitToolResult",
+      afterResults('{"temperature":"20C"}', "It is 20 degrees.", false)
+    ],
+    // The notes' prompt at the message and the ask for the reply become the message, and the result is put back.
+    ["rewriteTurn", 2]
   ])
-  // The session made for the results leaves out the turn's two prompts so far, and has the message where they began.
-  assert.deepEqual(old.named("finishToolCalls"), [
+  const [thread, side] = old.named("createSession")
+  // The session made for the notes holds the conversation as chat() has it: the message as the user sent it,
+  // without the notes' prompt, the notes or the ask for the reply.
+  assert.deepEqual(
+    (side.messages as Array<{ role: string; text: string }>).map((m) => [
+      m.role,
+      m.text
+    ]),
+    [
+      ["user", "Weather in Paris?"],
+      ["assistant", ""],
+      ["tool", '{"temperature":"20C"}']
+    ]
+  )
+  assert.deepEqual(respondedIn(old), [
+    thread.sessionId,
+    thread.sessionId,
+    side.sessionId
+  ])
+  assert.deepEqual(old.named("deleteSession"), [{ sessionId: side.sessionId }])
+  assert.deepEqual(old.named("rewriteTurn"), [
     {
-      sessionId: old.named("createSession")[0].sessionId,
-      results: [{ callId: "c1", output: '{"temperature":"20C"}' }],
+      sessionId: thread.sessionId,
       prompts: 2,
-      prompt: "Weather in Paris?"
+      prompt: "Weather in Paris?",
+      outputs: { c1: '{"temperature":"20C"}' }
     }
   ])
   assert.equal(old.named("trimTranscript").length, 0)
-  assert.equal(old.named("createSession").length, 1)
 })
 
 test("before iOS/macOS 27 a draft that called the tool itself (the framework can't be told not to): the results get their notes all the same", async () => {
   const old = new RebuildingNative()
   old.replies = [
     [{ type: "toolCalls", calls: [WEATHER_CALL] }],
-    [{ type: "done", text: "It is 20 degrees." }],
-    [{ type: "done", text: "Sunny." }]
+    [{ type: "done", text: "It is 20 degrees." }]
   ]
+  old.resumes = [[{ type: "done", text: "Sunny." }]]
   const adapter = afmText({ native: old })
   await run(adapter, { ...high, tools: [weather] })
   const answered = await run(adapter, {
@@ -3067,18 +3182,65 @@ test("before iOS/macOS 27 a draft that called the tool itself (the framework can
   assert.equal(textIn(answered), "Sunny.")
   assert.deepEqual(shaping(old), [
     ["respond", drafting("Weather in Paris?", asked)],
-    ["finishToolCalls", '{"temperature":"20C"}'],
     ["respond", `Instructions:\n${KEPT_AFTER_TOOL}`],
-    ["respond", REPLY_PROMPT],
-    ["rewriteTurn", 3]
+    [
+      "submitToolResult",
+      afterResults('{"temperature":"20C"}', "It is 20 degrees.", false)
+    ],
+    // The notes' prompt, the turn's one, becomes the message.
+    ["rewriteTurn", 1]
   ])
   assert.deepEqual(
-    old.named("finishToolCalls").map((f) => [f.prompts, f.prompt]),
-    [[1, "Weather in Paris?"]]
+    old.named("rewriteTurn").map((r) => [r.prompts, r.prompt, r.outputs]),
+    [[1, "Weather in Paris?", { c1: '{"temperature":"20C"}' }]]
   )
 })
 
-test("a conversation that ends in a tool's result, in a new session: the notes' prompt comes out whole, there's no message to leave", async () => {
+test("notes about a tool's results that call a tool instead aren't handed on: the waiting response gets the results alone", async () => {
+  for (const side of [new EditingNative(), new RebuildingNative()]) {
+    side.replies = [
+      NOTES,
+      [{ type: "toolCalls", calls: [WEATHER_CALL] }],
+      [
+        { type: "delta", text: "Checking again. " },
+        {
+          type: "toolCalls",
+          calls: [{ id: "x1", name: "get_weather", arguments: "{}" }]
+        }
+      ]
+    ]
+    side.resumes = [[{ type: "done", text: "Sunny." }]]
+    const adapter = afmText({ native: side })
+    await run(adapter, { ...high, tools: [weather] })
+    const answered = await run(adapter, {
+      ...high,
+      tools: [weather],
+      messages: withResult
+    })
+    assert.equal(reasoningIn(answered), "Checking again. ")
+    assert.equal(textIn(answered), "Sunny.")
+    assert.ok(
+      !answered.some((c) => c.type.startsWith("TOOL_CALL")),
+      "the notes' call isn't the step's"
+    )
+    const [thread, notes] = side.named("createSession")
+    assert.deepEqual(side.named("submitToolResult"), [
+      {
+        sessionId: thread.sessionId,
+        callId: "c1",
+        output: '{"temperature":"20C"}'
+      }
+    ])
+    assert.deepEqual(side.named("deleteSession"), [
+      { sessionId: notes.sessionId }
+    ])
+    // Nothing to put back: the turn is rewritten as one without notes in a result, and the session kept.
+    assert.equal(side.named("rewriteTurn").length, 1)
+    assert.equal("outputs" in side.named("rewriteTurn")[0], false)
+  }
+})
+
+test("a conversation that ends in a tool's result, in a new session: the notes' prompt and the ask for the reply come out whole, there's no message to leave", async () => {
   const editing = new EditingNative()
   editing.replies = [
     [{ type: "done", text: "It is 20 degrees." }],
@@ -3091,24 +3253,225 @@ test("a conversation that ends in a tool's result, in a new session: the notes' 
   })
   const [session] = editing.named("createSession")
   assert.equal(
-    editing.named("finishToolCalls").length,
+    editing.named("submitToolResult").length,
     0,
     "no response waited for the results"
   )
+  assert.equal(
+    editing.named("createSession").length,
+    1,
+    "the notes are the thread's session's own"
+  )
+  // The instruction alone asks about the result, and the notes stay for the reply, asked for without a message.
+  assert.deepEqual(shaping(editing), [
+    ["respond", `Instructions:\n${AFTER_TOOL}`],
+    ["respond", REPLY_PROMPT],
+    ["rewriteTurn", 2]
+  ])
   assert.deepEqual(editing.named("rewriteTurn"), [
-    { sessionId: session.sessionId, prompts: 1 }
+    { sessionId: session.sessionId, prompts: 2 }
   ])
 })
 
-test("a native side that fails to take the notes out doesn't fail the reply", async () => {
+test("a turn that began without notes and got them at a tool's results puts the result back alone: no prompts to rewrite", async () => {
+  const editing = new EditingNative()
+  editing.replies = [
+    [{ type: "toolCalls", calls: [WEATHER_CALL] }],
+    [{ type: "done", text: "It is 20 degrees." }]
+  ]
+  editing.resumes = [[{ type: "done", text: "Sunny." }]]
+  const adapter = afmText({ native: editing })
+  // The message is answered without reasoning, the tool's results with it.
+  await run(adapter, { tools: [weather] })
+  const answered = await run(adapter, {
+    ...high,
+    tools: [weather],
+    messages: withResult
+  })
+  assert.equal(reasoningIn(answered), "It is 20 degrees.")
+  assert.equal(textIn(answered), "Sunny.")
+  const [thread, side] = editing.named("createSession")
+  assert.deepEqual(editing.named("rewriteTurn"), [
+    {
+      sessionId: thread.sessionId,
+      prompts: 0,
+      outputs: { c1: '{"temperature":"20C"}' }
+    }
+  ])
+  assert.deepEqual(editing.named("deleteSession"), [
+    { sessionId: side.sessionId }
+  ])
+})
+
+test("the last of a step's results carries the notes, and only its output is put back", async () => {
+  const editing = new EditingNative()
+  const calls = [
+    WEATHER_CALL,
+    { id: "c2", name: "get_weather", arguments: '{"city":"Rome"}' }
+  ]
+  editing.replies = [
+    NOTES,
+    [{ type: "toolCalls", calls }],
+    [{ type: "done", text: "Paris 20, Rome 25." }]
+  ]
+  editing.resumes = [[{ type: "done", text: "Rome is warmer." }]]
+  const adapter = afmText({ native: editing })
+  await run(adapter, { ...high, tools: [weather] })
+  const answered = await run(adapter, {
+    ...high,
+    tools: [weather],
+    messages: [
+      ...asked,
+      {
+        role: "assistant",
+        content: "",
+        toolCalls: calls.map((call) => ({
+          id: call.id,
+          type: "function",
+          function: { name: call.name, arguments: call.arguments }
+        }))
+      },
+      { role: "tool", toolCallId: "c1", content: "20C" },
+      { role: "tool", toolCallId: "c2", content: "25C" }
+    ]
+  })
+  assert.equal(textIn(answered), "Rome is warmer.")
+  const [thread, side] = editing.named("createSession")
+  assert.deepEqual(editing.named("submitToolResult"), [
+    { sessionId: thread.sessionId, callId: "c1", output: "20C" },
+    {
+      sessionId: thread.sessionId,
+      callId: "c2",
+      output: afterResults("25C", "Paris 20, Rome 25.", true)
+    }
+  ])
+  // The session for the notes is made, asked once, and ended before the results go in.
+  assert.deepEqual(
+    editing.calls
+      .filter(
+        ([name, options]) =>
+          options.sessionId === side.sessionId || name === "submitToolResult"
+      )
+      .map(([name]) => name),
+    [
+      "createSession",
+      "respond",
+      "deleteSession",
+      "submitToolResult",
+      "submitToolResult"
+    ]
+  )
+  // The message's two prompts (the notes' and the reply's) become the message, and the last result is put back.
+  assert.deepEqual(editing.named("rewriteTurn"), [
+    {
+      sessionId: thread.sessionId,
+      prompts: 2,
+      prompt: "Weather in Paris?",
+      outputs: { c2: "25C" }
+    }
+  ])
+})
+
+test("a native side that can't put a tool's output back ends the session after a turn whose notes went in with a result: the next message opens a new one", async () => {
+  const partial = new EditingNative()
+  partial.answer = { available: true, contextSize: 4096, editsTranscript: true }
+  partial.replies = [
+    NOTES,
+    [{ type: "toolCalls", calls: [WEATHER_CALL] }],
+    [{ type: "done", text: "It is 20 degrees." }],
+    [{ type: "done", text: "You're welcome." }]
+  ]
+  partial.resumes = [[{ type: "done", text: "Sunny, 20 degrees." }]]
+  const adapter = afmText({ native: partial })
+  await run(adapter, { ...high, tools: [weather] })
+  const answered = await run(adapter, {
+    ...high,
+    tools: [weather],
+    messages: withResult
+  })
+  assert.equal(textIn(answered), "Sunny, 20 degrees.")
+  assert.equal(answered.at(-1)?.finishReason, "stop")
+  const [thread, side] = partial.named("createSession")
+  assert.equal(
+    partial.named("rewriteTurn").length,
+    0,
+    "the notes would stay in the result"
+  )
+  assert.deepEqual(
+    partial.named("deleteSession").map((d) => d.sessionId),
+    [side.sessionId, thread.sessionId]
+  )
+
+  const next = await run(adapter, {
+    tools: [weather],
+    messages: [
+      ...withResult,
+      { role: "assistant", content: "Sunny, 20 degrees." },
+      user("Thanks")
+    ]
+  })
+  assert.equal(textIn(next), "You're welcome.")
+  const sessions = partial.named("createSession")
+  assert.equal(sessions.length, 3, "a new session for the thread")
+  // It holds the conversation as chat() has it: the result without the notes.
+  assert.deepEqual(
+    (sessions[2].messages as Array<{ role: string; text: string }>).map((m) => [
+      m.role,
+      m.text
+    ]),
+    [
+      ["user", "Weather in Paris?"],
+      ["assistant", ""],
+      ["tool", '{"temperature":"20C"}'],
+      ["assistant", "Sunny, 20 degrees."]
+    ]
+  )
+  assert.equal((partial.named("respond").at(-1) as Respond).prompt, "Thanks")
+})
+
+test("a native side that can't put a tool's output back still takes out the notes of a turn that put none in a result", async () => {
+  const partial = new EditingNative()
+  partial.answer = { available: true, contextSize: 4096, editsTranscript: true }
+  partial.replies = [NOTES, REPLY]
+  await run(afmText({ native: partial }), high)
+  const [session] = partial.named("createSession")
+  assert.deepEqual(partial.named("rewriteTurn"), [
+    { sessionId: session.sessionId, prompts: 2, prompt: "Weather in Paris?" }
+  ])
+  assert.equal(partial.named("deleteSession").length, 0, "kept")
+})
+
+test("a native side that fails to take the notes out doesn't fail the reply, and ends the session: the next message opens a new one", async () => {
   const failing = new EditingNative()
-  failing.rewriteTurn = async () => {
+  failing.rewriteTurn = async (options: Record<string, unknown>) => {
+    failing.calls.push(["rewriteTurn", options])
     throw new Error("not implemented")
   }
-  failing.replies = [NOTES, REPLY]
-  const chunks = await run(afmText({ native: failing }), high)
+  failing.replies = [NOTES, REPLY, [{ type: "done", text: "Rain." }]]
+  const adapter = afmText({ native: failing })
+  const chunks = await run(adapter, high)
   assert.equal(textIn(chunks), "Hello there")
   assert.equal(chunks.at(-1)?.finishReason, "stop")
+  const [session] = failing.named("createSession")
+  assert.equal(failing.named("rewriteTurn").length, 1)
+  assert.deepEqual(failing.named("deleteSession"), [
+    { sessionId: session.sessionId }
+  ])
+
+  const next = await run(adapter, {
+    messages: [
+      ...asked,
+      { role: "assistant", content: "Hello there" },
+      user("And tomorrow?")
+    ]
+  })
+  assert.equal(textIn(next), "Rain.")
+  const sessions = failing.named("createSession")
+  assert.equal(sessions.length, 2, "a new session, without the notes")
+  assert.deepEqual(sessions[1].messages, [
+    { role: "user", text: "Weather in Paris?" },
+    { role: "assistant", text: "Hello there" }
+  ])
 })
 
 test("the reply's prompt after the draft is out: the message with its notes, the notes alone, or the message as it is", () => {
@@ -3127,13 +3490,13 @@ test("the reply's prompt after the draft is out: the message with its notes, the
   )
 })
 
-test("a native side without the calls (another host's) keeps the draft in the session for the reply", async () => {
+test("a native side without the calls (another host's) keeps the draft in the session, and the user's message asks for the reply again", async () => {
   // No such calls at all: the availability check isn't even made, and the notes stay in the conversation.
   native.replies = [NOTES, REPLY]
   await run(afmText({ native }), high)
   assert.equal(
     (native.named("respond") as Array<Respond>)[1].prompt,
-    REPLY_PROMPT
+    "Weather in Paris?"
   )
   assert.equal(native.named("availability").length, 0, "nothing to ask it")
 })
