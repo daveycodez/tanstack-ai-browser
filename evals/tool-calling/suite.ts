@@ -27,7 +27,7 @@ type Call = { id: string; name: string; input: unknown }
 type Step =
   | { kind: "text"; text: string; notes?: string }
   | { kind: "tool"; calls: Array<Call>; text: string; notes?: string }
-  | { kind: "error"; text: string }
+  | { kind: "error"; text: string; notes?: string }
 
 /** Where the location tool says the user is: its result, and the names an argument may give its region and country by. */
 const HERE = {
@@ -753,15 +753,18 @@ export async function runSuite(
     // A step that hangs (a browser's model can) fails the case rather than the run:
     // the limit ends the wait itself, whether or not the adapter stops when aborted.
     const abortController = new AbortController()
-    const timeout: Step = {
+    // The step's notes so far: a step that fails or times out keeps the notes it wrote.
+    let notes = ""
+    const timedOut = (): Step => ({
       kind: "error",
-      text: `timeout after ${stepMs / 1000} s`
-    }
+      text: `timeout after ${stepMs / 1000} s`,
+      ...(notes && { notes })
+    })
     let timer: ReturnType<typeof setTimeout> | undefined
     const limit = new Promise<Step>((resolve) => {
       timer = setTimeout(() => {
         abortController.abort(new Error("timeout"))
-        resolve(timeout)
+        resolve(timedOut())
       }, stepMs)
     })
     const events = adapter
@@ -782,7 +785,6 @@ export async function runSuite(
       [Symbol.asyncIterator]()
     const reply = (async (): Promise<Step> => {
       let text = ""
-      let notes = ""
       const calls: Array<Call> = []
       for (;;) {
         const next = await events.next()
@@ -807,10 +809,11 @@ export async function runSuite(
           })
         if (event.type === "RUN_ERROR")
           return abortController.signal.aborted
-            ? timeout
+            ? timedOut()
             : {
                 kind: "error",
-                text: event.error?.message ?? event.message ?? "error"
+                text: event.error?.message ?? event.message ?? "error",
+                ...(notes && { notes })
               }
       }
       return calls.length > 0
@@ -820,7 +823,7 @@ export async function runSuite(
     try {
       return await Promise.race([reply, limit])
     } catch (error) {
-      if (abortController.signal.aborted) return timeout
+      if (abortController.signal.aborted) return timedOut()
       throw error
     } finally {
       clearTimeout(timer)
@@ -968,16 +971,14 @@ export async function runSuite(
         passed++
       }
       // An opening turn's replies come first, marked, before the turn that's scored.
-      const before =
-        opening && opening !== steps
-          ? opening.map((reply) => `opening ${brief(reply)}`)
-          : []
+      const opened = opening && opening !== steps ? opening : []
+      const before = opened.map((reply) => `opening ${brief(reply)}`)
       log(
         `CASE ${c.name} run ${run}: ${ok ? "PASS" : "FAIL"} ${took.toFixed(1)}s || ${[...before, ...steps.map(brief)].join(" || ")}`
       )
       if (options.notes)
         log(
-          `NOTES ${c.name} run ${run}: ${JSON.stringify(steps.map((step) => ("notes" in step && step.notes) || ""))}`
+          `NOTES ${c.name} run ${run}: ${JSON.stringify([...opened, ...steps].map((step) => step.notes ?? ""))}`
         )
     }
   }

@@ -840,3 +840,27 @@ test("a case's first-step options go to its first step only", async () => {
     undefined
   ])
 })
+
+test("notes=1 logs every step's notes in the CASE line's order, an opening's and a failed step's too", async () => {
+  const notes = (delta) => ({ type: "REASONING_MESSAGE_CONTENT", delta })
+  const { lines } = await run(
+    adapterOf(({ messages }) =>
+      messages.at(-1)?.content === "hi"
+        ? [notes("Greet."), text("Hello!")]
+        : [
+            notes("Look up."),
+            { type: "RUN_ERROR", error: { message: "broke" } }
+          ]
+    ),
+    ["weather-here-after-hi"],
+    { notes: true, tools: "lofi-agent" }
+  )
+  assert.match(
+    lines.find((l) => l.startsWith("CASE")),
+    /opening text:Hello! \|\| error:broke/
+  )
+  assert.equal(
+    lines.find((l) => l.startsWith("NOTES")),
+    'NOTES weather-here-after-hi run 1: ["Greet.","Look up."]'
+  )
+})
