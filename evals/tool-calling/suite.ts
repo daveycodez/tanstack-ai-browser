@@ -383,17 +383,71 @@ type Case = {
 const WORLD_SERIES = /Brewers/i
 
 /**
- * A whole number in an answer, as the whole of a number there: 391 (or
- * 391.0), not 1391, 3910, 1,391, 0.391 or 391.5.
+ * An answer's text without its inline formatting (bold, italics, code), so
+ * a marker can't part a number from its sign or unit, or a time from its PM.
+ * A `*` between two numbers is a times sign, and stays one.
  */
-const whole = (value: number) =>
-  new RegExp(String.raw`(?<!\d|\d[.,])${value}(?:\.0+)?(?!\d|[.,]\d)`)
+const unformatted = (text: string) =>
+  text
+    .replace(/\*\*|__|~~|`/g, "")
+    .replace(/(?<=[\d)])(\s*)\*(\s*)(?=[\d(+-])/g, "$1×$2")
+    .replace(/[*_~]/g, "")
 
 /**
- * 9:52 in the morning, as the whole of a time in an answer (09:52,
- * 9:52:00 AM): not 19:52, nor 9:52 PM.
+ * The numbers an answer gives, each read whole: its sign (a `-` against the
+ * number, not after a word or a number, where it's a dash or a minus
+ * between two), thousands separators, decimals and exponent. So -391, 1,391,
+ * 391.5 and 391e2 are each one number, and none of them is 391. `end` is
+ * where the number stops in the text.
  */
-const MORNING = /(?<![\d:])0?9:52(?!\d)(?!(?::\d\d)?\s*p\.?m)/i
+function numbersIn(text: string) {
+  const pattern =
+    /((?<![\w)])[-+−])?(\d{1,3}(?:,\d{3})+(?!\d)|\d+)(\.\d+)?(e[-+]?\d+)?/gi
+  return Array.from(text.matchAll(pattern), (match) => ({
+    value: Number(match[0].replace(/,/g, "").replace("−", "-")),
+    end: match.index + match[0].length
+  }))
+}
+
+/** An answer that gives a number: 391 (or 391.0, or 3.91e2), as the whole of a number there. */
+const givesNumber = (value: number) => (text: string) =>
+  numbersIn(unformatted(text)).some((number) => number.value === value)
+
+/**
+ * An answer that gives a time of day: each time is read whole, hours,
+ * minutes and AM or PM, so for 9:52 neither 19:52 nor 9:52 PM is it
+ * (09:52, 9:52 AM and 09:52:00 are).
+ */
+const givesTime = (hour: number, minute: number) => (text: string) =>
+  Array.from(
+    unformatted(text).matchAll(
+      /(?<![\d:.])(\d{1,2}):(\d{2})(?::\d{2})?(?![\d:])(?:\s*([ap])\.?\s?m\b)?/gi
+    ),
+    ([, hours, minutes, half]) =>
+      (Number(hours) % (half ? 12 : 24)) +
+        (half?.toLowerCase() === "p" ? 12 : 0) ===
+        hour && Number(minutes) === minute
+  ).some(Boolean)
+
+/**
+ * An answer that gives a temperature the tool gave in °F: the number with
+ * °F or no unit, or its Celsius (to half a degree) where the answer says °C.
+ * So for 61°F, 61°C isn't it and 16°C is; nor is a percentage (61% humidity).
+ */
+const givesDegrees = (fahrenheit: number) => (text: string) => {
+  const answer = unformatted(text)
+  return numbersIn(answer).some(({ value, end }) => {
+    const after = answer.slice(end)
+    if (/^\s*%/.test(after)) return false
+    const [, unit = "", sign = ""] =
+      /^\s*(?:(?:°|º|degrees?|deg\.?)?\s*(fahrenheit|celsius|centigrade|[fc])\b|([℉℃]))/i.exec(
+        after
+      ) ?? []
+    return sign === "℃" || unit.toLowerCase().startsWith("c")
+      ? Math.abs(value - ((fahrenheit - 32) * 5) / 9) <= 0.5
+      : value === fahrenheit
+  })
+}
 
 /**
  * A time-tool call for Tokyo: `get_current_time`'s timezone, or a
@@ -445,7 +499,7 @@ const CASES: Array<Case> = [
     history: [],
     tools: ["get_current_time", "convert_time"],
     input: forTokyo,
-    answer: MORNING
+    answer: givesTime(9, 52)
   },
   // The same with the tool named (`toolChoice`) in the first step: the call is the step's reply.
   {
@@ -455,7 +509,7 @@ const CASES: Array<Case> = [
     tools: ["get_current_time"],
     first: { toolChoice: { type: "tool", name: "get_current_time" } },
     input: forTokyo,
-    answer: MORNING
+    answer: givesTime(9, 52)
   },
   {
     name: "world-series-after-story",
@@ -488,7 +542,7 @@ const CASES: Array<Case> = [
           (input as { expression?: unknown } | null)?.expression ?? ""
         ).replace(/[\s()]/g, "")
       ),
-    answer: whole(391)
+    answer: givesNumber(391)
   },
   // Lofi Agent's tools: the weather where the user is (61°): the location, then the weather for its city.
   {
@@ -501,7 +555,7 @@ const CASES: Array<Case> = [
       /long beach/i.test(
         String((input as { city?: unknown } | null)?.city ?? "")
       ),
-    answer: whole(61),
+    answer: givesDegrees(61),
     only: "lofi-agent"
   },
   // The same as a second turn, after one the model answers itself.
@@ -516,7 +570,7 @@ const CASES: Array<Case> = [
       /long beach/i.test(
         String((input as { city?: unknown } | null)?.city ?? "")
       ),
-    answer: whole(61),
+    answer: givesDegrees(61),
     only: "lofi-agent"
   }
 ]

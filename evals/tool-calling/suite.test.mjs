@@ -452,13 +452,20 @@ test("an answer is the tool's whole value: 19:52 isn't 9:52, and 1391 isn't 391"
     "It's 9:52 PM in Tokyo.",
     "It is 09:52:00 p.m. there.",
     "09:520",
-    "The time is 109:52."
+    "The time is 109:52.",
+    // Formatting between the time and its PM doesn't hide it.
+    "It is **9:52** PM in Tokyo",
+    "It is *9:52* p.m. in Tokyo",
+    "It is `09:52`pm",
+    "__9:52:00__ PM"
   ])
     assert.equal(await time(wrong), 0, wrong)
   for (const right of [
     "09:52",
     "It is currently 09:52:00 in Tokyo (2026-11-16T09:52:00+09:00).",
     "**9:52 a.m.**, Monday. In Los Angeles it's 4:52 PM.",
+    "It is **9:52** AM in Tokyo",
+    "*09:52* (Tokyo), which is 4:52 PM the day before in Los Angeles",
     "It's 9:52."
   ])
     assert.equal(await time(right), 1, right)
@@ -473,14 +480,27 @@ test("an answer is the tool's whole value: 19:52 isn't 9:52, and 1391 isn't 391"
     "391.5",
     "0.391",
     "1,391",
-    "391,000"
+    "391,000",
+    // A number is read whole, with its sign and exponent.
+    "The answer is -391",
+    "The answer is −391.",
+    "The answer is -**391**",
+    "The answer is 391e2",
+    "3.91e3",
+    "391E-1"
   ])
     assert.equal(await sum(wrong), 0, wrong)
   for (const right of [
     "It's 391.",
     "17 × 23 = **391**",
     "391.0",
-    "17*23=391, so 391"
+    "17*23=391, so 391",
+    "17 * 23 = 391",
+    "**17** * **23** = **391**",
+    "The answer is +391.",
+    "3.91e2",
+    "17 times 23 - that's 391",
+    "It's 391 - you're welcome"
   ])
     assert.equal(await sum(right), 1, right)
   // No call, and the wrong number: the direct answer is held to the same value.
@@ -502,9 +522,33 @@ test("an answer is the tool's whole value: 19:52 isn't 9:52, and 1391 isn't 391"
       ["weather-here"],
       "lofi-agent"
     )
-  assert.equal(await weather("It's 161 degrees."), 0)
-  assert.equal(await weather("It's 61.5°F."), 0)
-  assert.equal(await weather("It's 61°F (16°C) and clear."), 1)
+  for (const wrong of [
+    "It's 161 degrees.",
+    "It's 61.5°F.",
+    // A unit the answer gives is the one its number is in: the tool's 61 is °F, about 16°C.
+    "It is 61°C",
+    "It is 61 degrees Celsius.",
+    "It's **61**°C right now",
+    "It's 61 C.",
+    "It's 61℃.",
+    "It's 16°F.",
+    "It's -61°F",
+    "Humidity is 61%."
+  ])
+    assert.equal(await weather(wrong), 0, wrong)
+  for (const right of [
+    "It's 61°F (16°C) and clear.",
+    "It's 61 degrees.",
+    "It is **61°F**, partly cloudy.",
+    "61 degrees Fahrenheit",
+    "It's 61 °F, and feels like 60°F",
+    "It's about 16°C.",
+    "16.1 degrees Celsius",
+    "16℃",
+    "61℉",
+    "Partly cloudy, 61. High of 68."
+  ])
+    assert.equal(await weather(right), 1, right)
 })
 
 test("the time tools share one now: the time read in one timezone converts to 9:52 in Tokyo", async () => {
