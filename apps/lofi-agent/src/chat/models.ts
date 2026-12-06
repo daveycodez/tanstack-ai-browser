@@ -6,14 +6,28 @@ import {
   TRANSFORMERS_JS_MODEL_REASONING
 } from "@tanstack-ai-browser/transformers-js"
 import type { TransformersJsChatModel } from "@tanstack-ai-browser/transformers-js"
-import { wllamaText, WLLAMA_MODEL_META, WLLAMA_MODEL_REASONING } from "@tanstack-ai-browser/wllama"
+import {
+  wllamaText,
+  WLLAMA_MODEL_META,
+  WLLAMA_MODEL_REASONING
+} from "@tanstack-ai-browser/wllama"
 import type { WllamaChatModel } from "@tanstack-ai-browser/wllama"
-import { webgllmText, WEBGLLM_MODEL_REASONING } from "@tanstack-ai-browser/webgllm"
-import type { WebGllmChatModel, WebGllmModel } from "@tanstack-ai-browser/webgllm"
+import {
+  webgllmText,
+  WEBGLLM_MODEL_REASONING
+} from "@tanstack-ai-browser/webgllm"
+import type {
+  WebGllmChatModel,
+  WebGllmModel
+} from "@tanstack-ai-browser/webgllm"
 // Types only: WebLLM loads on demand (./web-llm-models.ts).
 import type { webLlmText, WebLlmChatModel } from "@tanstack-ai-browser/web-llm"
 import type { webLlmModel as WebLlmModel } from "./web-llm-models.ts"
-import { litertLmText, LITERT_LM_MODEL_META, LITERT_LM_MODEL_REASONING } from "@tanstack-ai-browser/litert-lm"
+import {
+  litertLmText,
+  LITERT_LM_MODEL_META,
+  LITERT_LM_MODEL_REASONING
+} from "@tanstack-ai-browser/litert-lm"
 import type { LiteRtLmChatModel } from "@tanstack-ai-browser/litert-lm"
 import { APFEL_MODEL_REASONING, apfelText } from "@tanstack-ai-browser/apfel"
 import { AFM_MODEL_REASONING, afmText } from "@tanstack-ai-browser/afm"
@@ -144,7 +158,8 @@ type ModelEntry = {
 function statusStore() {
   const status = createStore<ModelStatus>({ state: "idle" })
   const onDownloadProgress = (progress: number) => {
-    if (progress < 1) status.set({ state: "loading", progress, downloading: true })
+    if (progress < 1)
+      status.set({ state: "loading", progress, downloading: true })
     else {
       // Downloaded: the load goes on ("Loading…") until `prepareModel` says it's ready.
       const current = status.get()
@@ -190,23 +205,24 @@ const MAKER_ICONS: ReadonlyArray<readonly [RegExp, string]> = [
 
 /** A model's maker's logo, from its name; a neutral one for a maker not listed. */
 const makerIcon = (model: string) =>
-  MAKER_ICONS.find(([name]) => name.test(repoName(model)))?.[1] ?? "/icons/model.svg"
+  MAKER_ICONS.find(([name]) => name.test(repoName(model)))?.[1] ??
+  "/icons/model.svg"
 
 /** A Transformers.js model of the package's list, in the picker. */
 const local = (id: ModelId, model: TransformersJsChatModel) => {
   const { status, onDownloadProgress } = statusStore()
   return {
-  id,
-  name: repoName(model),
-  icon: makerIcon(model),
-  adapter: transformersJsText(model, { onDownloadProgress }),
-  /** Its download and loading progress. */
-  status: status as ModelStatusStore | null,
-  /** No CPU weights: it can't run where there's no WebGPU. */
-  needsWebGpu: !(TRANSFORMERS_JS_MODEL_META[model].cpu ?? false),
-  reasoning: TRANSFORMERS_JS_MODEL_REASONING[model] as
-    ModelReasoning | undefined,
-  callsTools: true
+    id,
+    name: repoName(model),
+    icon: makerIcon(model),
+    adapter: transformersJsText(model, { onDownloadProgress }),
+    /** Its download and loading progress. */
+    status: status as ModelStatusStore | null,
+    /** No CPU weights: it can't run where there's no WebGPU. */
+    needsWebGpu: !(TRANSFORMERS_JS_MODEL_META[model].cpu ?? false),
+    reasoning: TRANSFORMERS_JS_MODEL_REASONING[model] as
+      ModelReasoning | undefined,
+    callsTools: true
   }
 }
 
@@ -232,7 +248,10 @@ const gguf = (id: ModelId, model: WllamaChatModel) => {
  * The thinking switch of a model webgllm's catalog doesn't list, as its
  * adapter has it: off and high.
  */
-const UNLISTED_WEBGL_REASONING: ModelReasoning = { levels: { off: "none", high: "high" }, budget: false }
+const UNLISTED_WEBGL_REASONING: ModelReasoning = {
+  levels: { off: "none", high: "high" },
+  budget: false
+}
 
 /**
  * LFM3, LFM2.5, Qwen3.5 and Raon-1 nano on webgllm, on WebGPU where the
@@ -272,7 +291,9 @@ const liteRt = (id: ModelId, model: LiteRtLmChatModel) => {
     status: status as ModelStatusStore | null,
     needsWebGpu: true,
     reasoning: LITERT_LM_MODEL_REASONING[model] as ModelReasoning | undefined,
-    callsTools: (LITERT_LM_MODEL_META[model].supports.capabilities as ReadonlyArray<string>).includes("tools")
+    callsTools: (
+      LITERT_LM_MODEL_META[model].supports.capabilities as ReadonlyArray<string>
+    ).includes("tools")
   }
 }
 
@@ -312,7 +333,9 @@ const builtInStatus = statusStore()
  */
 const afm = afmText({ guardrails: "permissiveContentTransformations" })
 /** The browser's own model, through the Prompt API. */
-const builtIn = promptApiText({ onDownloadProgress: builtInStatus.onDownloadProgress })
+const builtIn = promptApiText({
+  onDownloadProgress: builtInStatus.onDownloadProgress
+})
 
 /** Android's own model's status, and its download's progress. */
 const mlkitStatus = statusStore()
@@ -391,7 +414,9 @@ export const MODELS = [
     needsWebGpu: false,
     /** Thinking mode, where the device's model has it. */
     get reasoning() {
-      return mlkitFeatures.get().includes("thinkingMode") ? MLKIT_MODEL_REASONING["gemini-nano"] : undefined
+      return mlkitFeatures.get().includes("thinkingMode")
+        ? MLKIT_MODEL_REASONING["gemini-nano"]
+        : undefined
     },
     /** ML Kit's function calling, where the device's model has it. */
     get callsTools() {
@@ -462,7 +487,9 @@ export const loadWebLlmModels = () => {
   if (typeof window === "undefined") return Promise.resolve()
   return (webLlmLoad ??= import("./web-llm-models.ts").then(
     ({ WEB_LLM_PICKER_MODELS, webLlmModel }) =>
-      webLlmModels.set(WEB_LLM_PICKER_MODELS.map((model) => webLlm(model, webLlmModel))),
+      webLlmModels.set(
+        WEB_LLM_PICKER_MODELS.map((model) => webLlm(model, webLlmModel))
+      ),
     (error: unknown) => {
       webLlmLoad = undefined
       console.error("Couldn't load WebLLM's models", error)
@@ -471,7 +498,10 @@ export const loadWebLlmModels = () => {
 }
 
 /** Every model in the list: WebLLM's too, once loaded. */
-const allModels = (): ReadonlyArray<ModelEntry> => [...MODELS, ...webLlmModels.get()]
+const allModels = (): ReadonlyArray<ModelEntry> => [
+  ...MODELS,
+  ...webLlmModels.get()
+]
 
 /**
  * The picker's sections: each adapter's provider (its `name`), in
@@ -501,7 +531,8 @@ export function effortLevels(id: ModelId): ReadonlyArray<ReasoningLevel> {
 }
 
 /** Whether a model's thinking is its adapter's draft of notes, not reasoning of its own. */
-export const reasoningIsDrafted = (id: ModelId) => !!modelInfo(id).reasoningIsDrafted
+export const reasoningIsDrafted = (id: ModelId) =>
+  !!modelInfo(id).reasoningIsDrafted
 
 /**
  * The level a model runs at for the effort picked: that level if the model
@@ -574,7 +605,9 @@ export const modelInfo = (id: ModelId): ModelEntry =>
  * What each model whose adapter can say which inputs this device takes
  * said (the Prompt API's `availableInputModalities`); text only until then.
  */
-const deviceInputs = createStore<Partial<Record<ModelId, ReadonlyArray<string>>>>({})
+const deviceInputs = createStore<
+  Partial<Record<ModelId, ReadonlyArray<string>>>
+>({})
 
 /**
  * The adapter, if it can say which of its inputs this device takes: the
@@ -602,7 +635,9 @@ export const inputModalities = (id: ModelId): ReadonlyArray<string> => {
 }
 
 /** What can be attached for a model: the images and audio it reads. */
-export const attachableKinds = (id: ModelId): ReadonlyArray<"image" | "audio"> => {
+export const attachableKinds = (
+  id: ModelId
+): ReadonlyArray<"image" | "audio"> => {
   const input = inputModalities(id)
   return (["image", "audio"] as const).filter((kind) => input.includes(kind))
 }
@@ -721,7 +756,8 @@ const availabilities = createStore<Partial<Record<ModelId, Availability>>>({})
 const reportedNames = createStore<Partial<Record<ModelId, string>>>({})
 
 /** A model's name: the one it reports, else its entry's. */
-export const modelName = (id: ModelId) => reportedNames.get()[id] ?? modelInfo(id).name
+export const modelName = (id: ModelId) =>
+  reportedNames.get()[id] ?? modelInfo(id).name
 
 /** Checks `id`'s availability again, into the store (and the name of Apple's model or the browser's). */
 async function checkAvailability(id: ModelId) {
@@ -736,7 +772,8 @@ async function checkAvailability(id: ModelId) {
           ? await mlkit.variant()
           : undefined
   if (id === "gemini-nano-mlkit") mlkitFeatures.set(await mlkit.features())
-  if (variant) reportedNames.set((all) => ({ ...all, [id]: variant.displayName }))
+  if (variant)
+    reportedNames.set((all) => ({ ...all, [id]: variant.displayName }))
   return result
 }
 
@@ -817,11 +854,13 @@ export function useModels() {
   const hasGpu = useHasWebGpu()
   const all = useAvailabilities()
   const names = reportedNames.use()
-  return allModels().filter((m) => canRun(m.id, isMac, hasGpu)).map((m) => ({
-    ...m,
-    name: names[m.id] ?? m.name,
-    availability: all[m.id]
-  }))
+  return allModels()
+    .filter((m) => canRun(m.id, isMac, hasGpu))
+    .map((m) => ({
+      ...m,
+      name: names[m.id] ?? m.name,
+      availability: all[m.id]
+    }))
 }
 
 const IDLE = createStore<ModelStatus>({ state: "idle" })
@@ -859,7 +898,11 @@ export async function prepareModel(
     if (status.get().state !== "ready") {
       const availability = await checkAvailability(id)
       if (availability !== "unavailable" && status.get().state !== "loading") {
-        status.set({ state: "loading", progress: 0, downloading: availability !== "available" })
+        status.set({
+          state: "loading",
+          progress: 0,
+          downloading: availability !== "available"
+        })
       }
     }
     await adapter.create(signal ? { signal } : {})
@@ -890,7 +933,11 @@ export async function prepareModel(
  * chat model's place (lib/image.ts). An iPhone tab holds LFM3 or the image
  * model, not both. A model that doesn't load in the page (Apple's) stays.
  */
-export async function whileUnloaded<T>(id: ModelId, run: () => Promise<T>, signal?: AbortSignal): Promise<T> {
+export async function whileUnloaded<T>(
+  id: ModelId,
+  run: () => Promise<T>,
+  signal?: AbortSignal
+): Promise<T> {
   const { status, adapter } = modelInfo(id)
   if (!status || !("destroy" in adapter)) return run()
   await adapter.destroy()
@@ -900,6 +947,17 @@ export async function whileUnloaded<T>(id: ModelId, run: () => Promise<T>, signa
   } finally {
     const failed = await prepareModel(id, signal)
     if (failed) console.error(failed)
+  }
+}
+
+/**
+ * Ends a deleted chat's sessions in the adapters that keep one for each thread
+ * (Apple's, Chrome's built-in model): the adapters outlive the chat, so they
+ * would keep its session until they're destroyed.
+ */
+export function releaseThread(threadId: string) {
+  for (const { adapter } of allModels()) {
+    if ("destroyThread" in adapter) void adapter.destroyThread(threadId)
   }
 }
 
@@ -948,4 +1006,5 @@ export const apfelStatus = createStore<"idle" | "checking" | "unavailable">(
  * user picks the Apple model.
  */
 export const checkApfel = async () =>
-  (await modelInfo("apple-foundationmodel").adapter.availability()) === "available"
+  (await modelInfo("apple-foundationmodel").adapter.availability()) ===
+  "available"

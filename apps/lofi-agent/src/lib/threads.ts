@@ -4,6 +4,7 @@
  * `chatPersistence`, in src/chat/persistence.ts).
  */
 import { forgetReplyStats } from "#/chat/generation-stats"
+import { releaseThread } from "#/chat/models"
 import { forgetChat } from "#/chat/persistence"
 import { deleteIfPresent, threads } from "#/lib/db"
 
@@ -55,11 +56,12 @@ export function archiveThread(id: string) {
   })
 }
 
-/** Deletes a session: its metadata, messages and stats. */
+/** Deletes a session: its metadata, messages and stats, and the model's session for it. */
 export function deleteThread(id: string) {
   deleteIfPresent(threads(), id)
   forgetChat(id)
   forgetReplyStats([id])
+  releaseThread(id)
 }
 
 /** Deletes every session, archived ones included, with their messages. */

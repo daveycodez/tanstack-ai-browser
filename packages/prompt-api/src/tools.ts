@@ -87,13 +87,20 @@ const pointerToken = (key: string) =>
 /**
  * Where a call's arguments fail its tool's schema (`validateJsonSchema`, the
  * check `chat()` makes): the properties the check finds nothing wrong with,
- * none where the arguments aren't an object. Undefined where they pass. Such
- * a call would only be refused: the rest is asked for again, held to the
- * schema with these pinned (`pinnedTool`, adapter.ts). Gemini Nano (Chrome),
- * its thinking off, wrote `lookup_mtg_cards_by_name` with `{}` for "what does
- * thoughtseize do?", though the schema required `card_names`, and wrote an
- * `add_cards_to_deck` call with the right `cards` and another tool's `from`
- * and `to`, which its schema doesn't allow.
+ * none where the arguments aren't an object. Such a call would only be
+ * refused: the rest is asked for again, held to the schema with these pinned
+ * (`pinnedTool`, adapter.ts). Gemini Nano (Chrome), its thinking off, wrote
+ * `lookup_mtg_cards_by_name` with `{}` for "what does thoughtseize do?",
+ * though the schema required `card_names`, and wrote an `add_cards_to_deck`
+ * call with the right `cards` and another tool's `from` and `to`, which its
+ * schema doesn't allow.
+ *
+ * Undefined where they pass, and where `chat()` should have the call as
+ * written. A value of the wrong type is `chat()`'s own input repair to make
+ * ("1" for an integer becomes 1), and it sends the model what it can't
+ * repair: asked again, the model wrote 4 for that count. An issue inside a
+ * property (one card's `quantity`) would leave the whole property to the ask,
+ * which rewrote both cards of the call.
  */
 export function soundArguments(
   tool: Pick<Tool, "inputSchema">,
@@ -106,6 +113,12 @@ export function soundArguments(
   if (!checked.issues) return undefined
   if (!isObject(args)) return {}
   const at = checked.issues.map((issue) => issue.message)
+  const asWritten = at.some(
+    (message) =>
+      /^#(?:\/[^/:]*){2,}:/.test(message) ||
+      /^#[^:]*: Instance type "/.test(message)
+  )
+  if (asWritten) return undefined
   return Object.fromEntries(
     Object.entries(args).filter(([key]) => {
       const location = `#/${pointerToken(key)}`

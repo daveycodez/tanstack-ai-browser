@@ -41,7 +41,23 @@ test("a call its schema refuses keeps the properties the check finds nothing wro
     undefined
   )
   assert.equal(soundArguments(lookup, { card_names: [] }), undefined)
-  assert.deepEqual(soundArguments(lookup, { card_names: [3] }), {})
+  // An issue inside a property, or a value of the wrong type: the call stays as written, for chat() to repair or refuse.
+  assert.equal(soundArguments(lookup, { card_names: [3] }), undefined)
+  const count = {
+    inputSchema: {
+      type: "object",
+      properties: { deck: { type: "string" }, count: { type: "integer" } },
+      required: ["deck", "count"]
+    }
+  }
+  // chat()'s own repair makes "1" the integer 1; asked again, the model wrote 4.
+  assert.equal(soundArguments(count, { deck: "Draft", count: "1" }), undefined)
+  assert.equal(soundArguments(count, { deck: "Draft", count: null }), undefined)
+  assert.equal(
+    soundArguments(count, { deck: "Draft", count: "1", extra: true }),
+    undefined
+  )
+  assert.deepEqual(soundArguments(count, { deck: "Draft" }), { deck: "Draft" })
   // Nothing required: {} passes.
   assert.equal(
     soundArguments({ inputSchema: { type: "object", properties: {} } }, {}),
@@ -82,28 +98,38 @@ test("a call its schema refuses keeps the properties the check finds nothing wro
     { cards }
   )
   assert.equal(soundArguments(add, { cards }), undefined)
-  // A wrong value inside a property: that property goes too.
-  assert.deepEqual(
+  // A wrong value inside a property: the call stays as written. Asked again with the property left to it, the
+  // model replaced both of "Add Thoughtseize and Opt"'s cards, where only Thoughtseize's quantity was wrong.
+  assert.equal(
     soundArguments(add, {
       cards: [{ card_name: "Duress", quantity: 1, board: "deck" }],
       to: "mainboard"
     }),
-    {}
+    undefined
+  )
+  assert.equal(
+    soundArguments(add, {
+      cards: [
+        { card_name: "Thoughtseize", quantity: "one", board: "mainboard" },
+        { card_name: "Opt", quantity: 1, board: "mainboard" }
+      ]
+    }),
+    undefined
   )
   // Keys with characters a pointer escapes or a URI encodes are found by their issue's location.
   const odd = {
     inputSchema: {
       type: "object",
       properties: {
-        "a/b": { type: "integer" },
-        "c~d": { type: "integer" },
-        "e f": { type: "integer" },
-        e: { type: "integer" }
+        "a/b": { enum: [1] },
+        "c~d": { enum: [1] },
+        "e f": { enum: [1] },
+        e: { enum: [1] }
       }
     }
   }
   assert.deepEqual(
-    soundArguments(odd, { "a/b": "x", "c~d": "y", "e f": "z", e: 1 }),
+    soundArguments(odd, { "a/b": 2, "c~d": 2, "e f": 2, e: 1 }),
     { e: 1 }
   )
 })

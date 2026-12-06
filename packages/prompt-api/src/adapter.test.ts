@@ -1308,8 +1308,85 @@ test("contextUsage and contextWindow are the thread's session's own; undefined w
   assert.equal(await adapter.contextUsage(), 120, "the thread used last")
   assert.equal(await adapter.contextWindow("a"), 9216)
   assert.equal(await adapter.contextUsage("c"), undefined)
+  // Thread a again: it's the thread used last, though its session was kept before b's.
+  await step(
+    adapter,
+    [
+      { role: "user", content: "Hi" },
+      { role: "assistant", content: control.pieces.join("") },
+      { role: "user", content: "Again" }
+    ],
+    { threadId: "a" }
+  )
+  Object.assign(control.clones[control.clones.length - 1] ?? {}, {
+    contextUsage: 410
+  })
+  assert.equal(await adapter.contextUsage(), 410, "thread a, used last")
+  assert.equal(await adapter.contextWindow(), 9216)
   await adapter.destroy()
   assert.equal(await adapter.contextUsage("a"), undefined)
+  assert.equal(await adapter.contextUsage(), undefined)
+})
+
+test("destroyThread() closes one thread's session: the others stay, a step under way keeps its session until it ends, and the thread's next step starts anew", async () => {
+  const adapter = promptApiText("text")
+  await step(adapter, [{ role: "user", content: "Hi" }], { threadId: "a" })
+  await step(adapter, [{ role: "user", content: "Hi" }], { threadId: "b" })
+  const a = control.clones[0]
+  const b = control.clones[1]
+  assert.ok(a && b)
+  await adapter.destroyThread("a")
+  assert.ok(control.ended.includes(a), "a's session closed")
+  assert.ok(!control.ended.includes(b), "b's session stays")
+  assert.equal(await adapter.contextUsage("a"), undefined)
+  assert.equal(await adapter.contextUsage(), 120, "b, the thread used last")
+  await adapter.destroyThread("nothing")
+
+  // Thread a's next step makes a session from its messages.
+  const made = control.creates.length
+  await step(
+    adapter,
+    [
+      { role: "user", content: "Hi" },
+      { role: "assistant", content: "Hello" },
+      { role: "user", content: "Again" }
+    ],
+    { threadId: "a" }
+  )
+  assert.equal(control.creates.length, made + 1)
+
+  // Thread a is now the thread used last; released, no thread is.
+  await adapter.destroyThread("a")
+  assert.equal(await adapter.contextUsage(), undefined)
+
+  // Released mid-step: the step finishes on its session, which then closes.
+  const held = control.clones.length
+  const stream = adapter.chatStream(
+    chatOptions({
+      threadId: "b",
+      messages: [
+        { role: "user", content: "Hi" },
+        { role: "assistant", content: control.pieces.join("") },
+        { role: "user", content: "More" }
+      ]
+    })
+  )
+  const iterator = stream[Symbol.asyncIterator]()
+  for (
+    let next = await iterator.next();
+    !next.done && (next.value as Chunk).type !== "TEXT_MESSAGE_CONTENT";
+    next = await iterator.next()
+  );
+  await adapter.destroyThread("b")
+  assert.ok(!control.ended.includes(b), "b's session is still in use")
+  for (
+    let next = await iterator.next();
+    !next.done;
+    next = await iterator.next()
+  );
+  assert.ok(control.ended.includes(b), "b's session closed once the step ended")
+  assert.ok(control.clones.length > held)
+  await adapter.destroy()
 })
 
 test("destroy() during a reply or a structured answer stops it: a run error, its clone ends, and every session ends once", async () => {
@@ -3352,6 +3429,86 @@ test("a call that lacks required properties is asked again under its whole schem
       JSON.stringify(args)
     )
   }
+})
+
+test("a call chat() repairs or refuses as written isn't asked again: a value of the wrong type, or an issue inside a property", async () => {
+  const asks = () =>
+    control.prompts.filter((p) => p.options?.responseConstraint).length
+  // chat()'s own repair makes "1" the integer 1, and the tool runs with it; asked again, the model wrote 4.
+  control.pieces = [
+    '```tool_call\n{"name": "edit_deck", "arguments": {"deck": "Draft", "count": "1"}}\n```'
+  ]
+  control.answer = JSON.stringify({
+    name: "edit_deck",
+    arguments: { deck: "Draft", count: 4 }
+  })
+  const chunks = await run({ tools: [editDeck], messages: useDraft })
+  assert.deepEqual(chunks.find((c) => c.type === "TOOL_CALL_END")?.input, {
+    deck: "Draft",
+    count: "1"
+  })
+  assert.equal(asks(), 0)
+  let ran: unknown
+  control.pieces = [
+    '```tool_call\n{"name": "edit_deck", "arguments": {"deck": "Draft", "count": "1"}}\n```',
+    "Done."
+  ]
+  await chat({
+    adapter: promptApiText("text"),
+    threadId: "repaired",
+    messages: [{ role: "user", content: "Use Draft. Add one." }],
+    tools: [{ ...editDeck, execute: async (input: unknown) => (ran = input) }],
+    stream: false
+  })
+  assert.deepEqual(ran, { deck: "Draft", count: 1 })
+
+  // One card's quantity is wrong: both cards stay as written, for chat() to refuse.
+  const add = {
+    name: "add_cards_to_deck",
+    description: "",
+    inputSchema: {
+      type: "object",
+      properties: {
+        cards: {
+          type: "array",
+          items: {
+            type: "object",
+            properties: {
+              card_name: { type: "string" },
+              quantity: { type: "integer", minimum: 1 }
+            },
+            required: ["card_name", "quantity"]
+          }
+        }
+      },
+      required: ["cards"]
+    }
+  }
+  const cards = [
+    { card_name: "Thoughtseize", quantity: 0 },
+    { card_name: "Opt", quantity: 1 }
+  ]
+  Object.assign(control, {
+    prompts: [],
+    pieces: [
+      "```tool_call\n" +
+        JSON.stringify({ name: "add_cards_to_deck", arguments: { cards } }) +
+        "\n```"
+    ],
+    answer: JSON.stringify({
+      name: "add_cards_to_deck",
+      arguments: { cards: [{ card_name: "Lightning Bolt", quantity: 1 }] }
+    })
+  })
+  const nested = await run({
+    tools: [add],
+    messages: [{ role: "user", content: "Add Thoughtseize and Opt." }],
+    threadId: "nested"
+  })
+  assert.deepEqual(nested.find((c) => c.type === "TOOL_CALL_END")?.input, {
+    cards
+  })
+  assert.equal(asks(), 0)
 })
 
 test("without notes, a call with keys its schema doesn't allow is asked again, its sound properties pinned: another tool's from and to go, its cards stay as written", async () => {

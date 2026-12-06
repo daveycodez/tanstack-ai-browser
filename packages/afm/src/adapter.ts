@@ -179,6 +179,8 @@ type Thread = {
   /** Tool calls reported to `chat()` that wait for results. */
   waiting: Set<string>
   busy: boolean
+  /** Let go by `destroyThread()` while a step was using it: the session ends with the step. */
+  released?: boolean
   /**
    * A thinking turn, until its reply is done: how many prompts the session's
    * conversation has for it (each time it thought, the notes' and the ask for
@@ -645,6 +647,27 @@ export class AfmTextAdapter extends BaseTextAdapter<
     const listening = this.listening
     this.listening = undefined
     await listening?.then((handle) => handle.remove()).catch(() => undefined)
+  }
+
+  /**
+   * Ends one thread's session (`chat()`'s `threadId`, or its
+   * `promptCache.key`), as `destroy()` ends them all: for an app whose adapter
+   * outlives a chat, when the chat is deleted. A step under way in it goes on,
+   * and its session ends when the step does. The thread's next step starts a
+   * new session from its messages.
+   */
+  async destroyThread(threadId: string): Promise<void> {
+    const found = new Set(
+      [this.threads.get(threadId), this.paused.get(threadId)].filter(
+        (thread): thread is Thread => thread !== undefined
+      )
+    )
+    this.threads.delete(threadId)
+    this.paused.delete(threadId)
+    for (const thread of found) {
+      if (thread.busy) thread.released = true
+      else this.close(thread)
+    }
   }
 
   /**
@@ -1325,7 +1348,7 @@ export class AfmTextAdapter extends BaseTextAdapter<
           thread.seen = keys
           paused = true
           // A session no thread keeps is still found by the step with the results.
-          if (!step.kept) this.paused.set(step.key, thread)
+          if (!step.kept && !thread.released) this.paused.set(step.key, thread)
           // The tokens of the pass that made the calls (the next step's pass reads their results), with a draft's before it.
           const usage = thinkingUsageOf(draftUsage, event.usage)
           yield {
@@ -1428,8 +1451,10 @@ export class AfmTextAdapter extends BaseTextAdapter<
     } finally {
       if (step) {
         step.thread.busy = false
-        // A session no thread keeps ends with its step, unless its response waits for tools.
-        if (!step.kept && !paused && !discarded) this.close(step.thread)
+        // A session no thread keeps ends with its step, unless its response waits for tools; one let go
+        // by destroyThread() ends with it, waiting or not.
+        if (step.thread.released || (!step.kept && !paused && !discarded))
+          this.close(step.thread)
       }
     }
   }

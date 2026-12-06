@@ -166,6 +166,8 @@ type Kept = {
   settings: string
   seen: Array<string>
   busy: boolean
+  /** Let go by `destroyThread()` while a step was using it: the step closes it when it ends. */
+  released?: boolean
   /** The working notes of the turn in progress, a step's each: its later steps read them (see reasoning.ts). */
   notes?: Array<string>
 }
@@ -489,6 +491,8 @@ export class PromptApiTextAdapter extends BaseTextAdapter<
    * still held theirs), freed only by `destroy()`.
    */
   private readonly kept = new Map<string, Kept>()
+  /** The thread used last, for `contextUsage()` and `contextWindow()` without one. */
+  private last: string | undefined
   /** The steps under way, for `destroy()` to stop. */
   private readonly live = new Set<Life>()
 
@@ -609,13 +613,27 @@ export class PromptApiTextAdapter extends BaseTextAdapter<
   private keptSession(
     threadId?: string
   ): Promise<LanguageModelSession | undefined> {
-    const kept =
-      threadId === undefined
-        ? [...this.kept.values()].at(-1)
-        : this.kept.get(threadId)
+    const key = threadId ?? this.last
+    const kept = key === undefined ? undefined : this.kept.get(key)
     return kept
       ? kept.session.catch(() => undefined)
       : Promise.resolve(undefined)
+  }
+
+  /**
+   * Closes one thread's session (`chat()`'s `threadId`, or its
+   * `promptCache.key`), as `destroy()` closes them all: for an app whose
+   * adapter outlives a chat, when the chat is deleted. A step under way in it
+   * goes on, and its session closes when the step ends. The thread's next
+   * step starts a new session from its messages.
+   */
+  async destroyThread(threadId: string): Promise<void> {
+    const kept = this.kept.get(threadId)
+    if (!kept) return
+    this.kept.delete(threadId)
+    if (this.last === threadId) this.last = undefined
+    if (kept.busy) kept.released = true
+    else close(kept.session)
   }
 
   /**
@@ -633,6 +651,7 @@ export class PromptApiTextAdapter extends BaseTextAdapter<
     this.live.clear()
     for (const kept of this.kept.values()) close(kept.session)
     this.kept.clear()
+    this.last = undefined
   }
 
   /** A step's life, under way until `this.live.delete(life)`: its signal is the caller's and `destroy()`'s. */
@@ -647,9 +666,10 @@ export class PromptApiTextAdapter extends BaseTextAdapter<
     return life
   }
 
-  /** Keeps a thread's session. */
+  /** Keeps a thread's session, as the thread used last. */
   private keep(threadId: string, kept: Kept) {
     this.kept.set(threadId, kept)
+    this.last = threadId
   }
 
   /** Closes a thread's session, unless a step is using it. */
@@ -778,7 +798,7 @@ export class PromptApiTextAdapter extends BaseTextAdapter<
     kept: Kept | undefined,
     failed: boolean
   ) {
-    if (!kept) return close(session)
+    if (!kept || kept.released) return close(session)
     kept.busy = false
     if (failed && this.kept.get(key) === kept) this.drop(key)
   }

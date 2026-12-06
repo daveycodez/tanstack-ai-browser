@@ -1286,6 +1286,57 @@ test("every thread keeps its session, however many: none is ended for another, a
   assert.equal(native.named("createSession").length, threads.length)
 })
 
+test("destroyThread() ends one thread's session: the others stay, a step under way keeps its session until it ends, and the thread's next step starts anew", async () => {
+  native.replies = [
+    [{ type: "done" as const, text: "Hello there" }],
+    [{ type: "done" as const, text: "Hello there" }],
+    [{ type: "done" as const, text: "Again." }],
+    [{ type: "done" as const, text: "Rain." }]
+  ]
+  const adapter = afmText({ native })
+  await run(adapter, { threadId: "a" })
+  await run(adapter, { threadId: "b" })
+  const [a, b] = native.named("createSession").map((s) => s.sessionId)
+  await adapter.destroyThread("a")
+  assert.deepEqual(native.named("deleteSession"), [{ sessionId: a }])
+  await adapter.destroyThread("nothing")
+  assert.equal(native.named("deleteSession").length, 1)
+  // Thread a's next step starts a new session from its messages.
+  const next = [
+    ...asked,
+    { role: "assistant", content: "Hello there" },
+    user("And tomorrow?")
+  ]
+  await run(adapter, { threadId: "a", messages: next })
+  assert.equal(native.named("createSession").length, 3)
+
+  // Thread b, let go while its step streams: the step ends on its session, which then ends.
+  const stream = adapter
+    .chatStream(chatOptions({ threadId: "b", messages: next }))
+    [Symbol.asyncIterator]()
+  let chunk = await stream.next()
+  while (!chunk.done && (chunk.value as Chunk).type !== "TEXT_MESSAGE_CONTENT")
+    chunk = await stream.next()
+  await adapter.destroyThread("b")
+  assert.ok(
+    !native.named("deleteSession").some((d) => d.sessionId === b),
+    "b's session is still in use"
+  )
+  const rest: Array<Chunk> = [chunk.value as Chunk]
+  for (chunk = await stream.next(); !chunk.done; chunk = await stream.next())
+    rest.push(chunk.value as Chunk)
+  assert.equal(textIn(rest), "Rain.")
+  assert.ok(
+    native.named("deleteSession").some((d) => d.sessionId === b),
+    "b's session ended with its step"
+  )
+  assert.equal(
+    native.named("createSession").length,
+    3,
+    "b went on in its session"
+  )
+})
+
 test("the thread's next message goes on in the same session, with or without reasoning", async () => {
   native.replies = [
     NOTES,
