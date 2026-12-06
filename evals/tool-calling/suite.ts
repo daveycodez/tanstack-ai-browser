@@ -25,8 +25,8 @@ type Call = { id: string; name: string; input: unknown }
 
 /** A reply of the model: text, its tool calls (every one it made, with any text beside them), or a failure. */
 type Step =
-  | { kind: "text"; text: string }
-  | { kind: "tool"; calls: Array<Call>; text: string }
+  | { kind: "text"; text: string; notes?: string }
+  | { kind: "tool"; calls: Array<Call>; text: string; notes?: string }
   | { kind: "error"; text: string }
 
 /** Where the location tool says the user is: its result, and the names an argument may give its region and country by. */
@@ -688,6 +688,8 @@ export async function runSuite(
     log: (line: string) => void
     /** A step's limit: past it the case fails as a timeout (2 minutes by default). */
     stepMs?: number
+    /** Log each run's thinking too, a `NOTES` line after its `CASE` line: each step's reasoning, in order. */
+    notes?: boolean
     /** The tools offered: the three MCP servers' (tools.json, the default), or Lofi Agent's own list (tools-lofi-agent.json). */
     tools?: "mcp" | "lofi-agent"
     /** Most replies of the model in a case, tool calls included (6 by default): past it the case fails. */
@@ -780,6 +782,7 @@ export async function runSuite(
       [Symbol.asyncIterator]()
     const reply = (async (): Promise<Step> => {
       let text = ""
+      let notes = ""
       const calls: Array<Call> = []
       for (;;) {
         const next = await events.next()
@@ -794,6 +797,8 @@ export async function runSuite(
           error?: { message?: string }
         }
         if (event.type === "TEXT_MESSAGE_CONTENT") text += event.delta ?? ""
+        if (event.type === "REASONING_MESSAGE_CONTENT")
+          notes += event.delta ?? ""
         if (event.type === "TOOL_CALL_END")
           calls.push({
             id: event.toolCallId!,
@@ -809,8 +814,8 @@ export async function runSuite(
               }
       }
       return calls.length > 0
-        ? { kind: "tool", calls, text }
-        : { kind: "text", text }
+        ? { kind: "tool", calls, text, ...(notes && { notes }) }
+        : { kind: "text", text, ...(notes && { notes }) }
     })()
     try {
       return await Promise.race([reply, limit])
@@ -970,6 +975,10 @@ export async function runSuite(
       log(
         `CASE ${c.name} run ${run}: ${ok ? "PASS" : "FAIL"} ${took.toFixed(1)}s || ${[...before, ...steps.map(brief)].join(" || ")}`
       )
+      if (options.notes)
+        log(
+          `NOTES ${c.name} run ${run}: ${JSON.stringify(steps.map((step) => ("notes" in step && step.notes) || ""))}`
+        )
     }
   }
   const summary = {

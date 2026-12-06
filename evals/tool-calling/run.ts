@@ -164,6 +164,7 @@ export async function runEval(params: URLSearchParams, log: Log) {
         tools: "lofi-agent" as const
       }),
       ...(params.get("cases") && { cases: params.get("cases")!.split(",") }),
+      ...(params.get("notes") === "1" && { notes: true }),
       request: {
         ...(thinking && { reasoning: { level: thinking, summary: false } }),
         ...(system && { systemPrompts: [system] })

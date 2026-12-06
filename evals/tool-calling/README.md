@@ -50,6 +50,7 @@ Open `http://localhost:8795/?adapter=prompt-api` in the browser to test (`localh
 - `tools`: `lofi-agent` for Lofi Agent's tool list; left out, the MCP servers' (above).
 - `runs`: runs of each prompt, 4 by default.
 - `cases`: some of the prompts, `?cases=hello,time`.
+- `notes`: `1` logs each run's thinking too, a `NOTES` line after its `CASE` line with each step's reasoning.
 - `queue`: more runs after this one, one at a time: queries separated by `;`, each URL-encoded.
 
 Runs on one machine share its GPU and CPU, so run them one at a time when comparing times.
