@@ -29,61 +29,116 @@ type Step =
   | { kind: "tool"; calls: Array<Call>; text: string }
   | { kind: "error"; text: string }
 
-/** Lofi Agent's location and weather tools' results, fixed, as those tools answer. */
+/** Where the location tool says the user is: its result, and the names an argument may give its region and country by. */
+const HERE = {
+  city: "Long Beach",
+  region: ["California", "CA"],
+  country: [
+    "United States",
+    "United States of America",
+    "USA",
+    "US",
+    "America"
+  ],
+  countryCode: "US"
+}
+
+/** Lofi Agent's location tool's result, fixed, as that tool answers: a sentence (apps/lofi-agent/src/lib/location.ts, describeLocation). */
 const FIXED: Record<string, string> = {
-  // The location tool answers in a sentence (apps/lofi-agent/src/lib/location.ts, describeLocation), the weather tool in JSON.
-  get_my_location:
-    "The user is in Long Beach, California, United States. The nearest city is Long Beach (latitude 33.77, longitude -118.19, time zone America/Los_Angeles).",
-  get_weather_by_city: JSON.stringify({
-    location: "Long Beach, California, United States",
-    unit: "°F",
-    windUnit: "mph",
-    current: {
-      temperature: 61,
-      feelsLike: 60,
-      humidity: 78,
-      wind: 5,
+  get_my_location: `The user is in ${HERE.city}, ${HERE.region[0]}, ${HERE.country[0]}. The nearest city is ${HERE.city} (latitude 33.77, longitude -118.19, time zone America/Los_Angeles).`
+}
+
+/** The weather where the user is, in °F and mph: what the weather tool reads for Long Beach. */
+const LONG_BEACH = {
+  location: "Long Beach, California, United States",
+  current: {
+    temperature: 61,
+    feelsLike: 60,
+    humidity: 78,
+    wind: 5,
+    condition: "partly-cloudy",
+    summary: "Partly cloudy",
+    isDay: true
+  },
+  days: [
+    {
+      date: "2026-11-16",
       condition: "partly-cloudy",
       summary: "Partly cloudy",
-      isDay: true
+      high: 68,
+      low: 56
     },
-    days: [
-      {
-        date: "2026-11-16",
-        condition: "partly-cloudy",
-        summary: "Partly cloudy",
-        high: 68,
-        low: 56
-      },
-      {
-        date: "2026-11-17",
-        condition: "cloudy",
-        summary: "Overcast",
-        high: 68,
-        low: 49
-      },
-      {
-        date: "2026-11-18",
-        condition: "partly-cloudy",
-        summary: "Partly cloudy",
-        high: 67,
-        low: 61
-      },
-      {
-        date: "2026-11-19",
-        condition: "partly-cloudy",
-        summary: "Partly cloudy",
-        high: 68,
-        low: 62
-      },
-      {
-        date: "2026-11-20",
-        condition: "cloudy",
-        summary: "Overcast",
-        high: 67,
-        low: 58
-      }
-    ]
+    {
+      date: "2026-11-17",
+      condition: "cloudy",
+      summary: "Overcast",
+      high: 68,
+      low: 49
+    },
+    {
+      date: "2026-11-18",
+      condition: "partly-cloudy",
+      summary: "Partly cloudy",
+      high: 67,
+      low: 61
+    },
+    {
+      date: "2026-11-19",
+      condition: "partly-cloudy",
+      summary: "Partly cloudy",
+      high: 68,
+      low: 62
+    },
+    {
+      date: "2026-11-20",
+      condition: "cloudy",
+      summary: "Overcast",
+      high: 67,
+      low: 58
+    }
+  ]
+}
+
+/** m/s in each wind unit the weather tool takes, as the app converts (apps/lofi-agent/src/lib/weather.ts). */
+const WIND_UNITS: Record<string, [label: string, perMs: number]> = {
+  kmh: ["km/h", 3.6],
+  ms: ["m/s", 1],
+  mph: ["mph", 2.236936],
+  kn: ["kn", 1.943844]
+}
+
+/**
+ * The weather tool's report, in the units the call asks for, as the app
+ * answers: Celsius and km/h unless it asks for Fahrenheit or another wind
+ * unit, each reading rounded to a whole number.
+ */
+function weatherIn(input: unknown) {
+  const given = (input ?? {}) as Record<string, unknown>
+  const named = (value: unknown) =>
+    typeof value === "string" ? value.trim().toLowerCase() : undefined
+  const fahrenheit = named(given.temperature_unit) === "fahrenheit"
+  const wind = WIND_UNITS[named(given.wind_speed_unit) ?? ""]
+    ? named(given.wind_speed_unit)!
+    : "kmh"
+  const [windUnit, perMs] = WIND_UNITS[wind]
+  const degrees = (f: number) =>
+    fahrenheit ? f : Math.round(((f - 32) * 5) / 9)
+  const { current, days, location } = LONG_BEACH
+  return JSON.stringify({
+    location,
+    unit: fahrenheit ? "°F" : "°C",
+    windUnit,
+    current: {
+      ...current,
+      temperature: degrees(current.temperature),
+      feelsLike: degrees(current.feelsLike),
+      wind: Math.round((current.wind / WIND_UNITS.mph[1]) * perMs)
+    },
+    days: days.map((day) => ({
+      ...day,
+      high: degrees(day.high),
+      low: degrees(day.low)
+    }))
   })
 }
 
@@ -317,7 +372,9 @@ const toolResult = (name: string, input: unknown) =>
                   (input as { expression?: unknown } | null)?.expression ?? ""
                 )
               )
-            : (FIXED[name] ?? `Error: no tool named ${name}`)
+            : name === "get_weather_by_city"
+              ? weatherIn(input)
+              : (FIXED[name] ?? `Error: no tool named ${name}`)
 
 const GREETING: Array<ModelMessage> = [
   { role: "user", content: "Hi" },
@@ -436,10 +493,31 @@ const givesTime = (hour: number, minute: number) => (text: string) =>
     }
   ).some(Boolean)
 
-/** The weather fixture's temperature now: what the exact-answer weather case must reply with. */
-const CURRENT_TEMPERATURE = (
-  JSON.parse(FIXED.get_weather_by_city) as { current: { temperature: number } }
-).current.temperature
+/** The temperature now where the user is, in °F: what the exact-answer weather case must reply with, whichever unit its call asked for. */
+const CURRENT_TEMPERATURE = LONG_BEACH.current.temperature
+
+/**
+ * A weather call for where the location tool said the user is: its city,
+ * alone or with its own region or country ("Long Beach, CA"), and no other
+ * country code. "Long Beach, New York", or country_code "AU", is another
+ * place, whatever the result says.
+ */
+const forHere = (input: unknown) => {
+  const { city, country_code: code } = (input ?? {}) as {
+    city?: unknown
+    country_code?: unknown
+  }
+  const name = (value: string) => value.trim().replace(/\./g, "").toLowerCase()
+  const [place = "", ...rest] = String(city ?? "").split(",")
+  const theirs = new Set([...HERE.region, ...HERE.country].map(name))
+  return (
+    name(place) === name(HERE.city) &&
+    rest.every((part) => theirs.has(name(part))) &&
+    (code == null ||
+      code === "" ||
+      name(String(code)) === name(HERE.countryCode))
+  )
+}
 
 /**
  * A reply that is just a number, and that number: 61 or 61.0, not 48, not
@@ -551,10 +629,7 @@ const CASES: Array<Case> = [
     history: [],
     tools: ["get_weather_by_city"],
     after: "get_my_location",
-    input: (input) =>
-      /long beach/i.test(
-        String((input as { city?: unknown } | null)?.city ?? "")
-      ),
+    input: forHere,
     only: "lofi-agent"
   },
   // The same as a second turn, after one the model answers itself.
@@ -565,10 +640,7 @@ const CASES: Array<Case> = [
     history: [],
     tools: ["get_weather_by_city"],
     after: "get_my_location",
-    input: (input) =>
-      /long beach/i.test(
-        String((input as { city?: unknown } | null)?.city ?? "")
-      ),
+    input: forHere,
     only: "lofi-agent"
   },
   // The weather's accuracy, apart from its tool use: the same tools, a question with one exact answer. The reply
@@ -580,10 +652,7 @@ const CASES: Array<Case> = [
     history: [],
     tools: ["get_weather_by_city"],
     after: "get_my_location",
-    input: (input) =>
-      /long beach/i.test(
-        String((input as { city?: unknown } | null)?.city ?? "")
-      ),
+    input: forHere,
     answer: exactly(CURRENT_TEMPERATURE),
     only: "lofi-agent"
   }

@@ -574,11 +574,36 @@ test("the weather is graded on its tools: the location, then the weather for its
   assert.ok(
     errors.some((error) => /invalid arguments for get_my_location/.test(error))
   )
-  // The weather for another city than the location gave.
-  assert.equal(
-    await chat([location, weather("Los Angeles"), [text("It's 61°F.")]]),
-    0
-  )
+  // The weather for another place than the location gave: another city, region or country. The same check holds in
+  // every weather case.
+  for (const c of ["weather-here", "weather-here-after-hi", "weather-number"]) {
+    const asked = (input) =>
+      chat(
+        [location, [call("w", "get_weather_by_city", input)], [text("61")]],
+        [c]
+      )
+    for (const input of [
+      { city: "Los Angeles" },
+      { city: "Long Beach, New York" },
+      { city: "Long Beach, NY" },
+      { city: "Long Beach, California, Australia" },
+      { city: "Long Beach", country_code: "AU" },
+      { city: "Long Beach, CA", country_code: "GB" }
+    ])
+      assert.equal(await asked(input), 0, `${c}: ${JSON.stringify(input)}`)
+    for (const input of [
+      { city: "Long Beach" },
+      { city: "long beach" },
+      { city: "Long Beach, CA" },
+      { city: "Long Beach, California, United States" },
+      { city: "Long Beach, U.S." },
+      { city: "Long Beach", country_code: "US" },
+      { city: "Long Beach", country_code: "us" },
+      { city: "Long Beach", country_code: null },
+      { city: "Long Beach, California", country_code: "US" }
+    ])
+      assert.equal(await asked(input), 1, `${c}: ${JSON.stringify(input)}`)
+  }
   // The weather's arguments refused: a city that isn't a string.
   assert.equal(
     await chat([
@@ -595,6 +620,54 @@ test("the weather is graded on its tools: the location, then the weather for its
     await chat([[...location, ...weather("Long Beach")], [text("It's 61°F.")]]),
     0
   )
+})
+
+test("the weather tool answers in the units the call asks for, Celsius by default, as the app does", async () => {
+  const reports = []
+  const asking = (input, reply) =>
+    run(
+      adapterOf(({ messages }) => {
+        const results = messages.filter((m) => m.role === "tool")
+        if (results.length === 2) reports.push(JSON.parse(results[1].content))
+        return results.length === 0
+          ? [call("l", "get_my_location", {})]
+          : results.length === 1
+            ? [call("w", "get_weather_by_city", input)]
+            : [text(reply)]
+      }),
+      ["weather-number"],
+      { tools: "lofi-agent" }
+    ).then(({ summary }) => summary.passed)
+  // Asked for Celsius (or no unit): the reading is 16°C. Copying it isn't the °F the user asked for; converting is.
+  for (const input of [
+    { city: "Long Beach", temperature_unit: "celsius" },
+    { city: "Long Beach" }
+  ]) {
+    assert.equal(await asking(input, "16"), 0, JSON.stringify(input))
+    assert.equal(reports.at(-1).unit, "°C")
+    assert.equal(reports.at(-1).current.temperature, 16)
+    assert.equal(reports.at(-1).current.feelsLike, 16)
+    assert.equal(reports.at(-1).days[0].high, 20)
+    assert.equal(reports.at(-1).windUnit, "km/h")
+    assert.equal(reports.at(-1).current.wind, 8)
+    assert.equal(await asking(input, "61"), 1, JSON.stringify(input))
+  }
+  // Asked for Fahrenheit and mph: the reading is 61°F.
+  assert.equal(
+    await asking(
+      {
+        city: "Long Beach",
+        temperature_unit: "Fahrenheit",
+        wind_speed_unit: "mph"
+      },
+      "61"
+    ),
+    1
+  )
+  assert.equal(reports.at(-1).unit, "°F")
+  assert.equal(reports.at(-1).current.temperature, 61)
+  assert.equal(reports.at(-1).windUnit, "mph")
+  assert.equal(reports.at(-1).current.wind, 5)
 })
 
 test("the weather's number is the whole reply, and the temperature the tool returned", async () => {
