@@ -1111,6 +1111,18 @@ export class PromptApiTextAdapter extends BaseTextAdapter<
       }
       // Resumed after destroy() (or the caller's abort): no session is made.
       signal.throwIfAborted()
+      // A named tool the step doesn't offer (a middleware changed the tools, say) is a misconfiguration: with no
+      // tool left to hold the reply to, it would be a reply in words. No session is made, and nothing is asked.
+      const { toolChoice } = options
+      if (
+        typeof toolChoice === "object" &&
+        !options.tools?.some((tool) => tool.name === toolChoice.name)
+      )
+        throw new Error(
+          `toolChoice names "${toolChoice.name}", which isn't one of the step's tools (${
+            options.tools?.map((tool) => tool.name).join(", ") || "none"
+          })`
+        )
       step = await this.begin(options, signal)
       const { session, kept, keys, tools, native, goesOn } = step
       // What the session holds before this step's prompts.

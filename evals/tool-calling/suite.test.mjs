@@ -203,6 +203,51 @@ test("a tool the first step is told to call must be called there, and an optiona
   assert.equal((await run(searched, ["math-after-greeting"])).summary.passed, 0)
 })
 
+test("a call the app couldn't run gets an error, not the fixed result, and doesn't pass", async () => {
+  const results = []
+  const calling = (name, input, answer) =>
+    adapterOf(({ messages }) => {
+      const result = messages.find((m) => m.role === "tool")
+      if (!result) return [call("x", name, input)]
+      results.push(result.content)
+      return [text(answer)]
+    })
+  // Lofi Agent offers no calculator.
+  const sum = await run(
+    calling("calculate", { expression: "17 * 23" }, "391"),
+    ["math-after-greeting"],
+    { tools: "lofi-agent" }
+  )
+  assert.equal(sum.summary.passed, 0)
+  assert.match(results[0], /^Error: no tool named calculate/)
+  // convert_time requires `time`.
+  const tokyo = await run(
+    calling("convert_time", { target_timezone: "Asia/Tokyo" }, "It is 09:52."),
+    ["time"]
+  )
+  assert.equal(tokyo.summary.passed, 0)
+  assert.match(results[1], /^Error: .*time/)
+  // An argument of the wrong type.
+  const typed = await run(
+    calling("get_current_time", { timezone: 9 }, "It is 09:52."),
+    ["time"]
+  )
+  assert.equal(typed.summary.passed, 0)
+  assert.match(results[2], /^Error: .*timezone/)
+})
+
+test("a named tool's first reply is that tool's calls alone: another call beside it fails", async () => {
+  const both = adapterOf(({ messages }) =>
+    messages.some((m) => m.role === "tool")
+      ? [text("09:52")]
+      : [
+          call("t", "get_current_time", { timezone: "Asia/Tokyo" }),
+          call("c", "calculate", { expression: "1+1" })
+        ]
+  )
+  assert.equal((await run(both, ["time-named"])).summary.passed, 0)
+})
+
 test("a case's first-step options go to its first step only", async () => {
   const choices = []
   const { summary } = await run(

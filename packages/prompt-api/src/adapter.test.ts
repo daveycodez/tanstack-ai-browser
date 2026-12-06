@@ -3227,6 +3227,28 @@ test("a named anchor's pointer is a URI fragment: a name with a percent sign in 
   assert.deepEqual(resolved, { type: "string" })
 })
 
+test("toolChoice naming a tool the step doesn't offer fails before any session is made", async () => {
+  const chunks = await run({
+    tools: [weather],
+    toolChoice: { type: "tool", name: "update" }
+  })
+  const error = chunks.at(-1)
+  assert.equal(error?.type, "RUN_ERROR")
+  assert.match(
+    (error?.error as { message?: string } | undefined)?.message ?? "",
+    /"update".*get_weather/
+  )
+  assert.equal(control.creates.length, 0, "no session")
+  assert.equal(control.prompts.length, 0, "no prompt")
+  // No tools at all: the same.
+  const none = await run({
+    threadId: "none",
+    toolChoice: { type: "tool", name: "update" }
+  })
+  assert.equal(none.at(-1)?.type, "RUN_ERROR")
+  assert.equal(control.prompts.length, 0)
+})
+
 test("a forced reply that isn't a call fails the step and ends the reply's clone", async () => {
   for (const [threadId, answer] of [
     ["not JSON", "not JSON"],

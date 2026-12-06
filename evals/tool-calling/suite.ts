@@ -154,6 +154,63 @@ function exaTool(name: string, input: unknown): string {
     .join("\n\n")
 }
 
+/**
+ * What's wrong with `value` under a tool's input schema, or undefined: the
+ * keywords the eval's tools use (`type`, `required`, `properties`,
+ * `additionalProperties: false`, `items`, `anyOf`, `minimum`, `minLength`,
+ * `maxLength`).
+ */
+const invalid = (
+  schema: Record<string, any>,
+  value: unknown,
+  at = "arguments"
+): string | undefined => {
+  if (Array.isArray(schema.anyOf))
+    return schema.anyOf.some((one) => !invalid(one, value, at))
+      ? undefined
+      : `${at} matches none of its types`
+  const object = !!value && typeof value === "object" && !Array.isArray(value)
+  const is: Record<string, boolean> = {
+    string: typeof value === "string",
+    number: typeof value === "number",
+    integer: Number.isInteger(value),
+    boolean: typeof value === "boolean",
+    null: value === null,
+    array: Array.isArray(value),
+    object
+  }
+  if (typeof schema.type === "string" && is[schema.type] === false)
+    return `${at} must be ${schema.type}`
+  if (typeof value === "string") {
+    if (value.length < (schema.minLength ?? 0)) return `${at} is too short`
+    if (value.length > (schema.maxLength ?? Infinity))
+      return `${at} is too long`
+  }
+  if (typeof value === "number" && value < (schema.minimum ?? -Infinity))
+    return `${at} is below ${schema.minimum}`
+  if (Array.isArray(value) && schema.items)
+    for (const [index, item] of value.entries()) {
+      const reason = invalid(schema.items, item, `${at}[${index}]`)
+      if (reason) return reason
+    }
+  if (object) {
+    const given = value as Record<string, unknown>
+    const properties: Record<string, any> = schema.properties ?? {}
+    for (const key of schema.required ?? [])
+      if (!(key in given)) return `${at}.${key} is required`
+    for (const [key, item] of Object.entries(given)) {
+      if (!(key in properties)) {
+        if (schema.additionalProperties === false)
+          return `${at}.${key} isn't an argument`
+        continue
+      }
+      const reason = invalid(properties[key], item, `${at}.${key}`)
+      if (reason) return reason
+    }
+  }
+  return undefined
+}
+
 /** A tool call's result: Exa's recorded answers, the others' fixed ones. */
 const toolResult = (name: string, input: unknown) =>
   name.endsWith("_exa")
@@ -204,7 +261,8 @@ type Case = {
   input?: (input: unknown, name: string) => boolean
   /**
    * Options of the prompt's first step only (`toolChoice`), as a middleware
-   * sets them for one call. The call that passes must then be that step's.
+   * sets them for one call. The call that passes must then be that step's,
+   * and every call of that step must pass.
    */
   first?: Record<string, unknown>
   /** A tool the model must have called, and had the result of, in an earlier step than that call. */
@@ -377,7 +435,22 @@ export async function runSuite(
   } = options
   const tools = options.tools === "lofi-agent" ? lofiAgentTools : mcpTools
   // Lofi Agent caps each tool result (its tool-result-cap middleware), so a web search fits a phone's context.
+  // A call the app couldn't run gets no fixed result: a tool the list doesn't offer, or arguments its schema refuses.
+  const schemas = new Map(
+    (tools as Array<{ name: string; inputSchema?: object }>).map((tool) => [
+      tool.name,
+      tool.inputSchema ?? {}
+    ])
+  )
+  const refused = (name: string, input: unknown) => {
+    const schema = schemas.get(name)
+    if (!schema) return `Error: no tool named ${name}`
+    const reason = invalid(schema, input ?? {})
+    return reason && `Error: invalid arguments for ${name}: ${reason}`
+  }
   const resultOf = (name: string, input: unknown) => {
+    const error = refused(name, input)
+    if (error) return error
     const result = toolResult(name, input)
     return options.tools === "lofi-agent"
       ? ((capToolResult(result) as string | undefined) ?? result)
@@ -541,8 +614,11 @@ export async function runSuite(
     if (last?.kind !== "text" || !last.text.trim() || !matches(c, last.text))
       return false
     if (!c.tools) return steps.length === 1
+    // A call the app could run (`refused`), to one of the case's tools, with the arguments the case asks for.
     const wanted = (call: Call) =>
-      c.tools!.includes(call.name) && (c.input?.(call.input, call.name) ?? true)
+      c.tools!.includes(call.name) &&
+      !refused(call.name, call.input) &&
+      (c.input?.(call.input, call.name) ?? true)
     const called = (name: string, before: number) =>
       steps
         .slice(0, before)
@@ -554,13 +630,15 @@ export async function runSuite(
       return steps.every(
         (reply) => reply.kind !== "tool" || reply.calls.every(wanted)
       )
-    // A call the first step is told to make (`first`) is that step's: the same call a step later isn't it.
+    // A call the first step is told to make (`first`) is that step's, and all of it: the same call a step later
+    // isn't it, nor is one with another tool's call beside it.
     return steps.some(
       (reply, i) =>
         reply.kind === "tool" &&
-        reply.calls.some(wanted) &&
-        (!c.after || called(c.after, i)) &&
-        (!c.first || i === 0)
+        (c.first
+          ? i === 0 && reply.calls.every(wanted)
+          : reply.calls.some(wanted)) &&
+        (!c.after || called(c.after, i))
     )
   }
 
