@@ -837,7 +837,7 @@ test("the system prompt is the tools and their format, then the caller's, with n
   assert.equal(blank, "")
   assert.match(
     prompt,
-    /When a reply calls a tool, it starts with the call: one JSON object in a `tool_call` fence\. Use the tool’s name and supply the arguments its schema requires\. For a tool with no parameters, use an empty object:\n\n```tool_call\n\{"name": "tool_name", "arguments": \{\}\}\n```/
+    /When a reply calls a tool, its very first characters are the `tool_call` fence: nothing comes before the call, and the reply to the user comes only after the tool’s result\. Use the tool’s name and supply the arguments its schema requires\. For a tool with no parameters, use an empty object:\n\n```tool_call\n\{"name": "tool_name", "arguments": \{\}\}\n```/
   )
   // The example is a call as the reader reads it: copied, it runs.
   const example = /```tool_call\n(.*)\n```/.exec(prompt)?.[1] ?? ""
@@ -848,7 +848,7 @@ test("the system prompt is the tools and their format, then the caller's, with n
   // Results get a sentence, the block's last words, and no example: shown a sample fence, Gemini Nano wrote one itself in place of the call.
   assert.ok(
     prompt.endsWith(
-      '{"name": "tool_name", "arguments": {}}\n```\n\nCall one tool at a time, in a ```tool_call fence: each tool’s result comes back in the next message.'
+      '{"name": "tool_name", "arguments": {}}\n```\n\nCall one tool at a time, in a ```tool_call fence that starts the reply: each tool’s result comes back in the next message.'
     )
   )
   assert.doesNotMatch(prompt, /tool_result/, "no result fence to copy")

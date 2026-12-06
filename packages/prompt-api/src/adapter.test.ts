@@ -273,7 +273,7 @@ test("tools go in the system prompt; a fenced call ends the step with TOOL_CALL 
   // The session reads how a call is written and that its result comes back, with no result fence to copy, then the caller's prompt.
   assert.match(
     system,
-    /```tool_call\n\{"name": "tool_name", "arguments": \{\}\}\n```\n\nCall one tool at a time, in a ```tool_call fence: each tool’s result comes back in the next message\.\n\nBe brief\.$/
+    /```tool_call\n\{"name": "tool_name", "arguments": \{\}\}\n```\n\nCall one tool at a time, in a ```tool_call fence that starts the reply: each tool’s result comes back in the next message\.\n\nBe brief\.$/
   )
   assert.doesNotMatch(system, /tool_result/)
   assert.deepEqual(typesOf(chunks), [

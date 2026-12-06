@@ -297,17 +297,20 @@ function toolInstructions(tools: ReadonlyArray<Tool>) {
       tool.inputSchema ?? { type: "object", properties: {} }
     )
   }))
-  // A tool a line, without indentation: the same list in about a fifth fewer characters.
+  // A tool a line, without indentation: the same list in about a fifth fewer characters. The call's first
+  // characters are the fence: told the reply "starts with the call", Gemini Nano (Chrome 158, its thinking off)
+  // still wrote words first before 24 of 25 calls, with a caller's prompt asking for warm short replies; told its
+  // very first characters are the fence and the user's reply comes after the result, before 6 of 28.
   return `# Tools
 ${definitions.map((definition) => JSON.stringify(definition)).join("\n")}
 
-When a reply calls a tool, it starts with the call: one JSON object in a \`tool_call\` fence. Use the tool’s name and supply the arguments its schema requires. For a tool with no parameters, use an empty object:
+When a reply calls a tool, its very first characters are the \`tool_call\` fence: nothing comes before the call, and the reply to the user comes only after the tool’s result. Use the tool’s name and supply the arguments its schema requires. For a tool with no parameters, use an empty object:
 
 \`\`\`tool_call
 {"name": "tool_name", "arguments": {}}
 \`\`\`
 
-Call one tool at a time, in a \`\`\`tool_call fence: each tool’s result comes back in the next message.`
+Call one tool at a time, in a \`\`\`tool_call fence that starts the reply: each tool’s result comes back in the next message.`
 }
 
 /**
