@@ -373,6 +373,94 @@ test("calculate answers for its own expression, on either list", async () => {
   ])
 })
 
+test("the time tools share one now: the time read in one timezone converts to 9:52 in Tokyo", async () => {
+  const results = []
+  const reading = (calls, answer, cases = ["time"]) =>
+    run(
+      adapterOf(({ messages }) => {
+        const given = messages.filter((m) => m.role === "tool")
+        results.push(...given.slice(results.length))
+        return given.length < calls.length
+          ? [call(`c${given.length}`, ...calls[given.length])]
+          : [text(answer)]
+      }),
+      cases
+    )
+  // UTC's time, then its conversion: a correct two-tool sequence.
+  const twoTools = await reading(
+    [
+      ["get_current_time", { timezone: "UTC" }],
+      [
+        "convert_time",
+        { source_timezone: "UTC", time: "00:52", target_timezone: "Asia/Tokyo" }
+      ]
+    ],
+    "It is 09:52 in Tokyo."
+  )
+  assert.equal(twoTools.summary.passed, 1)
+  assert.deepEqual(JSON.parse(results[0].content), {
+    timezone: "UTC",
+    datetime: "2026-11-16T00:52:00+00:00",
+    day_of_week: "Monday",
+    is_dst: false
+  })
+  assert.equal(
+    JSON.parse(results[1].content).target.datetime,
+    "2026-11-16T09:52:00+09:00"
+  )
+  // No timezone is the user's, as the tool's default says; Tokyo's is 9:52; a day ago is a day before it.
+  results.length = 0
+  await reading(
+    [
+      ["get_current_time", {}],
+      ["get_current_time", { timezone: "Asia/Tokyo" }],
+      ["get_time_ago", { timezone: "Asia/Tokyo", days_ago: 1, hours_ago: 2 }]
+    ],
+    "It is 09:52 in Tokyo."
+  )
+  assert.deepEqual(
+    results.map((m) => JSON.parse(m.content).datetime),
+    [
+      "2026-11-15T16:52:00-08:00",
+      "2026-11-16T09:52:00+09:00",
+      "2026-11-15T07:52:00+09:00"
+    ]
+  )
+  assert.equal(JSON.parse(results[0].content).day_of_week, "Sunday")
+})
+
+test("a tool that fails as it runs is marked as an error too, not only one that's refused", async () => {
+  const results = []
+  await run(
+    adapterOf(({ messages }) => {
+      const given = messages.filter((m) => m.role === "tool")
+      results.push(...given.slice(results.length))
+      const calls = [
+        [
+          "convert_time",
+          {
+            source_timezone: "UTC",
+            time: "25:00",
+            target_timezone: "Asia/Tokyo"
+          }
+        ],
+        ["get_current_time", { timezone: "Mars/Base" }],
+        ["calculate", { expression: "1 / 0" }],
+        ["get_current_time", { timezone: "Asia/Tokyo" }]
+      ]
+      return given.length < calls.length
+        ? [call(`c${given.length}`, ...calls[given.length])]
+        : [text("It is 09:52 in Tokyo.")]
+    }),
+    ["time"]
+  )
+  assert.match(results[0].error, /Invalid time format/)
+  assert.equal(results[0].content, results[0].error)
+  assert.match(results[1].error, /Invalid timezone/)
+  assert.match(results[2].error, /division by zero/)
+  assert.equal(results[3].error, undefined, "a call that ran")
+})
+
 test("a case's first-step options go to its first step only", async () => {
   const choices = []
   const { summary } = await run(

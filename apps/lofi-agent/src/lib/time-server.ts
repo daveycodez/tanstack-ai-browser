@@ -102,8 +102,13 @@ function required(name: string, value: unknown): string {
   return value
 }
 
+/** The server's `TimeResult` for an instant in a zone it's given by name; its error for a name that isn't one. */
+export function timeAt(timezone: string, at: number): TimeResult {
+  return timeResult(timezone, zone(timezone), at)
+}
+
 export function getCurrentTime(timezone: string): TimeResult {
-  return timeResult(timezone, zone(timezone), Date.now())
+  return timeAt(timezone, Date.now())
 }
 
 const READ_ONLY = { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false }

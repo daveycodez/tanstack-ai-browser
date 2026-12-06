@@ -19,6 +19,7 @@ import lofiAgentTools from "./tools-lofi-agent.json"
 import mcpTools from "./tools.json"
 import { capToolResult } from "../../apps/lofi-agent/src/chat/tool-result-cap.ts"
 import { calculate } from "../../apps/lofi-agent/src/lib/calculator-server.ts"
+import { timeAt } from "../../apps/lofi-agent/src/lib/time-server.ts"
 
 type Call = { id: string; name: string; input: unknown }
 
@@ -28,21 +29,8 @@ type Step =
   | { kind: "tool"; calls: Array<Call>; text: string }
   | { kind: "error"; text: string }
 
-/** The time tools' and the calculator's results, fixed, in their servers' own shapes. */
+/** Lofi Agent's location and weather tools' results, fixed, as those tools answer. */
 const FIXED: Record<string, string> = {
-  get_current_time: JSON.stringify({
-    timezone: "Asia/Tokyo",
-    datetime: "2026-11-16T09:52:00+09:00",
-    day_of_week: "Monday",
-    is_dst: false
-  }),
-  get_time_ago: JSON.stringify({
-    timezone: "Asia/Tokyo",
-    datetime: "2026-11-15T09:52:00+09:00",
-    day_of_week: "Sunday",
-    is_dst: false
-  }),
-  // Lofi Agent's own tools, as they answer.
   // The location tool answers in a sentence (apps/lofi-agent/src/lib/location.ts, describeLocation), the weather tool in JSON.
   get_my_location:
     "The user is in Long Beach, California, United States. The nearest city is Long Beach (latitude 33.77, longitude -118.19, time zone America/Los_Angeles).",
@@ -148,6 +136,8 @@ function exaTool(name: string, input: unknown): string {
 
 /** The eval's now: 09:52 on Monday, November 16, 2026 in Tokyo, 16:52 the day before in Los Angeles. */
 const NOW = Date.UTC(2026, 10, 16, 0, 52)
+/** The user's timezone, the time tools' default. */
+const LOCAL = "America/Los_Angeles"
 
 /** A timezone's offset from UTC at `instant`, in minutes; undefined for a name that isn't a timezone. */
 const offsetOf = (timezone: string, instant: number) => {
@@ -190,17 +180,18 @@ const localTime = (instant: number, offset: number) => {
  */
 const convertTime = (input: unknown) => {
   const {
-    source_timezone = "America/Los_Angeles",
+    source_timezone = LOCAL,
     time,
-    target_timezone = "America/Los_Angeles"
+    target_timezone = LOCAL
   } = (input ?? {}) as Record<string, unknown>
   const [, hours, minutes] = /^(\d{1,2}):(\d{2})$/.exec(String(time)) ?? []
   if (!hours || Number(hours) > 23 || Number(minutes) > 59)
-    return "Error: Invalid time format. Expected HH:MM [24-hour format]"
-  const from = offsetOf(String(source_timezone), NOW)
-  const to = offsetOf(String(target_timezone), NOW)
-  if (from === undefined || to === undefined)
-    return `Error: Invalid timezone: ${String(from === undefined ? source_timezone : target_timezone)}`
+    throw new Error("Invalid time format. Expected HH:MM [24-hour format]")
+  // The server's own error for a name that isn't a timezone.
+  timeAt(String(source_timezone), NOW)
+  timeAt(String(target_timezone), NOW)
+  const from = offsetOf(String(source_timezone), NOW) ?? 0
+  const to = offsetOf(String(target_timezone), NOW) ?? 0
   const today = new Date(NOW + from * 60_000)
   const instant =
     Date.UTC(
@@ -222,6 +213,28 @@ const convertTime = (input: unknown) => {
     },
     time_difference: `${to < from ? "" : "+"}${((to - from) / 60).toFixed(1)}h`
   })
+}
+
+/**
+ * `get_current_time`'s and `get_time_ago`'s results at the eval's now, for
+ * the timezone asked (the user's, when none is), as Lofi Agent's time tool
+ * writes them: the same now `convert_time` converts from, so the time read
+ * in one timezone converts to the time in another.
+ */
+const timeIn = (input: unknown, ago = false) => {
+  const given = (input ?? {}) as Record<string, unknown>
+  const back = (key: string, seconds: number) =>
+    ago ? Number(given[key] ?? 0) * seconds * 1000 : 0
+  return JSON.stringify(
+    timeAt(
+      String(given.timezone ?? LOCAL),
+      NOW -
+        back("days_ago", 86_400) -
+        back("hours_ago", 3_600) -
+        back("minutes_ago", 60) -
+        back("seconds_ago", 1)
+    )
+  )
 }
 
 /**
@@ -283,29 +296,28 @@ const invalid = (
   return undefined
 }
 
-/** `calculate`'s result for its own expression, as Lofi Agent's calculator answers (mcp-server-calculator's tool). */
-const calculated = (input: unknown) => {
-  try {
-    return calculate(
-      String((input as { expression?: unknown } | null)?.expression ?? "")
-    )
-  } catch (error) {
-    return `Error: ${(error as Error).message}`
-  }
-}
-
 /**
- * A tool call's result: Exa's recorded answers, a conversion of the time
- * it's given, a sum's own value, the others' fixed ones.
+ * A tool call's result: Exa's recorded answers, the time at the eval's now,
+ * a conversion of the time it's given, a sum's own value (as Lofi Agent's
+ * calculator answers), the others' fixed ones. Throws as the tool fails:
+ * a time that isn't one, a sum that can't be worked out.
  */
 const toolResult = (name: string, input: unknown) =>
   name.endsWith("_exa")
     ? exaTool(name, input)
-    : name === "convert_time"
-      ? convertTime(input)
-      : name === "calculate"
-        ? calculated(input)
-        : (FIXED[name] ?? `Error: no tool named ${name}`)
+    : name === "get_current_time"
+      ? timeIn(input)
+      : name === "get_time_ago"
+        ? timeIn(input, true)
+        : name === "convert_time"
+          ? convertTime(input)
+          : name === "calculate"
+            ? calculate(
+                String(
+                  (input as { expression?: unknown } | null)?.expression ?? ""
+                )
+              )
+            : (FIXED[name] ?? `Error: no tool named ${name}`)
 
 const GREETING: Array<ModelMessage> = [
   { role: "user", content: "Hi" },
@@ -380,10 +392,15 @@ const forTokyo = (input: unknown, name: string) => {
     timezone?: unknown
     target_timezone?: unknown
   }
-  return name === "convert_time"
-    ? args.target_timezone === "Asia/Tokyo" &&
-        convertTime(input).includes('"datetime":"2026-11-16T09:52:00+09:00"')
-    : args.timezone === "Asia/Tokyo"
+  if (name !== "convert_time") return args.timezone === "Asia/Tokyo"
+  try {
+    return (
+      args.target_timezone === "Asia/Tokyo" &&
+      convertTime(input).includes('"datetime":"2026-11-16T09:52:00+09:00"')
+    )
+  } catch {
+    return false
+  }
 }
 
 const CASES: Array<Case> = [
@@ -542,13 +559,24 @@ export async function runSuite(
     const reason = invalid(schema, input ?? {})
     return reason && `Error: invalid arguments for ${name}: ${reason}`
   }
-  const resultOf = (name: string, input: unknown) => {
-    const error = refused(name, input)
-    if (error) return error
-    const result = toolResult(name, input)
-    return options.tools === "lofi-agent"
-      ? ((capToolResult(result) as string | undefined) ?? result)
-      : result
+  // A call's result as its tool message carries it. One that failed, refused or as it ran, has the message's
+  // `error` too, as chat() marks a failed call: the adapter shows the model that, not only an error's text.
+  const ran = (name: string, input: unknown) => {
+    let failure = refused(name, input)
+    let result = ""
+    if (!failure)
+      try {
+        result = toolResult(name, input)
+      } catch (error) {
+        failure = `Error: ${(error as Error).message}`
+      }
+    if (failure) return { content: failure, error: failure }
+    return {
+      content:
+        options.tools === "lofi-agent"
+          ? ((capToolResult(result) as string | undefined) ?? result)
+          : result
+    }
   }
   const offered = CASES.filter((c) => !c.only || c.only === options.tools)
   const cases = options.cases
@@ -665,17 +693,11 @@ export async function runSuite(
             function: { name, arguments: JSON.stringify(input ?? {}) }
           }))
         },
-        // A refused call is marked as chat() marks a failed one: the message's `error`, which the adapter shows
-        // the model, not only an error's text as a result.
-        ...reply.calls.map(({ id, name, input }): ModelMessage => {
-          const error = refused(name, input)
-          return {
-            role: "tool",
-            toolCallId: id,
-            content: resultOf(name, input),
-            ...(error && { error })
-          }
-        })
+        ...reply.calls.map(({ id, name, input }): ModelMessage => ({
+          role: "tool",
+          toolCallId: id,
+          ...ran(name, input)
+        }))
       )
     }
     return steps
