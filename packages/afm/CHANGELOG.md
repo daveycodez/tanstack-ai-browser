@@ -1,3 +1,19 @@
+## 0.3.11 (2026-12-06)
+
+### 🩹 Fixes
+
+- **afm:** a step released at RUN_STARTED doesn't take up the thread's newer session ([eb4a4a0](https://github.com/daveycodez/tanstack-ai-browser/commit/eb4a4a0))
+- **prompt-api, afm:** register each step by thread before RUN_STARTED, so a thread released there keeps no session ([4f3f8f4](https://github.com/daveycodez/tanstack-ai-browser/commit/4f3f8f4))
+- **prompt-api, afm:** leave non-object arguments and keys no other tool declares to chat(), and track AFM steps by thread from their first await ([279eb62](https://github.com/daveycodez/tanstack-ai-browser/commit/279eb62))
+- **prompt-api, afm:** ask again only for missing or disallowed top-level keys, close a released thread's adopted clone and a session made while released, and ask a rebuilt session by OS ([52d0884](https://github.com/daveycodez/tanstack-ai-browser/commit/52d0884))
+- **prompt-api, afm:** leave type and nested argument issues to chat(), track the last-used thread, and add destroyThread() wired to chat deletion ([140857d](https://github.com/daveycodez/tanstack-ai-browser/commit/140857d))
+- **afm:** a new session for a conversation that ends in a tool's results is asked "(Now reply.)", not an empty prompt ([83b335f](https://github.com/daveycodez/tanstack-ai-browser/commit/83b335f))
+- **prompt-api, afm:** every thread keeps its session, however many, until destroy() ([5e2f5e3](https://github.com/daveycodez/tanstack-ai-browser/commit/5e2f5e3))
+
+### ❤️ Thank You
+
+- daveycodez
+
 ## 0.3.10 (2026-12-06)
 
 ### 🚀 Features
