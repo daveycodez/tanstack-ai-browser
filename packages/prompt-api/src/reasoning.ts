@@ -68,6 +68,12 @@ import type { LanguageModelMessage } from "./types.js"
  * notes, 3 of 50 added that card; with both asks, 18 of 50, and through the
  * adapter 10 of 30 three-turn chats went right all through, against 2 of 20.
  *
+ * "Don't call tools" stays, though the model calls in its notes anyway where
+ * a tool is needed, and those calls are mostly right (the adapter takes them:
+ * its `draft`). Without the ban, or told to end the notes with the call,
+ * Gemini Nano (Chrome 158) called a tool for "Hi" in 7 of 12 chats each, against
+ * about 1 in 25 with it.
+ *
  * After a tool's result it asks whether the message wants anything not yet
  * done, not what to do next: asked that, Gemini Nano went on to more calls
  * after a lookup that had answered the question (4 of 20, two of them adding
