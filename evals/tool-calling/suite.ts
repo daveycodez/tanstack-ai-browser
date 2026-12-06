@@ -398,14 +398,15 @@ const unformatted = (text: string) =>
  * number, not after a word or a number, where it's a dash or a minus
  * between two), thousands separators, decimals (one that starts at its
  * point too: .391) and exponent. So -391, 1,391, 391.5, .391 and 391e2 are
- * each one number, and none of them is 391. `end` is where the number stops
- * in the text.
+ * each one number, and none of them is 391. `start` and `end` are where the
+ * number is in the text.
  */
 function numbersIn(text: string) {
   const pattern =
     /((?<![\w)])[-+−])?(?:(?:\d{1,3}(?:,\d{3})+(?!\d)|\d+)(?:\.\d+)?|(?<![.\d])\.\d+)(?:e[-+]?\d+)?/gi
   return Array.from(text.matchAll(pattern), (match) => ({
     value: Number(match[0].replace(/,/g, "").replace("−", "-")),
+    start: match.index,
     end: match.index + match[0].length
   }))
 }
@@ -442,18 +443,80 @@ const DEGREES =
 const OTHER_UNIT =
   /^\s*(?:%|(?:percent|mph|km\/?h|kph|m\/s|knots?|kts?|miles?|km|hpa|mbar|mb|inhg|inches|mm|cm)\b)/i
 
+/** Words that say a temperature is the one now, and ones that say it's another: a forecast's, or how it feels. */
+const SAYS_NOW = /\b(?:now|currently|current|presently|at the moment)\b/gi
+const SAYS_LATER =
+  /\b(?:highs?|lows?|max(?:imum)?|min(?:imum)?|tomorrow|tonight|overnight|later|next|weekend|feels?\s+like|(?:mon|tues|wednes|thurs|fri|satur|sun)days?|(?:mon|tues?|wed|thur?s?|fri|sat)\b\.?)(?![a-z])/gi
+/** Where a sentence ends, and where a part of one does (a comma that isn't a number's, a bracket, a dash, a joining word). */
+const SENTENCE_END = /[.!?](?=\s|$)|[;\n]/g
+const CLAUSE_END = /,(?!\d)|[()]|\s[-–—]\s|\b(?:and|with|but|while)\b/gi
+
 /**
- * An answer that gives a temperature the tool gave in °F.
- * - A number the answer marks as a temperature is compared in its scale:
+ * Whether each number of an answer is given for now (true) or for another
+ * time: the word that says so before it in its part of the sentence ("a
+ * high of 68"), or after it where none comes before ("61 now"). A part that
+ * has no such word goes on as the part before it did ("lows of 56 and 61"),
+ * and a sentence starts at now.
+ */
+function forNow(
+  answer: string,
+  numbers: Array<{ start: number; end: number }>
+) {
+  const cuts = (pattern: RegExp) =>
+    Array.from(answer.matchAll(pattern), (match) => match.index)
+  const sentences = new Set(cuts(SENTENCE_END))
+  const said = [
+    ...Array.from(answer.matchAll(SAYS_NOW), (match) => ({ match, now: true })),
+    ...Array.from(answer.matchAll(SAYS_LATER), (match) => ({
+      match,
+      now: false
+    }))
+  ]
+    .map(({ match, now }) => ({
+      start: match.index,
+      end: match.index + match[0].length,
+      now
+    }))
+    .sort((a, b) => a.start - b.start)
+  const ends = [...sentences, ...cuts(CLAUSE_END), answer.length].sort(
+    (a, b) => a - b
+  )
+  const now = new Map<number, boolean>()
+  let from = 0
+  let carried = true
+  for (const end of ends) {
+    const words = said.filter((word) => word.start >= from && word.end <= end)
+    for (const number of numbers) {
+      if (number.start < from || number.start >= end) continue
+      // The word before the number is its label ("Feels like: 60"); with none before, the one after ("61 now").
+      const nearest =
+        words.findLast((word) => word.end <= number.start) ??
+        words.find((word) => word.start >= number.end)
+      now.set(number.start, nearest?.now ?? carried)
+    }
+    carried = sentences.has(end) ? true : (words.at(-1)?.now ?? carried)
+    from = end
+  }
+  return (number: { start: number }) => now.get(number.start) ?? true
+}
+
+/**
+ * An answer that gives the temperature it is now, which the tool gave in °F.
+ * - Only a number given for now is scored (`forNow`): a forecast's isn't,
+ *   so for 61°F now, "48°F now, Wednesday's low is 61°F" fails, and
+ *   "currently 61, with a high of 68°F" passes.
+ * - Of those, a number marked as a temperature is compared in its scale:
  *   in °F, or its Celsius (to half a degree) where the answer says °C. So
- *   for 61°F, 61°C isn't it and 16°C is.
- * - Where the answer marks none, a bare number is the temperature, unless
- *   it's another measurement's (61% humidity, 61 mph). Beside a temperature
- *   that's wrong, a bare 61 isn't one: "48°F with winds of 61 mph" fails.
+ *   61°C isn't it and 16°C is.
+ * - Where none is marked, a bare number is the temperature, unless it's
+ *   another measurement's (61% humidity, 61 mph). Beside a temperature for
+ *   now that's wrong, a bare 61 isn't one: "48°F with winds of 61 mph" fails.
  */
 const givesDegrees = (fahrenheit: number) => (text: string) => {
   const answer = unformatted(text)
-  const read = numbersIn(answer).map(({ value, end }) => {
+  const numbers = numbersIn(answer)
+  const current = forNow(answer, numbers)
+  const read = numbers.filter(current).map(({ value, end }) => {
     const after = answer.slice(end)
     const marked = DEGREES.exec(after)
     const scale = (

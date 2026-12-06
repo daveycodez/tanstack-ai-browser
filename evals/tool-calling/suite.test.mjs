@@ -551,8 +551,17 @@ test("an answer is the tool's whole value: 19:52 isn't 9:52, and 1391 isn't 391"
     "Winds of 61 mph.",
     "Wind 61 km/h, humidity 78%",
     "It's .61°F",
-    // Where the answer marks temperatures, the bare number isn't read as one: the eval can't tell a high from now.
-    "61, with a high of 68°F"
+    // The temperature scored is the one the answer gives for now: a forecast's 61 isn't it.
+    "It is 48°F now. Wednesday’s forecast low is 61°F.",
+    "It is 48°F now. Wednesday's forecast low is 61°F.",
+    "Wednesday's low is 61°F.",
+    "Today's high is 61°F",
+    "It's 48°F but feels like 61°F",
+    "Lows of 56 and 61°F this week. Now: 48°F.",
+    "Tomorrow 61°F, currently 48°F",
+    "- Now: 48°F\n- Wed: high 70°F, low 61°F",
+    "Current Conditions: * Temperature: 48°F * Feels Like: 61°F",
+    "61°F tomorrow, 48°F now"
   ])
     assert.equal(await weather(wrong), 0, wrong)
   for (const right of [
@@ -568,7 +577,19 @@ test("an answer is the tool's whole value: 19:52 isn't 9:52, and 1391 isn't 391"
     "Partly cloudy, 61. High of 68.",
     "61 and partly cloudy in Long Beach, with 78% humidity and a 5 mph wind",
     "It's 61°F with 78 percent humidity and winds of 5 mph. Tomorrow: 64°F.",
-    "61°F (51°C)"
+    "61°F (51°C)",
+    // A bare number given for now is the temperature, whatever unit the forecast beside it has.
+    "It is currently 61, with a high of 68°F today.",
+    "61, with a high of 68°F",
+    "Right now it's 61°F; tomorrow's high is 64°F.",
+    "High 68°F, low 56°F, currently 61°F",
+    "Tomorrow will be 64°F, but right now it's 61°F",
+    "The current weather in Long Beach, California is 61°F (16°C) and feels like 60°F.",
+    "Currently 61°F today's high 68°F",
+    "- Now: 61°F\n- Wed: high 70°F, low 61°F",
+    // A label is before its value, so the next label isn't this number's.
+    "Current Conditions: * Temperature: 61°F * Feels Like: 60°F * Humidity: 78%",
+    "64°F tomorrow, 61°F now"
   ])
     assert.equal(await weather(right), 1, right)
 })
