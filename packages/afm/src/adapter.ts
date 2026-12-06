@@ -731,9 +731,10 @@ export class AfmTextAdapter extends BaseTextAdapter<
 
   /**
    * Keeps a thread's session, as many as the threads: none is ended for
-   * another. macOS 27.2 held 64 at once, all waiting on tool calls together,
-   * each still holding its own conversation. A session the system refuses
-   * fails its step with the system's error.
+   * another. macOS 27.2 and iOS 27 (an iPhone 16 Pro Max) held 64 at once,
+   * all waiting on tool calls together, each still holding its own
+   * conversation. A session the system refuses fails its step with the
+   * system's error.
    */
   private keep(key: string, thread: Thread) {
     this.threads.set(key, thread)
