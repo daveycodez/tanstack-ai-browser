@@ -1048,7 +1048,13 @@ export class AfmTextAdapter extends BaseTextAdapter<
         if (this.threads.get(key) === thread) this.threads.delete(key)
         if (this.paused.get(key) === thread) this.paused.delete(key)
         discarded = true
-        const usage = usageOf(used)
+        // The step ends at its notes: every token it wrote is reasoning.
+        const usage =
+          used &&
+          ({
+            ...usageOf(used),
+            completionTokensDetails: { reasoningTokens: used.outputTokens }
+          } as TokenUsage)
         return [
           {
             type: EventType.RUN_FINISHED,
@@ -1704,14 +1710,14 @@ export class AfmTextAdapter extends BaseTextAdapter<
         underLabel(whole) !== whole
       ) {
         whole = underLabel(whole)
-        this.alive(since)
         ended = await this.reasked(
           chatOptions,
           earlier,
           whole,
           schema,
           left,
-          signal
+          signal,
+          since
         )
       }
       if (ended.type === "done") {
@@ -1737,7 +1743,8 @@ export class AfmTextAdapter extends BaseTextAdapter<
           whole,
           outputSchema,
           left,
-          signal
+          signal,
+          since
         )
         if (repair) {
           const usage = draft
@@ -1767,10 +1774,14 @@ export class AfmTextAdapter extends BaseTextAdapter<
     prompt: string,
     schema: ReturnType<typeof toNativeSchema>,
     tokens: number | undefined,
-    signal: AbortSignal | undefined
+    signal: AbortSignal | undefined,
+    since: number
   ): Promise<Ended> {
+    // The step's `destroy()` count (`alive`): none since, before the session and before its response.
+    this.alive(since)
     const thread = await this.open(chatOptions, [], "", earlier)
     try {
+      this.alive(since)
       const queue = new EventQueue()
       thread.turn = 1
       thread.queue = queue
@@ -1814,12 +1825,16 @@ export class AfmTextAdapter extends BaseTextAdapter<
     prompt: string,
     outputSchema: StructuredOutputOptions<AfmTextModelOptions>["outputSchema"],
     tokens: number | undefined,
-    signal: AbortSignal | undefined
+    signal: AbortSignal | undefined,
+    since: number
   ): Promise<{ data: unknown; usage: NativeUsage | undefined } | undefined> {
     const { temperature } = chatOptions.modelOptions ?? {}
     for (let attempt = 0; attempt < 2; attempt++) {
+      // The step's `destroy()` count (`alive`): none since, before each retry's session and its response.
+      this.alive(since)
       const thread = await this.open(chatOptions, [], "", earlier)
       try {
+        this.alive(since)
         const queue = new EventQueue()
         thread.turn = 1
         thread.queue = queue

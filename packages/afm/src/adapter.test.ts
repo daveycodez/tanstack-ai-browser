@@ -4223,6 +4223,11 @@ test("a schema's notes cut off at their cap count against maximumResponseTokens:
     10,
     "the notes' cap, as used"
   )
+  assert.deepEqual(
+    (out.at(-1)?.usage as Record<string, unknown>).completionTokensDetails,
+    { reasoningTokens: 10 },
+    "all of it reasoning"
+  )
   assert.equal(editing.named("respond").length, 1)
   assert.equal(editing.named("createSession").length, 1)
   assert.equal(editing.named("deleteSession").length, 1)
@@ -4371,4 +4376,41 @@ test("destroy() while a structured answer asks what the native side can do ends 
   assert.equal(chunks.at(-1)?.type, "RUN_ERROR")
   assert.equal(chunks.at(-1)?.code, "closed")
   assert.equal(native.named("respond").length, 0)
+})
+
+test("destroy() as a structured answer is refused ends the stream with an error: the answer isn't asked for again as text", async () => {
+  /** Calls `after` once, right after the adapter is handed an error. */
+  class RefusingNative extends EditingNative {
+    after: () => void = noop
+    override async addListener(
+      name: "event",
+      listener: (event: NativeEvent) => void
+    ) {
+      return super.addListener(name, (event) => {
+        listener(event)
+        if (event.type !== "error") return
+        const after = this.after
+        this.after = noop
+        after()
+      })
+    }
+  }
+  const native = new RefusingNative()
+  native.replies = [
+    REFUSED,
+    [
+      {
+        type: "done",
+        text: '{"city":"Paris"}',
+        usage: { inputTokens: 130, outputTokens: 9 }
+      }
+    ]
+  ]
+  const adapter = afmText({ native, ...PERMISSIVE })
+  native.after = () => void adapter.destroy()
+  const chunks = await within(structured(adapter))
+  assert.equal(chunks.at(-1)?.type, "RUN_ERROR")
+  assert.equal(chunks.at(-1)?.code, "closed")
+  assert.equal(native.named("createSession").length, 1)
+  assert.equal(native.named("respond").length, 1)
 })
