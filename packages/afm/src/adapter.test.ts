@@ -717,6 +717,82 @@ test("with prompt cache retention none, the step with the tool's result resumes 
   )
 })
 
+test("destroyThread() reaches a step while the adapter starts listening: its new session isn't kept", async () => {
+  // Let go while the listener is registered: the step's new session isn't kept, and ends with the step.
+  const slow = new FakeNative()
+  slow.replies = [
+    [{ type: "done", text: "Hello there" }],
+    [{ type: "done", text: "Again." }]
+  ]
+  const listen = slow.addListener.bind(slow)
+  let ready!: () => void
+  const gate = new Promise<void>((resolve) => (ready = resolve))
+  slow.addListener = async (name, listener) => {
+    await gate
+    return listen(name, listener)
+  }
+  const adapter = afmText({ native: slow })
+  const first = run(adapter, { threadId: "d" })
+  await new Promise((resolve) => setTimeout(resolve, 0))
+  await adapter.destroyThread("d")
+  ready()
+  await first
+  const [d] = slow.named("createSession")
+  assert.ok(
+    slow.named("deleteSession").some((o) => o.sessionId === d.sessionId),
+    "d's session ended with its step"
+  )
+  await run(adapter, {
+    threadId: "d",
+    messages: [
+      ...asked,
+      { role: "assistant", content: "Hello there" },
+      user("And tomorrow?")
+    ]
+  })
+  assert.equal(
+    slow.named("createSession").length,
+    2,
+    "d's next step starts a new session"
+  )
+})
+
+test("destroyThread() reaches a step with retention none just before it returns its tool call: not paused, and it ends with the step", async () => {
+  native.replies = [pausedCall]
+  const other = afmText({ native })
+  const stream = other
+    .chatStream(
+      chatOptions({
+        threadId: "e",
+        tools: [weather],
+        promptCache: { retention: "none" }
+      })
+    )
+    [Symbol.asyncIterator]()
+  let chunk = await stream.next()
+  while (!chunk.done && (chunk.value as Chunk).type !== "TOOL_CALL_START")
+    chunk = await stream.next()
+  await other.destroyThread("e")
+  for (chunk = await stream.next(); !chunk.done; chunk = await stream.next());
+  const [e] = native.named("createSession")
+  assert.ok(
+    native.named("deleteSession").some((o) => o.sessionId === e.sessionId),
+    "e's session ended with its step"
+  )
+  native.replies = [[{ type: "done", text: "Sunny." }]]
+  await run(other, {
+    threadId: "e",
+    tools: [weather],
+    promptCache: { retention: "none" },
+    messages: afterCall()
+  })
+  assert.equal(
+    native.named("createSession").length,
+    2,
+    "the results go to a new session"
+  )
+})
+
 test("destroy() ends a paused response no thread keeps", async () => {
   const adapter = afmText({ native })
   native.replies = [pausedCall]

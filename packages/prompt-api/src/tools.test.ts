@@ -33,9 +33,18 @@ test("a call its schema refuses keeps the properties the check finds nothing wro
     }
   }
   assert.deepEqual(soundArguments(lookup, {}), {})
-  assert.deepEqual(soundArguments(lookup, { names: ["Thoughtseize"] }), {})
+  // A key no other tool declares is unexplained (misspelled, say): the call stays as written, for chat() to refuse.
+  assert.equal(soundArguments(lookup, { names: ["Thoughtseize"] }), undefined)
+  const named = {
+    inputSchema: { type: "object", properties: { names: { type: "array" } } }
+  }
+  assert.deepEqual(
+    soundArguments(lookup, { names: ["Thoughtseize"] }, [named]),
+    {}
+  )
+  // Arguments that aren't an object keep nothing to pin: as written.
   for (const args of ["Thoughtseize", null, ["Thoughtseize"]])
-    assert.deepEqual(soundArguments(lookup, args), {}, JSON.stringify(args))
+    assert.equal(soundArguments(lookup, args), undefined, JSON.stringify(args))
   assert.equal(
     soundArguments(lookup, { card_names: ["Thoughtseize"] }),
     undefined
@@ -93,9 +102,23 @@ test("a call its schema refuses keeps the properties the check finds nothing wro
   const cards = ["Duress", "Inquisition of Kozilek", "Divest"].map(
     (card_name) => ({ card_name, quantity: 1, board: "mainboard" })
   )
+  const move = {
+    inputSchema: {
+      type: "object",
+      properties: {
+        card_names: { type: "array" },
+        from: { type: "string" },
+        to: { type: "string" }
+      }
+    }
+  }
   assert.deepEqual(
-    soundArguments(add, { cards, from: "deck", to: "mainboard" }),
+    soundArguments(add, { cards, from: "deck", to: "mainboard" }, [move]),
     { cards }
+  )
+  assert.equal(
+    soundArguments(add, { cards, from: "deck", to: "mainboard" }),
+    undefined
   )
   assert.equal(soundArguments(add, { cards }), undefined)
   // A wrong value inside a property: the call stays as written. Asked again with the property left to it, the
@@ -143,7 +166,7 @@ test("a call its schema refuses keeps the properties the check finds nothing wro
   assert.equal(soundArguments(act, { deck: "Draft", action: null }), undefined)
   assert.equal(soundArguments(act, { deck: "Draft", mode: null }), undefined)
   assert.equal(
-    soundArguments(act, { deck: "Draft", mode: null, from: "deck" }),
+    soundArguments(act, { deck: "Draft", mode: null, from: "deck" }, [move]),
     undefined
   )
   // Keys with characters a pointer escapes or a URI encodes are found by their issue's location.
@@ -154,8 +177,14 @@ test("a call its schema refuses keeps the properties the check finds nothing wro
       additionalProperties: false
     }
   }
+  const declares = {
+    inputSchema: {
+      type: "object",
+      properties: { "a/b": {}, "c~d": {}, "e f": {} }
+    }
+  }
   assert.deepEqual(
-    soundArguments(odd, { "a/b": 2, "c~d": 2, "e f": 2, e: 1 }),
+    soundArguments(odd, { "a/b": 2, "c~d": 2, "e f": 2, e: 1 }, [declares]),
     { e: 1 }
   )
 })

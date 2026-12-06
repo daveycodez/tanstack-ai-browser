@@ -1512,9 +1512,9 @@ export class PromptApiTextAdapter extends BaseTextAdapter<
         ]
         // Tools by prompt: the model chose the tool. A call written after working notes, and one that named its
         // tool but couldn't be read, get their arguments from the step's session without notes (`reasked`). A
-        // call its schema refuses (it could only be refused) is asked again, the properties the schema's check
-        // finds nothing wrong with pinned as written. Any other call a reply without notes wrote is the model's
-        // as written. Not a forced call: it was held to the schema already. What the ask writes is the step's
+        // call its schema refuses only for a missing property or another tool's key (it could only be refused)
+        // is asked again, the properties the schema's check finds nothing wrong with pinned as written. Any
+        // other call a reply without notes wrote is the model's as written. Not a forced call: it was held to the schema already. What the ask writes is the step's
         // too: within the cap, and in its usage.
         if (reader && !forced && plain) {
           let left =
@@ -1525,7 +1525,13 @@ export class PromptApiTextAdapter extends BaseTextAdapter<
             const whole = !!step.thinking || !!unread
             const tool = tools.find((t) => t.name === call.name)
             const kept =
-              whole || !tool ? undefined : soundArguments(tool, call.arguments)
+              whole || !tool
+                ? undefined
+                : soundArguments(
+                    tool,
+                    call.arguments,
+                    tools.filter((other) => other !== tool)
+                  )
             if (!whole && !kept) continue
             if (left !== undefined && left <= 0) break
             const asked = await this.reasked(

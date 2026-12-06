@@ -86,9 +86,10 @@ const pointerToken = (key: string) =>
 
 /**
  * Where a call's arguments fail its tool's schema (`validateJsonSchema`, the
- * check `chat()` makes): the properties the check finds nothing wrong with,
- * none where the arguments aren't an object. Such a call would only be
- * refused: the rest is asked for again, held to the schema with these pinned
+ * check `chat()` makes) only for a property it requires that's missing, or a
+ * key it doesn't allow that another of the step's tools (`others`) declares,
+ * at the arguments' top level: the properties the check finds nothing wrong
+ * with. Such a call would only be refused: the rest is asked for again, held to the schema with these pinned
  * (`pinnedTool`, adapter.ts). Gemini Nano (Chrome), its thinking off, wrote
  * `lookup_mtg_cards_by_name` with `{}` for "what does thoughtseize do?",
  * though the schema required `card_names`, and wrote an `add_cards_to_deck`
@@ -96,10 +97,12 @@ const pointerToken = (key: string) =>
  * schema doesn't allow.
  *
  * Undefined where they pass, and where `chat()` should have the call as
- * written: wherever an issue is anything but a missing property or a key the
- * schema doesn't allow, at the arguments' top level. The rest is `chat()`'s
- * own input repair to make, and it sends the model what it can't repair. Its
- * repair is deterministic: "1" for an integer becomes 1 (asked again, the
+ * written, for its own input repair and its check, which sends the model what
+ * it can't repair. Arguments that aren't an object keep nothing to pin: asked
+ * again for an array of cards where the tool wanted `{ cards }`, the model
+ * wrote other cards. A key no tool declares is unexplained (`baord` for
+ * `board`): dropped, the call would go to the default board. The repair is
+ * deterministic: "1" for an integer becomes 1 (asked again, the
  * model wrote 4 for that count), and a `null` for an optional property goes
  * (asked again, the model wrote an `action` the call left out). An issue with
  * a property's value (one card's `quantity`, or too few cards) would leave
@@ -107,21 +110,35 @@ const pointerToken = (key: string) =>
  */
 export function soundArguments(
   tool: Pick<Tool, "inputSchema">,
-  args: unknown
+  args: unknown,
+  others: ReadonlyArray<Pick<Tool, "inputSchema">> = []
 ): Record<string, unknown> | undefined {
   const checked = validateJsonSchema(
     (tool.inputSchema ?? { type: "object", properties: {} }) as never,
     args
   )
   if (!checked.issues) return undefined
-  if (!isObject(args)) return {}
+  if (!isObject(args)) return undefined
   const at = checked.issues.map((issue) => issue.message)
+  // A key another tool declares: the model mixed two tools' arguments.
+  const borrowed = new Set(
+    Object.keys(args).filter((key) =>
+      others.some((other) =>
+        Object.hasOwn(
+          (other.inputSchema as Schema | undefined)?.properties ?? {},
+          key
+        )
+      )
+    )
+  )
   const askable = (message: string) =>
     message.startsWith("#: Instance does not have required property ") ||
-    /^#: Property ".*" does not match additional properties schema\.$/.test(
-      message
-    ) ||
-    /^#\/[^/:]*: False boolean schema\.$/.test(message)
+    [...borrowed].some(
+      (key) =>
+        message === `#/${pointerToken(key)}: False boolean schema.` ||
+        message ===
+          `#: Property ${JSON.stringify(key)} does not match additional properties schema.`
+    )
   if (!at.every(askable)) return undefined
   return Object.fromEntries(
     Object.entries(args).filter(([key]) => {

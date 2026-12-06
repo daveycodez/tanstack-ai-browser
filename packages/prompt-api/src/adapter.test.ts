@@ -3461,7 +3461,7 @@ test("a call that lacks required properties is asked again under its whole schem
   }
 })
 
-test("a call chat() repairs or refuses as written isn't asked again: a value of the wrong type, a value its schema refuses, or an issue inside a property", async () => {
+test("a call chat() repairs or refuses as written isn't asked again: a value of the wrong type, a value its schema refuses, an issue inside a property, a key no tool declares, or arguments that aren't an object", async () => {
   const asks = () =>
     control.prompts.filter((p) => p.options?.responseConstraint).length
   // chat()'s own repair makes "1" the integer 1, and the tool runs with it; asked again, the model wrote 4.
@@ -3615,9 +3615,64 @@ test("a call chat() repairs or refuses as written isn't asked again: a value of 
   })
   assert.deepEqual(acted, { deck: "Draft" })
   assert.equal(asks(), 0)
+
+  // A misspelled key no tool declares: it stays, for chat() to refuse. Dropped, the card went to the mainboard.
+  const toBoard = {
+    name: "add_cards_to_deck",
+    description: "",
+    inputSchema: {
+      type: "object",
+      properties: {
+        cards: {
+          type: "array",
+          items: {
+            type: "object",
+            properties: { card_name: { type: "string" } },
+            required: ["card_name"]
+          }
+        },
+        board: { type: "string", enum: ["mainboard", "sideboard"] }
+      },
+      required: ["cards"],
+      additionalProperties: false
+    }
+  }
+  const misspelled = {
+    cards: [{ card_name: "Thoughtseize" }],
+    baord: "sideboard"
+  }
+  // Arguments that aren't an object: as written too. Asked again, the model wrote other cards.
+  const bare = [{ card_name: "Thoughtseize", quantity: 1 }]
+  for (const args of [misspelled, bare]) {
+    Object.assign(control, {
+      prompts: [],
+      pieces: [
+        "```tool_call\n" +
+          JSON.stringify({ name: "add_cards_to_deck", arguments: args }) +
+          "\n```"
+      ],
+      answer: JSON.stringify({
+        name: "add_cards_to_deck",
+        arguments: { cards: [{ card_name: "Lightning Bolt" }] }
+      })
+    })
+    const written = await run({
+      tools: [toBoard],
+      messages: [
+        { role: "user", content: "Add the Thoughtseize to my sideboard." }
+      ],
+      threadId: JSON.stringify(args)
+    })
+    assert.deepEqual(
+      written.find((c) => c.type === "TOOL_CALL_END")?.input,
+      args,
+      JSON.stringify(args)
+    )
+    assert.equal(asks(), 0, JSON.stringify(args))
+  }
 })
 
-test("without notes, a call with keys its schema doesn't allow is asked again, its sound properties pinned: another tool's from and to go, its cards stay as written", async () => {
+test("without notes, a call with keys its schema doesn't allow that another tool declares is asked again, its sound properties pinned: another tool's from and to go, its cards stay as written", async () => {
   // Gemini Nano (Chrome), its thinking off, at "add them all" after a list of similar cards.
   const add = {
     name: "add_cards_to_deck",
@@ -3646,6 +3701,20 @@ test("without notes, a call with keys its schema doesn't allow is asked again, i
       additionalProperties: false
     }
   }
+  // The tool whose from and to the call borrowed.
+  const move = {
+    name: "move_cards_to_board",
+    description: "",
+    inputSchema: {
+      type: "object",
+      properties: {
+        card_names: { type: "array", items: { type: "string" } },
+        from: { type: "string" },
+        to: { type: "string" }
+      },
+      required: ["card_names", "from", "to"]
+    }
+  }
   const cards = ["Duress", "Inquisition of Kozilek", "Divest"].map(
     (card_name) => ({ card_name, quantity: 1, board: "mainboard" })
   )
@@ -3660,7 +3729,7 @@ test("without notes, a call with keys its schema doesn't allow is asked again, i
     name: "add_cards_to_deck",
     arguments: { cards: cards.slice(0, 1) }
   })
-  const chunks = await run({ tools: [add], messages: addAll })
+  const chunks = await run({ tools: [add, move], messages: addAll })
   assert.deepEqual(chunks.find((c) => c.type === "TOOL_CALL_END")?.input, {
     cards
   })
@@ -3685,7 +3754,11 @@ test("without notes, a call with keys its schema doesn't allow is asked again, i
       arguments: { cards, to: "mainboard" }
     })
   })
-  const kept = await run({ tools: [add], messages: addAll, threadId: "kept" })
+  const kept = await run({
+    tools: [add, move],
+    messages: addAll,
+    threadId: "kept"
+  })
   assert.deepEqual(kept.find((c) => c.type === "TOOL_CALL_END")?.input, {
     cards,
     from: "deck",
@@ -3694,7 +3767,11 @@ test("without notes, a call with keys its schema doesn't allow is asked again, i
 
   // A call its schema passes is the model's as written: nothing is asked again.
   Object.assign(control, { prompts: [], pieces: [fenced({ cards })] })
-  const passed = await run({ tools: [add], messages: addAll, threadId: "ok" })
+  const passed = await run({
+    tools: [add, move],
+    messages: addAll,
+    threadId: "ok"
+  })
   assert.deepEqual(passed.find((c) => c.type === "TOOL_CALL_END")?.input, {
     cards
   })

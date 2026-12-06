@@ -237,6 +237,13 @@ const toolCallingModeOf = (options: TextOptions<AfmTextModelOptions>) =>
     : undefined
 
 /** What a step without notes prompts its session with: its message, or after a tool's results `resultsReplyPrompt`. */
+/** A step under way in a thread, from before its first await (see the adapter's `active`). */
+type Active = { released: boolean; thread?: Thread }
+
+/** The thread a step's session is kept for: its `promptCache.key`, else its `threadId`. */
+const keyOf = (options: TextOptions<AfmTextModelOptions>) =>
+  options.promptCache?.key ?? options.threadId
+
 const askOf = (
   options: TextOptions<AfmTextModelOptions>,
   prompt: string | undefined,
@@ -485,10 +492,11 @@ export class AfmTextAdapter extends BaseTextAdapter<
    */
   private readonly paused = new Map<string, Thread>()
   /**
-   * Sessions still being made for a thread, by its key: `destroyThread()`
-   * marks them, and a marked one isn't kept. It ends with its step.
+   * Steps under way, by thread key, from before their first await to their
+   * end: `destroyThread()` marks each, and its thread once it has one. A
+   * marked step's session isn't kept or paused, and ends with the step.
    */
-  private readonly opening = new Map<string, Set<{ released: boolean }>>()
+  private readonly active = new Map<string, Set<Active>>()
   private listening: ReturnType<AfmNative["addListener"]> | undefined
 
   constructor(config: AfmConfig, model: AfmChatModel) {
@@ -670,7 +678,10 @@ export class AfmTextAdapter extends BaseTextAdapter<
     )
     this.threads.delete(threadId)
     this.paused.delete(threadId)
-    for (const open of this.opening.get(threadId) ?? []) open.released = true
+    for (const step of this.active.get(threadId) ?? []) {
+      step.released = true
+      if (step.thread) step.thread.released = true
+    }
     for (const thread of found) {
       if (thread.busy) thread.released = true
       else this.close(thread)
@@ -802,9 +813,12 @@ export class AfmTextAdapter extends BaseTextAdapter<
    * response waits on, a new prompt to its session, or (for a conversation the
    * session doesn't hold) a new session and the last message as its prompt.
    */
-  private async begin(options: TextOptions<AfmTextModelOptions>) {
+  private async begin(
+    options: TextOptions<AfmTextModelOptions>,
+    active: Active
+  ) {
+    const key = keyOf(options)
     await this.listen()
-    const key = options.promptCache?.key ?? options.threadId
     const retain = options.promptCache?.retention !== "none"
     const tools = offeredTools(options)
     const { temperature, maximumResponseTokens } = options.modelOptions ?? {}
@@ -881,22 +895,14 @@ export class AfmTextAdapter extends BaseTextAdapter<
     }
     const prompted = last?.role === "user"
     const before = prompted ? options.messages.slice(0, -1) : options.messages
-    // Let go by destroyThread() while it's made: not kept, and it ends with the step.
-    const open = { released: false }
-    const opens = this.opening.get(key) ?? new Set()
-    this.opening.set(key, opens.add(open))
     const thread = await this.open(
       options,
       tools,
       settings,
       toNativeMessages(before)
-    ).finally(() => {
-      opens.delete(open)
-      if (opens.size === 0 && this.opening.get(key) === opens)
-        this.opening.delete(key)
-    })
-    thread.released = open.released
-    const kept = retain && !open.released && !this.threads.get(key)?.busy
+    )
+    // Let go by destroyThread() since the step began: not kept.
+    const kept = retain && !active.released && !this.threads.get(key)?.busy
     if (kept) this.keep(key, thread)
     return {
       key,
@@ -928,6 +934,10 @@ export class AfmTextAdapter extends BaseTextAdapter<
     }
 
     let step: Awaited<ReturnType<typeof this.begin>> | undefined
+    // Tracked from here, before the step's first await, until it ends: see `active`.
+    const key = keyOf(options)
+    const active: Active = { released: false }
+    this.active.set(key, (this.active.get(key) ?? new Set()).add(active))
     let paused = false
     // A session the step ended itself (see the notes that use the cap up).
     let discarded = false
@@ -935,9 +945,11 @@ export class AfmTextAdapter extends BaseTextAdapter<
       // A stopped request starts no native work (and one stopped meanwhile ends here).
       signal?.throwIfAborted()
       this.alive(since)
-      step = await this.begin(options)
+      step = await this.begin(options, active)
+      active.thread = step.thread
+      if (active.released) step.thread.released = true
       signal?.throwIfAborted()
-      const { thread, keys, key } = step
+      const { thread, keys } = step
       // A thinking step's draft: its tokens, and a tool call it ended with, read first below.
       let draftUsage: NativeUsage | undefined
       let first: NativeEvent | undefined
@@ -1465,6 +1477,9 @@ export class AfmTextAdapter extends BaseTextAdapter<
       })
       yield runError(error, aborted, runId, model)
     } finally {
+      const steps = this.active.get(key)
+      steps?.delete(active)
+      if (steps?.size === 0) this.active.delete(key)
       if (step) {
         step.thread.busy = false
         // A session no thread keeps ends with its step, unless its response waits for tools; one let go

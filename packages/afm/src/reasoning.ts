@@ -244,7 +244,7 @@ export const REPLY_PROMPT = "Now reply."
  * - this: 23, 33 and 19, with the email sent again once (the Mac);
  * - nothing: 13, 29 and 30 (on the Mac without a system prompt, "It seems there's no additional input provided");
  * - "(Now reply.)": 17, 29 and 27, with the email sent again 6 times in 6 on the Mac;
- * - "(Reply to the user.)": 30, 33 and 22, but it sent emails and reminders no one asked for 13 times.
+ * - "(Reply to the user.)": 30, 33 and 22, but it sent emails no one asked for 13 times.
  */
 export const resultsReplyPrompt = (edits: boolean) =>
   edits ? "(The tool's results are above.)" : ""
