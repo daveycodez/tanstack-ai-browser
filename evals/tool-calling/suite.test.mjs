@@ -572,6 +572,11 @@ test("an answer is the tool's whole value: 19:52 isn't 9:52, and 1391 isn't 391"
     "Today:\n48°F\nTomorrow:\n61°F",
     "Today's high:\n61°F\nNow:\n48°F",
     "Tuesday:\n61°F\nMonday:\n48°F",
+    // A high or a low is a forecast's, whatever day it's for.
+    "Now: 48°F\nHigh for today:\n61°F",
+    "It is 48°F now.\n**Today's High**\n61°F",
+    "Tomorrow: 61°F\nToday: 48°F",
+    "**Tomorrow: 61°F**\n**Today: 48°F**",
     // Another day than the fixture's (a Monday) is another time.
     "As of Tuesday morning, it will be 61°F"
   ])
@@ -611,6 +616,13 @@ test("an answer is the tool's whole value: 19:52 isn't 9:52, and 1391 isn't 391"
     "Tomorrow:\n64°F\nMonday:\n61°F",
     "## Tuesday\n64°F\n## Monday, November 16\n61°F, partly cloudy",
     "**Tomorrow**\n64°F\n\n**Today**\n61°F",
+    // A line's own label is its time, on a heading line and on any other.
+    "Tomorrow:\n64°F\n**Today: 61°F**",
+    "**Today: 61°F**\nTomorrow:\n64°F",
+    "Tomorrow:\n64°F\nToday: 61°F",
+    "Tomorrow: 64°F\nToday: 61°F",
+    "Tomorrow:\n64°F\nMonday, November 16: 61°F",
+    "High for today:\n68°F\nNow:\n61°F",
     // The fixture's own day is now, and a high or low that isn't a temperature's is no forecast.
     "As of Monday morning, it is 61°F in Long Beach",
     "Long Beach is 61°F under high clouds",

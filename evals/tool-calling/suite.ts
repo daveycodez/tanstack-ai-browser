@@ -474,9 +474,11 @@ const HEADING =
  *   ("lows of 56 and 61"), and a sentence starts as its heading says.
  * - A heading's time is that of the lines under it ("Tomorrow:", then
  *   "61°F and cloudy" on the next line), until another heading that says a
- *   time, or a blank line after them. A heading for today or the tool's own
- *   day ("Today:", "Monday:") says now, so the sections can come in either
- *   order. With no heading, it's now.
+ *   time, or a blank line after them. With no heading, it's now.
+ * - A line's own label, what's before its colon, is that line's time first
+ *   ("Today: 61°F" under a "Tomorrow:" section is now). Today and the tool's
+ *   own day say now in a label, so sections can come in either order; a high
+ *   or a low is a forecast's whichever day it's for ("High for today:").
  * `raw` is the answer before its formatting was taken out, line for line,
  * where a bold line can still be told; `today` is the tool's day of the week.
  */
@@ -493,6 +495,9 @@ function forNow(
       now,
       text: match[0]
     }))
+  /** A reading that isn't the temperature now, whatever day it's for: a high, a low, how it feels. */
+  const reading = (word: { text: string }) =>
+    /^(?:high|low|max|min|feel)/i.test(word.text)
   const isToday = (day: { text: string }) =>
     day.text.slice(0, 3).toLowerCase() === today.slice(0, 3)
   const byPlace = (a: { start: number }, b: { start: number }) =>
@@ -503,13 +508,29 @@ function forNow(
     ...found(HIGH_OR_LOW, false),
     ...found(WEEKDAY, false).filter((day) => !isToday(day))
   ].sort(byPlace)
-  // In a heading, today and the tool's own day say now too ("Today:", "Monday:"). In a sentence they don't:
+  // In a label, today and the tool's own day say now too ("Today:", "Monday:"). In a sentence they don't:
   // "the high today is 68" is a forecast's.
   const titled = [
     ...said,
     ...found(/\btoday\b/gi, true),
     ...found(WEEKDAY, true).filter(isToday)
   ].sort(byPlace)
+  /**
+   * What a label says: its last word for a time, but a high or a low before
+   * any day ("High for today", "Today's high"), since it's a forecast's
+   * whichever day it's for.
+   */
+  const says = (start: number, end: number) => {
+    const words = titled.filter(
+      (word) => word.start >= start && word.end <= end
+    )
+    return words.some(reading) ||
+      /\b(?:highs?|lows?|max(?:imum)?|min(?:imum)?)(?:\s+temp(?:erature)?s?)?[\s:]*$/i.test(
+        answer.slice(start, end)
+      )
+      ? false
+      : words.at(-1)?.now
+  }
   const cuts = (pattern: RegExp) =>
     Array.from(answer.matchAll(pattern), (match) => match.index)
   const sentences = new Set(cuts(SENTENCE_END))
@@ -526,32 +547,58 @@ function forNow(
     if (!line.trim()) {
       if (!headed) heading = true
     } else {
-      let carried = heading
+      // A line's own label comes first: what's before its colon, back to the sentence it's in ("Today: 61°F"),
+      // or all of a heading that has no colon. It's the time of what follows it on the line.
+      headed = headings[index] ?? false
+      const colon = /:(?=\s|$)/.exec(line)?.index
+      const turn = colon === undefined ? undefined : from + colon
+      const own =
+        turn !== undefined
+          ? says(
+              Math.max(
+                from,
+                ...ends.filter((cut) => sentences.has(cut) && cut < turn)
+              ),
+              turn
+            )
+          : headed
+            ? says(from, lineEnd)
+            : undefined
+      const labelled = own ?? heading
+      let base = turn === undefined ? labelled : heading
+      let carried = base
       for (const end of [
-        ...ends.filter((cut) => cut >= from && cut < lineEnd),
-        lineEnd
-      ]) {
+        ...new Set([
+          ...ends.filter((cut) => cut >= from && cut < lineEnd),
+          ...(turn === undefined ? [] : [turn]),
+          lineEnd
+        ])
+      ].sort((x, y) => x - y)) {
         const words = said.filter(
           (word) => word.start >= from && word.end <= end
         )
         for (const number of numbers) {
           if (number.start < from || number.start >= end) continue
-          // The word before the number is its label ("Feels like: 60"); with none before, the one after ("61 now").
+          // The word before the number is its label ("Feels like: 60"). With none before, a time after it is its
+          // own ("61 now"), but not a word that labels what comes next: a high, a low, or one before a colon.
           const nearest =
             words.findLast((word) => word.end <= number.start) ??
-            words.find((word) => word.start >= number.end)
+            words.find(
+              (word) =>
+                word.start >= number.end &&
+                !reading(word) &&
+                !/^\s*:/.test(answer.slice(word.end))
+            )
           now.set(number.start, nearest?.now ?? carried)
         }
-        carried = sentences.has(end) ? heading : (words.at(-1)?.now ?? carried)
+        if (end === turn) base = labelled
+        carried =
+          end === turn || sentences.has(end)
+            ? base
+            : (words.at(-1)?.now ?? carried)
         from = end
       }
-      headed = headings[index] ?? false
-      const lineStart = lineEnd - line.length
-      if (headed)
-        heading =
-          titled.findLast(
-            (word) => word.start >= lineStart && word.end <= lineEnd
-          )?.now ?? heading
+      if (headed) heading = labelled
     }
     from = lineEnd + 1
   })
