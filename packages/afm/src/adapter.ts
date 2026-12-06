@@ -187,6 +187,8 @@ type Thread = {
   thought?: {
     prompts: number
     message: string | undefined
+    /** Notes that stand before the turn's first prompt, their own prompt taken out (`rewriteResponse`). */
+    notes?: number
   }
   /** Calls waiting for results whose control tokens came out: their arguments as `chat()` got them, by call id. */
   repaired: Map<string, string>
@@ -199,6 +201,9 @@ type Thread = {
 }
 
 const KEPT_SESSIONS = 4
+
+/** A native side that changes no session's conversation (see `AfmTextAdapter.able`). */
+const NONE = { edits: false, restores: false, retexts: false, removes: false }
 
 /** A message, as the session holds it: an assistant's text and its tool calls (ids, names, arguments). */
 const messageKey = (m: ModelMessage) =>
@@ -484,7 +489,13 @@ export class AfmTextAdapter extends BaseTextAdapter<
 
   private readonly sampling: AfmSampling | undefined
   private abilities:
-    Promise<{ edits: boolean; restores: boolean; retexts: boolean }> | undefined
+    | Promise<{
+        edits: boolean
+        restores: boolean
+        retexts: boolean
+        removes: boolean
+      }>
+    | undefined
 
   /** What the native side can do to a session's conversation, asked once. */
   private able() {
@@ -498,17 +509,21 @@ export class AfmTextAdapter extends BaseTextAdapter<
               this.guardrails ? { guardrails: this.guardrails } : undefined
             )
             .then(
-              (answer) => ({
-                edits: trims && answer.editsTranscript === true,
-                restores: rewrites && answer.rewritesToolOutputs === true,
-                retexts:
+              (answer) => {
+                const sets =
                   retexts &&
                   answer.editsTranscript === true &&
                   answer.rewritesResponses === true
-              }),
-              () => ({ edits: false, restores: false, retexts: false })
+                return {
+                  edits: trims && answer.editsTranscript === true,
+                  restores: rewrites && answer.rewritesToolOutputs === true,
+                  retexts: sets,
+                  removes: sets && answer.removesAnsweredPrompts === true
+                }
+              },
+              () => NONE
             )
-        : Promise.resolve({ edits: false, restores: false, retexts: false }))
+        : Promise.resolve(NONE))
   }
 
   /** Whether the native side takes entries back out of a session's own conversation (iOS/macOS 27). */
@@ -524,6 +539,11 @@ export class AfmTextAdapter extends BaseTextAdapter<
   /** Whether `rewriteResponse` sets a session's last response (iOS/macOS 27). */
   private async rewritesResponses() {
     return (await this.able()).retexts
+  }
+
+  /** Whether `rewriteResponse` also takes out the prompt that response answered. */
+  private async removesAnsweredPrompts() {
+    return (await this.able()).removes
   }
   private readonly includeSchemaInPrompt: boolean | undefined
 
@@ -903,7 +923,9 @@ export class AfmTextAdapter extends BaseTextAdapter<
             ...(this.samplingOf(options) && {
               sampling: this.samplingOf(options)
             }),
-            ...(toolCallingMode && { toolCallingMode })
+            ...(toolCallingMode && { toolCallingMode }),
+            // The notes' schema stays out of the prompt (see `thinkingSchema`).
+            ...(schema && { includeSchemaInPrompt: false })
           },
           ...(schema && { schema })
         })
@@ -1183,12 +1205,25 @@ export class AfmTextAdapter extends BaseTextAdapter<
         //
         // Notes that are a schema's answer sit in the session as its JSON, and the reply then wrote that JSON back
         // (AFM 3 Core Advanced, a Mac: Lofi Agent's "hey!" and "thanks!" with no system prompt). They become the
-        // text they hold first.
-        if (takes && message !== undefined && (await this.rewritesResponses()))
-          await this.native.rewriteResponse?.({
+        // text they hold first, and the prompt they answered (the message) is taken out: the message then stands
+        // once in the conversation, after the notes, and asks for the reply (see reasoning.ts).
+        if (
+          takes &&
+          message !== undefined &&
+          this.native.rewriteResponse &&
+          (await this.rewritesResponses())
+        ) {
+          await this.native.rewriteResponse({
             sessionId: thread.sessionId,
             text: notes
           })
+          // A native side that left the notes' prompt in (older than this adapter) has the message twice, as
+          // before, and both prompts are the turn's to take out.
+          if (thread.thought && (await this.removesAnsweredPrompts())) {
+            thread.thought.prompts -= 1
+            thread.thought.notes = 1
+          }
+        }
         await respond(keptReply(message), left, toolCallingModeOf(options))
       }
 
@@ -1290,7 +1325,11 @@ export class AfmTextAdapter extends BaseTextAdapter<
           // take them out leaves them in, as they were.) Notes in a result that the native side can't put
           // back, or a rewrite that fails, end the session: the next turn's reads the conversation as chat()
           // has it, without them.
-          const { prompts = 0, message } = thread.thought ?? {}
+          const {
+            prompts = 0,
+            message,
+            notes: before = 0
+          } = thread.thought ?? {}
           let ends = false
           const outputs = Object.fromEntries(thread.handed)
           const handedSome = thread.handed.size > 0
@@ -1306,7 +1345,8 @@ export class AfmTextAdapter extends BaseTextAdapter<
                   sessionId: thread.sessionId,
                   prompts,
                   ...(message !== undefined && { prompt: message }),
-                  ...(handedSome && { outputs })
+                  ...(handedSome && { outputs }),
+                  ...(before > 0 && { notes: before })
                 })
                 ?.then(
                   () => true,

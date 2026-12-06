@@ -1076,14 +1076,19 @@ type Respond = {
 
 test("the draft's instruction repeats nothing of the conversation, and asks about a tool's results after them; its prompt pairs it with the message", () => {
   // Where a session's transcript can be changed (iOS/macOS 27), the notes at a message are an answer to a schema whose
-  // one field asks for them, and they're read out of its JSON (the text as it is where it isn't JSON).
+  // one field's name asks for them, and they're read out of its JSON (the text as it is where it isn't JSON).
+  const [field] = (
+    thinkingSchema.root as {
+      properties: Array<{ name: string; description?: string }>
+    }
+  ).properties
   assert.equal(
-    (thinkingSchema.root as { properties: Array<{ description?: string }> })
-      .properties[0].description,
-    "Your thinking about the user's message, for yourself and never shown to the user: what are they asking for, and does answering it take a tool or just a reply? It's a plan: nothing in it is done until a tool call does it. The reply comes after this, not in it."
+    field.name,
+    "private_thinking_what_the_user_is_asking_for_and_whether_it_takes_a_tool_or_just_a_reply"
   )
+  assert.equal(field.description, undefined)
   assert.equal(
-    thinkingIn('{"thinking":"Needs the weather."}'),
+    thinkingIn(JSON.stringify({ [field.name]: "Needs the weather." })),
     "Needs the weather."
   )
   assert.equal(thinkingIn("Needs the weather."), "Needs the weather.")
@@ -1584,7 +1589,8 @@ class EditingNative extends FakeNative {
     contextSize: 4096,
     editsTranscript: true,
     rewritesToolOutputs: true,
-    rewritesResponses: true
+    rewritesResponses: true,
+    removesAnsweredPrompts: true
   }
   async trimTranscript(options: Record<string, unknown>) {
     this.calls.push(["trimTranscript", options])
@@ -1649,7 +1655,7 @@ const shaping = (side: FakeNative) =>
 const respondedIn = (side: FakeNative) =>
   side.named("respond").map((r) => r.sessionId)
 
-test("where a session's own conversation can be changed (iOS/macOS 27), the draft stays in the session too and the reply is to the message again; the turn's end takes the notes out", async () => {
+test("where a session's own conversation can be changed (iOS/macOS 27), the notes stay in the session as the model's own turn, their prompt taken out, and the message asks for the reply; the turn's end takes the notes out", async () => {
   const editing = new EditingNative()
   editing.replies = [
     NOTES,
@@ -1678,9 +1684,13 @@ test("where a session's own conversation can be changed (iOS/macOS 27), the draf
   >
   assert.deepEqual(draft.schema, thinkingSchema)
   assert.equal(draft.options.toolCallingMode, "disallowed")
+  // The schema stays out of the notes' prompt: read there, it was taken for the user asking for JSON.
+  assert.equal(draft.options.includeSchemaInPrompt, false)
   assert.equal(reply.schema, undefined)
+  assert.equal("includeSchemaInPrompt" in reply.options, false)
   assert.equal(editing.named("trimTranscript").length, 0, "the notes stay")
-  // Between them the notes, the schema's answer, become the text they hold.
+  // Between them the notes, the schema's answer, become the text they hold, and the native side takes the prompt
+  // they answered out: the message then stands once, after the notes.
   assert.deepEqual(
     editing.calls
       .filter(([name]) => name === "respond" || name === "rewriteResponse")
@@ -1695,11 +1705,16 @@ test("where a session's own conversation can be changed (iOS/macOS 27), the draf
     editing.named("rewriteResponse")[0]?.sessionId,
     session.sessionId
   )
-  // Once the reply is done, the turn's two prompts (the draft's and the reply's) become the message as the user
-  // sent it: the notes aren't in the conversation.
+  // Once the reply is done, the turn's one prompt left (the reply's) and the notes before it become the message as
+  // the user sent it: the notes aren't in the conversation.
   assert.deepEqual(editing.calls.at(-1), [
     "rewriteTurn",
-    { sessionId: session.sessionId, prompts: 2, prompt: "Weather in Paris?" }
+    {
+      sessionId: session.sessionId,
+      prompts: 1,
+      prompt: "Weather in Paris?",
+      notes: 1
+    }
   ])
   assert.equal(
     editing.named("deleteSession").length,
@@ -1722,10 +1737,10 @@ test("where a session's own conversation can be changed (iOS/macOS 27), the draf
     "And tomorrow?"
   )
   assert.deepEqual(
-    editing.named("rewriteTurn").map((r) => [r.prompts, r.prompt]),
+    editing.named("rewriteTurn").map((r) => [r.prompts, r.notes, r.prompt]),
     [
-      [2, "Weather in Paris?"],
-      [2, "And tomorrow?"]
+      [1, 1, "Weather in Paris?"],
+      [1, 1, "And tomorrow?"]
     ]
   )
   assert.equal(editing.named("availability").length, 1)
@@ -1744,6 +1759,30 @@ test("a native side without rewriteResponse (iOS/macOS 27) leaves the notes as t
   assert.equal(textIn(chunks), "Hello there")
   assert.equal(editing.named("rewriteResponse").length, 0)
   assert.equal(editing.named("respond").length, 2)
+  // Both prompts are still there for the turn's end to take out.
+  assert.deepEqual(
+    editing.named("rewriteTurn").map((r) => [r.prompts, r.notes]),
+    [[2, undefined]]
+  )
+})
+
+test("a native side whose rewriteResponse leaves the notes' prompt in (iOS/macOS 27) is asked for the reply with the message again, and both prompts come out", async () => {
+  const editing = new EditingNative()
+  editing.answer = {
+    available: true,
+    contextSize: 4096,
+    editsTranscript: true,
+    rewritesToolOutputs: true,
+    rewritesResponses: true
+  }
+  editing.replies = [NOTES, REPLY]
+  const chunks = await run(afmText({ native: editing }), high)
+  assert.equal(textIn(chunks), "Hello there")
+  assert.equal(editing.named("rewriteResponse").length, 1)
+  assert.deepEqual(
+    editing.named("rewriteTurn").map((r) => [r.prompts, r.notes]),
+    [[2, undefined]]
+  )
 })
 
 test("before iOS/macOS 27 the notes at a message aren't a schema's answer, and nothing rewrites them", async () => {
@@ -1918,8 +1957,8 @@ test("a tool's results get notes of their own (iOS/macOS 27): drafted in a sessi
       "submitToolResult",
       afterResults('{"temperature":"20C"}', "It is 20 degrees.", true)
     ],
-    // The turn's two prompts (the draft's and the reply's) become the message, and the result is as the tool gave it.
-    ["rewriteTurn", 2]
+    // The reply's prompt, with the notes before it, becomes the message, and the result is as the tool gave it.
+    ["rewriteTurn", 1]
   ])
   const [thread, side] = editing.named("createSession")
   assert.equal(editing.named("createSession").length, 2)
@@ -1970,9 +2009,10 @@ test("a tool's results get notes of their own (iOS/macOS 27): drafted in a sessi
   assert.deepEqual(editing.named("rewriteTurn"), [
     {
       sessionId: thread.sessionId,
-      prompts: 2,
+      prompts: 1,
       prompt: "Weather in Paris?",
-      outputs: { c1: '{"temperature":"20C"}' }
+      outputs: { c1: '{"temperature":"20C"}' },
+      notes: 1
     }
   ])
   assert.ok(
@@ -3523,9 +3563,10 @@ test("the last of a step's results carries the notes, and only its output is put
   assert.deepEqual(editing.named("rewriteTurn"), [
     {
       sessionId: thread.sessionId,
-      prompts: 2,
+      prompts: 1,
       prompt: "Weather in Paris?",
-      outputs: { c2: "25C" }
+      outputs: { c2: "25C" },
+      notes: 1
     }
   ])
 })

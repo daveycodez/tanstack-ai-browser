@@ -34,6 +34,13 @@ export type NativeAvailability = {
   rewritesToolOutputs?: boolean
   /** Whether the native side has `rewriteResponse`. */
   rewritesResponses?: boolean
+  /**
+   * Whether `rewriteResponse` also takes out the prompt the response answered, and
+   * `rewriteTurn` takes `notes`. A native side that leaves that prompt in (an app
+   * not yet rebuilt with this package's native code) is asked for the reply with
+   * the message again, and the turn's end takes both prompts out.
+   */
+  removesAnsweredPrompts?: boolean
 }
 
 /**
@@ -195,11 +202,14 @@ export interface AfmNative {
     prompts: number
     prompt?: string
     outputs?: Record<string, string>
+    /** How many responses just before the turn's first prompt are its notes (see `rewriteResponse`). */
+    notes?: number
   }): Promise<void>
   /**
-   * A session's last response becomes `text`, and the prompt it answers asks for no
-   * schema, between responses: a structured answer, as the text it holds. Not in every
-   * host's native side.
+   * A session's last response becomes `text`, and the prompt it answers is taken out
+   * (`availability().removesAnsweredPrompts`), between responses: a structured answer
+   * as the text it holds, standing as the model's own turn with no prompt of its own.
+   * Not in every host's native side.
    */
   rewriteResponse?(options: { sessionId: string; text: string }): Promise<void>
   /** A tool's result: the session's waiting call returns it, and the response goes on. */

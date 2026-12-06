@@ -82,6 +82,8 @@ public final class AfmBridge: @unchecked Sendable {
         result["rewritesToolOutputs"] = true
         // `rewriteResponse` sets a session's last response.
         result["rewritesResponses"] = true
+        // `rewriteResponse` also takes out the prompt that response answered, and `rewriteTurn` takes `notes`.
+        result["removesAnsweredPrompts"] = true
         if result["available"] as? Bool == true { result.merge(variant()) { _, new in new } }
         return result
     }
@@ -187,14 +189,18 @@ public final class AfmBridge: @unchecked Sendable {
     /// `outputs` ({ callId: output }): a tool's output as the tool gave it, for a result
     /// that went into the session with more after it (a thinking step's notes about it).
     /// With `outputs`, `prompts` can be 0: only those results change.
+    ///
+    /// `notes`: how many responses just before the turn's first prompt are the turn's
+    /// notes (see `rewriteResponse`), and go with the rest of its thinking.
     public func rewriteTurn(_ options: [String: Any]) throws {
         let outputs = options["outputs"] as? [String: String] ?? [:]
-        try session(options).rewriteTurn(prompts: (options["prompts"] as? NSNumber)?.intValue ?? 1, prompt: options["prompt"] as? String, outputs: outputs)
+        try session(options).rewriteTurn(prompts: (options["prompts"] as? NSNumber)?.intValue ?? 1, prompt: options["prompt"] as? String, outputs: outputs, notes: (options["notes"] as? NSNumber)?.intValue ?? 0)
     }
 
     /// A session's last response becomes `text` (`sessionId`, `text`), and the prompt it
-    /// answers asks for no schema, between responses (see `BridgeSession.setTranscript`):
-    /// a structured answer, as the text it holds.
+    /// answers is taken out, between responses (see `BridgeSession.setTranscript`): a
+    /// structured answer as the text it holds, standing as the model's own turn with no
+    /// prompt of its own. The next prompt then follows it.
     public func rewriteResponse(_ options: [String: Any]) throws {
         try session(options).rewriteResponse(options["text"] as? String ?? "")
     }
@@ -437,18 +443,19 @@ final class BridgeSession: @unchecked Sendable {
         try setTranscript(Array(session.transcript.dropLast(count)))
     }
 
-    /// The transcript's last response becomes `text` (see `AfmBridge.rewriteResponse`).
+    /// The transcript's last response becomes `text`, and the prompt it answers goes
+    /// (see `AfmBridge.rewriteResponse`).
     func rewriteResponse(_ text: String) throws {
         var entries = Array(session.transcript)
         guard let index = entries.indices.last(where: { if case .response = entries[$0] { true } else { false } }) else {
             throw Schema.Unsupported(description: "Session \(id)'s transcript has no response")
         }
         entries[index] = .response(Transcript.Response(assetIDs: [], segments: Conversation.segments(text)))
-        // The prompt it answers loses the schema it asked for: left in, the next response wrote the schema's
-        // shape out as its text.
-        if let at = entries[..<index].indices.last(where: { if case .prompt = entries[$0] { true } else { false } }),
-           case .prompt(let prompt) = entries[at] {
-            entries[at] = .prompt(Transcript.Prompt(segments: prompt.segments))
+        // The prompt it answers goes, with the schema it asked for. Left in with its schema, the next response
+        // wrote the schema's shape out as its text. Left in without it, the message stood twice in the
+        // conversation once it asked for the reply, and the reply took it for the user saying it again.
+        if let at = entries[..<index].indices.last(where: { if case .prompt = entries[$0] { true } else { false } }) {
+            entries.remove(at: at)
         }
         try setTranscript(entries)
     }
@@ -456,16 +463,22 @@ final class BridgeSession: @unchecked Sendable {
     /// A thinking turn's entries, from its first prompt (the `count`-th last), become a
     /// turn without thinking's (see `AfmBridge.rewriteTurn`): the message, the tool calls
     /// and their results, the last response.
-    func rewriteTurn(prompts count: Int, prompt: String?, outputs: [String: String] = [:]) throws {
+    func rewriteTurn(prompts count: Int, prompt: String?, outputs: [String: String] = [:], notes: Int = 0) throws {
         let entries = Array(session.transcript)
         let prompts = entries.indices.filter { if case .prompt = entries[$0] { true } else { false } }
         guard count > 0 || !outputs.isEmpty, prompts.count >= count else {
             throw Schema.Unsupported(description: "Session \(id)'s transcript has \(prompts.count) prompts, not \(count)")
         }
         // No prompts: the turn's results alone (a turn that began with a tool's results), from the first to change.
-        let start = count > 0
+        var start = count > 0
             ? prompts[prompts.count - count]
             : entries.indices.first { if case .toolOutput(let output) = entries[$0] { outputs[output.id] != nil } else { false } } ?? entries.count
+        // The turn's notes that stand before its first prompt (their own prompt was taken out) are the turn's too.
+        var before = count > 0 ? notes : 0
+        while before > 0, start > 0, case .response = entries[start - 1] {
+            start -= 1
+            before -= 1
+        }
         let answer = entries.indices.last { if case .response = entries[$0] { true } else { false } }
         var turn: [Transcript.Entry] = prompt.map { [.prompt(Transcript.Prompt(segments: Conversation.segments($0)))] } ?? []
         for index in start..<entries.count {

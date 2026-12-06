@@ -94,8 +94,8 @@ export function draftInstruction(
 /**
  * From iOS/macOS 27, the notes at a message are generated to a schema: the
  * prompt is the user's message as it is, in its place in the conversation,
- * and the notes are the one field of the answer, whose description asks for
- * them (`thinkingIn` reads them out of it).
+ * and the notes are the one field of the answer, whose name asks for them
+ * (`thinkingIn` reads them out of it).
  *
  * Asked in a prompt, above the message under "Message:", AFM 3 Core (an
  * iPhone 16 Pro Max on iOS 27) wrote its notes in the voice of the app's
@@ -117,14 +117,24 @@ export function draftInstruction(
  * without the call: told the notes are a plan, it added a card it was asked
  * to add 10 times in 10, and 4 in 10 without, run by run in turn.
  *
- * The schema is shown in the prompt, and AFM 3 Core at times read it as the
- * user asking for JSON. Told in the schema's own description that the app
- * asks for it ("…The user didn't ask for it."), AFM 3 Core Advanced left a
- * card it was asked to add unadded in 11 of 18; with that sentence taken out,
- * in 3 of 10; with no description, in 2 of 21. Asked in the field "what did
- * they say" rather than "what are they asking for", in 3 of 10. Each was run
- * by run in turn with no description, and on the iPhone none did better
- * than it on DeckGen's "Hi".
+ * The schema is kept out of the prompt (`includeSchemaInPrompt: false`), and
+ * the ask is the field's name, which the model writes itself as the start of
+ * its answer. Shown in the prompt, with the ask as the field's description,
+ * AFM 3 Core (the iPhone) read the schema as the user asking for JSON: to
+ * DeckGen's "Hi" its notes said so in 45 of 81 ("The player is asking me to
+ * respond using a specific JSON format"), and four of its five tool calls to
+ * "Hi" followed such notes. Out of the prompt with the field named just
+ * `thinking`, nothing asked for a plan: AFM 3 Core Advanced wrote the lookup
+ * out as its notes, or the card's text from memory, and made no call in 4 of
+ * 8. With the ask as the name, neither happened in 5 chats on each (the notes
+ * to "Hi": "Greeting acknowledged! No tool needed").
+ *
+ * Earlier, with the schema in the prompt: told in the schema's own
+ * description that the app asks for it ("…The user didn't ask for it."),
+ * AFM 3 Core Advanced left a card it was asked to add unadded in 11 of 18;
+ * with that sentence taken out, in 3 of 10; with no description, in 2 of 21.
+ * Asked in the field "what did they say" rather than "what are they asking
+ * for", in 3 of 10.
  */
 export const thinkingSchema: NativeGenerationSchema = {
   root: {
@@ -132,9 +142,7 @@ export const thinkingSchema: NativeGenerationSchema = {
     name: "Thinking",
     properties: [
       {
-        name: "thinking",
-        description:
-          "Your thinking about the user's message, for yourself and never shown to the user: what are they asking for, and does answering it take a tool or just a reply? It's a plan: nothing in it is done until a tool call does it. The reply comes after this, not in it.",
+        name: "private_thinking_what_the_user_is_asking_for_and_whether_it_takes_a_tool_or_just_a_reply",
         optional: false,
         schema: { kind: "string" }
       }
@@ -143,10 +151,10 @@ export const thinkingSchema: NativeGenerationSchema = {
   definitions: []
 }
 
-/** The notes in an answer to `thinkingSchema` (its JSON): the text as it is where it isn't one. */
+/** The notes in an answer to `thinkingSchema` (its JSON, the one field's text): the text as it is where it isn't one. */
 export function thinkingIn(json: string): string {
   try {
-    const value = (JSON.parse(json) as { thinking?: unknown }).thinking
+    const value = Object.values(JSON.parse(json) as Record<string, unknown>)[0]
     return typeof value === "string" ? value : ""
   } catch {
     return json
@@ -194,12 +202,23 @@ const KEPT_AFTER_TOOL_INSTRUCTION =
   "Before replying, think it through in a sentence or two: what do the tool results above tell you, and is anything the user asked for still not done? Write only that. Don't call tools or write the reply yet."
 
 /**
- * The reply's prompt after the notes at a message: the user's message again,
- * as a step without notes is prompted. The session holds the notes as the model's
+ * The reply's prompt after the notes at a message: the user's message, as a
+ * step without notes is prompted. The session holds the notes as the model's
  * own response just before it, so they aren't sent again. Asked "Now reply."
  * instead, AFM 2 Core (an iPad on iOS 26) answered from what it knew: asked
  * what a card does, it skipped the lookup in 5 of 8 turns, and in 0 of 10
  * with the message again.
+ *
+ * From iOS/macOS 27 the notes' own prompt (the message) is taken out first
+ * (`rewriteResponse`), so the message stands once, after the notes. Left in,
+ * the message stood twice and the reply took the second for the user saying
+ * it again, and wrote notes again as the reply: "The player waved again",
+ * "The user repeats the request—I'll add Thoughtseize to the mainboard" with
+ * no call. Replies like that, to DeckGen's "Hi": AFM 3 Core Advanced 9 of 28,
+ * AFM 3 Core 20 of 86; and 3 of the Mac's 27 "can you add one?". Other asks
+ * for the reply did no better on 27: "Now reply." got "Thoughtseize has been
+ * added" with no call, and an empty prompt got "The user just said ''" and,
+ * on the iPhone, cards searched for and added to "Hi".
  *
  * `REPLY_PROMPT` where there's no message: a turn that began with a tool's
  * results, and a structured answer's.
