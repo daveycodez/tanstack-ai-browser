@@ -533,6 +533,44 @@ test("the system prompt is the tools and their format, then the caller's, with n
   })
   assert.equal(JSON.parse(second!).name, "get_tide")
   assert.equal(first, JSON.stringify(JSON.parse(first!)), "no indentation")
+  // additionalProperties: false isn't shown, at any depth; a schema for extra keys is.
+  const strict = {
+    ...weather,
+    inputSchema: {
+      type: "object",
+      properties: {
+        city: { type: "string" },
+        days: {
+          type: "array",
+          items: {
+            type: "object",
+            properties: { n: { type: "integer" } },
+            additionalProperties: false
+          }
+        },
+        tags: { type: "object", additionalProperties: { type: "string" } }
+      },
+      additionalProperties: false
+    }
+  }
+  const [, shown] = toolSystemPrompt("", [strict]).split("\n")
+  assert.doesNotMatch(shown!, /"additionalProperties":false/)
+  assert.deepEqual(JSON.parse(shown!).parameters.properties.tags, {
+    type: "object",
+    additionalProperties: { type: "string" }
+  })
+  assert.deepEqual(JSON.parse(shown!).parameters.properties.days.items, {
+    type: "object",
+    properties: { n: { type: "integer" } }
+  })
+  // A tool without a description has no description key.
+  const [, bare] = toolSystemPrompt("", [
+    { ...weather, description: "" }
+  ]).split("\n")
+  assert.deepEqual(JSON.parse(bare!), {
+    name: "get_weather",
+    parameters: weather.inputSchema
+  })
   assert.equal(blank, "")
   assert.match(
     prompt,

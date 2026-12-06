@@ -151,11 +151,28 @@ function parametersOf(tool: Pick<Tool, "inputSchema">): Array<string> {
  * against 36). "Start your reply with" the call instead had it call a tool to
  * answer a greeting (9 of 40 on Gemini Nano, and Aion every time).
  */
+/** A schema as the prompt shows it: without `additionalProperties: false`, at any depth. */
+function shownSchema(schema: unknown): unknown {
+  if (Array.isArray(schema)) return schema.map(shownSchema)
+  if (!isObject(schema)) return schema
+  return Object.fromEntries(
+    Object.entries(schema)
+      .filter(
+        ([key, value]) => !(key === "additionalProperties" && value === false)
+      )
+      .map(([key, value]) => [key, shownSchema(value)])
+  )
+}
+
 function toolInstructions(tools: ReadonlyArray<Tool>) {
+  // An empty description says nothing: the key is left out. So is `additionalProperties: false`: the adapter holds
+  // calls to the tool's own schema itself (`declaredArguments`, `responseConstraint`).
   const definitions = tools.map((tool) => ({
     name: tool.name,
-    description: tool.description,
-    parameters: tool.inputSchema ?? { type: "object", properties: {} }
+    ...(tool.description && { description: tool.description }),
+    parameters: shownSchema(
+      tool.inputSchema ?? { type: "object", properties: {} }
+    )
   }))
   // A tool a line, without indentation: the same list in about a fifth fewer characters.
   return `# Tools
