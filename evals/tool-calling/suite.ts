@@ -52,9 +52,10 @@ const FIXED: Record<string, string> = {
 const LONG_BEACH = {
   location: "Long Beach, California, United States",
   current: {
-    // 59°F is 15°C exactly, so a reading in either unit converts to the other without rounding.
+    // 59°F is 15°C exactly, so a reading in either unit converts to the other without rounding. The felt
+    // temperature is another (50°F, 10°C, as exact), so an answer read from it is a wrong value.
     temperature: 59,
-    feelsLike: 59,
+    feelsLike: 50,
     humidity: 78,
     wind: 5,
     condition: "partly-cloudy",

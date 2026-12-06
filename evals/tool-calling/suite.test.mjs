@@ -659,7 +659,10 @@ test("the weather tool answers in the units the call asks for, Celsius by defaul
     assert.equal(await asking(input, "15"), 0, JSON.stringify(input))
     assert.equal(reports.at(-1).unit, "°C")
     assert.equal(reports.at(-1).current.temperature, 15)
-    assert.equal(reports.at(-1).current.feelsLike, 15)
+    assert.equal(reports.at(-1).current.feelsLike, 10)
+    // The felt temperature, in either unit, isn't the temperature.
+    assert.equal(await asking(input, "10"), 0, JSON.stringify(input))
+    assert.equal(await asking(input, "50"), 0, JSON.stringify(input))
     assert.equal(reports.at(-1).days[0].high, 20)
     assert.equal(reports.at(-1).windUnit, "km/h")
     assert.equal(reports.at(-1).current.wind, 8)
@@ -680,6 +683,12 @@ test("the weather tool answers in the units the call asks for, Celsius by defaul
   )
   assert.equal(reports.at(-1).unit, "°F")
   assert.equal(reports.at(-1).current.temperature, 59)
+  assert.equal(reports.at(-1).current.feelsLike, 50)
+  assert.equal(
+    await asking({ city: "Long Beach", temperature_unit: "fahrenheit" }, "50"),
+    0,
+    "the felt temperature"
+  )
   assert.equal(reports.at(-1).windUnit, "mph")
   assert.equal(reports.at(-1).current.wind, 5)
 })
