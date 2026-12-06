@@ -2959,27 +2959,6 @@ test("the pass doesn't read the caller's system prompt; with images or audio it 
   assert.equal(control.creates.length, 1, "no pass")
 })
 
-test("rewriteArguments: off, or off for a tool, its calls stay as the model wrote them", async () => {
-  const west =
-    '```tool_call\n{"name": "get_weather", "arguments": {"city": "West"}}\n```'
-  for (const rewriteArguments of [
-    false,
-    (tool: { name: string }) => tool.name !== "get_weather"
-  ]) {
-    Object.assign(control, {
-      prompts: [],
-      creates: [],
-      pieces: [west],
-      answer: '{"city":"East"}'
-    })
-    const chunks = await run({ tools: [weather] }, { rewriteArguments })
-    assert.deepEqual(chunks.find((c) => c.type === "TOOL_CALL_END")?.input, {
-      city: "West"
-    })
-    assert.equal(control.creates.length, 1, "no pass")
-  }
-})
-
 test("a forced call's constraint keeps a tool schema's local $ref pointing at its $defs", async () => {
   const labelled = {
     name: "set_label",

@@ -107,16 +107,6 @@ export type PromptApiConfig = {
    * messages after the system prompt to make room.
    */
   onContextOverflow?: (event: Event) => void
-  /**
-   * Whether a call by prompt gets its arguments written again by a session of
-   * their own (see the README's Tool calls): for every tool (`true`, the
-   * default), none (`false`), or the tools a function picks. That session
-   * reads the conversation's words and tool results, not the system prompt
-   * nor images or audio: turn it off for a tool whose arguments the system
-   * prompt settles (an app's own setting), and its calls stay as the model
-   * wrote them.
-   */
-  rewriteArguments?: boolean | ((tool: Tool) => boolean)
 }
 
 /** Per-call `modelOptions`: the session's sampling. */
@@ -445,10 +435,8 @@ export class PromptApiTextAdapter extends BaseTextAdapter<
     this.onContextOverflow = config.onContextOverflow
     this.omitResponseConstraintInput = config.omitResponseConstraintInput
     this.maxOutputTokens = config.maxOutputTokens
-    this.rewriteArguments = config.rewriteArguments ?? true
   }
 
-  private readonly rewriteArguments: boolean | ((tool: Tool) => boolean)
   private readonly omitResponseConstraintInput: boolean | undefined
   private readonly maxOutputTokens: number | undefined
 
@@ -853,12 +841,7 @@ export class PromptApiTextAdapter extends BaseTextAdapter<
     const { messages } = options
     const tool = tools.find((t) => t.name === call.name)
     const schema = tool?.inputSchema
-    const rewrite =
-      typeof this.rewriteArguments === "function"
-        ? !!tool && this.rewriteArguments(tool)
-        : this.rewriteArguments
-    if (!tool || !schema || !rewrite || mediaIn(messages).length > 0)
-      return call
+    if (!tool || !schema || mediaIn(messages).length > 0) return call
     const { signal } = life
     let session: LanguageModelSession | undefined
     try {
