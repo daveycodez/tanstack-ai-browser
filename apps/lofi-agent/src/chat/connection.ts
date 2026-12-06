@@ -121,7 +121,9 @@ async function* reply(
     // The system prompt from Settings: the default, or the user's own (none
     // if they saved it empty), then today's date (lib/time-server.ts). Models
     // read the time of day with the time tool.
-    systemPrompts: [systemPromptSetting.get().trim(), todayLine()].filter(Boolean),
+    systemPrompts: [systemPromptSetting.get().trim(), todayLine()].filter(
+      Boolean
+    ),
     // Tools, for a model that calls them (LFM2.5-Audio doesn't, and gets
     // none). The built-in ones, unless turned off in Settings: current time,
     // location, weather, then the calculator. The location tool is a client tool, only its

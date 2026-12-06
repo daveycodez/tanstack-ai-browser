@@ -27,7 +27,12 @@ import { calculatorToolSetting } from "#/lib/calculator"
 import { locationToolSetting } from "#/lib/location"
 import { timeToolsSetting } from "#/lib/time"
 import { weatherToolSetting } from "#/lib/weather"
-import { IMAGE_MODELS, imageModelEntry, imageModelSetting, NO_IMAGE_MODEL } from "#/lib/image"
+import {
+  IMAGE_MODELS,
+  imageModelEntry,
+  imageModelSetting,
+  NO_IMAGE_MODEL
+} from "#/lib/image"
 import type { ImageModelChoice } from "#/lib/image"
 import { deleteAllThreads } from "#/lib/threads"
 
@@ -147,8 +152,8 @@ function SettingsForm({
             <div className="flex min-w-0 flex-col gap-0.5">
               <Label>Weather</Label>
               <Description>
-                Lets models look up the weather. The city asked about is sent
-                to <span className="whitespace-nowrap">Open-Meteo</span>.
+                Lets models look up the weather. The city asked about is sent to{" "}
+                <span className="whitespace-nowrap">Open-Meteo</span>.
               </Description>
             </div>
             <Switch.Control className="shrink-0">
@@ -161,8 +166,8 @@ function SettingsForm({
             <div className="flex min-w-0 flex-col gap-0.5">
               <Label>Calculator</Label>
               <Description>
-                Lets models work out sums exactly, instead of from memory.
-                Works offline.
+                Lets models work out sums exactly, instead of from memory. Works
+                offline.
               </Description>
             </div>
             <Switch.Control className="shrink-0">
@@ -174,7 +179,8 @@ function SettingsForm({
           variant="secondary"
           value={imageModel}
           onChange={(value) => {
-            if (typeof value === "string") setImageModel(value as ImageModelChoice)
+            if (typeof value === "string")
+              setImageModel(value as ImageModelChoice)
           }}
         >
           <Label>Image model</Label>
@@ -193,17 +199,25 @@ function SettingsForm({
                 None
                 <ListBox.ItemIndicator />
               </ListBox.Item>
-              {[...new Set(IMAGE_MODELS.map((model) => model.provider))].map((provider) => (
-                <ListBox.Section key={provider}>
-                  <Header>{provider}</Header>
-                  {IMAGE_MODELS.filter((model) => model.provider === provider).map((model) => (
-                    <ListBox.Item key={model.id} id={model.id} textValue={`${model.name} (${model.provider})`}>
-                      {model.name}
-                      <ListBox.ItemIndicator />
-                    </ListBox.Item>
-                  ))}
-                </ListBox.Section>
-              ))}
+              {[...new Set(IMAGE_MODELS.map((model) => model.provider))].map(
+                (provider) => (
+                  <ListBox.Section key={provider}>
+                    <Header>{provider}</Header>
+                    {IMAGE_MODELS.filter(
+                      (model) => model.provider === provider
+                    ).map((model) => (
+                      <ListBox.Item
+                        key={model.id}
+                        id={model.id}
+                        textValue={`${model.name} (${model.provider})`}
+                      >
+                        {model.name}
+                        <ListBox.ItemIndicator />
+                      </ListBox.Item>
+                    ))}
+                  </ListBox.Section>
+                )
+              )}
             </ListBox>
           </Select.Popover>
         </Select>
