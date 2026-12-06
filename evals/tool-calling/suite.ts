@@ -35,14 +35,6 @@ const FIXED: Record<string, string> = {
     day_of_week: "Monday",
     is_dst: false
   }),
-  convert_time: JSON.stringify({
-    source: {
-      timezone: "America/Los_Angeles",
-      datetime: "2026-11-15T16:52:00-08:00"
-    },
-    target: { timezone: "Asia/Tokyo", datetime: "2026-11-16T09:52:00+09:00" },
-    time_difference: "+17.0h"
-  }),
   get_time_ago: JSON.stringify({
     timezone: "Asia/Tokyo",
     datetime: "2026-11-15T09:52:00+09:00",
@@ -154,6 +146,84 @@ function exaTool(name: string, input: unknown): string {
     .join("\n\n")
 }
 
+/** The eval's now: 09:52 on Monday, November 16, 2026 in Tokyo, 16:52 the day before in Los Angeles. */
+const NOW = Date.UTC(2026, 10, 16, 0, 52)
+
+/** A timezone's offset from UTC at `instant`, in minutes; undefined for a name that isn't a timezone. */
+const offsetOf = (timezone: string, instant: number) => {
+  try {
+    const parts = new Intl.DateTimeFormat("en-US", {
+      timeZone: timezone,
+      hourCycle: "h23",
+      year: "numeric",
+      month: "numeric",
+      day: "numeric",
+      hour: "numeric",
+      minute: "numeric"
+    }).formatToParts(instant)
+    const part = (type: string) =>
+      Number(parts.find((p) => p.type === type)?.value)
+    const local = Date.UTC(
+      part("year"),
+      part("month") - 1,
+      part("day"),
+      part("hour"),
+      part("minute")
+    )
+    return Math.round((local - instant) / 60_000)
+  } catch {
+    return undefined
+  }
+}
+
+/** An instant as a timezone's local time with its offset: `2026-11-16T09:52:00+09:00`. */
+const localTime = (instant: number, offset: number) => {
+  const two = (n: number) => String(Math.trunc(Math.abs(n))).padStart(2, "0")
+  return `${new Date(instant + offset * 60_000).toISOString().slice(0, 19)}${offset < 0 ? "-" : "+"}${two(offset / 60)}:${two(offset % 60)}`
+}
+
+/**
+ * `convert_time`'s result for its own arguments, in the MCP Time server's
+ * shape: `time` (HH:MM, today in the source timezone) in the target
+ * timezone. So 16:52 in Los Angeles is 09:52 in Tokyo, and another time is
+ * another answer: the fixed now isn't read out of a conversion of any time.
+ */
+const convertTime = (input: unknown) => {
+  const {
+    source_timezone = "America/Los_Angeles",
+    time,
+    target_timezone = "America/Los_Angeles"
+  } = (input ?? {}) as Record<string, unknown>
+  const [, hours, minutes] = /^(\d{1,2}):(\d{2})$/.exec(String(time)) ?? []
+  if (!hours || Number(hours) > 23 || Number(minutes) > 59)
+    return "Error: Invalid time format. Expected HH:MM [24-hour format]"
+  const from = offsetOf(String(source_timezone), NOW)
+  const to = offsetOf(String(target_timezone), NOW)
+  if (from === undefined || to === undefined)
+    return `Error: Invalid timezone: ${String(from === undefined ? source_timezone : target_timezone)}`
+  const today = new Date(NOW + from * 60_000)
+  const instant =
+    Date.UTC(
+      today.getUTCFullYear(),
+      today.getUTCMonth(),
+      today.getUTCDate(),
+      Number(hours),
+      Number(minutes)
+    ) -
+    from * 60_000
+  return JSON.stringify({
+    source: {
+      timezone: String(source_timezone),
+      datetime: localTime(instant, from)
+    },
+    target: {
+      timezone: String(target_timezone),
+      datetime: localTime(instant, to)
+    },
+    time_difference: `${to < from ? "" : "+"}${((to - from) / 60).toFixed(1)}h`
+  })
+}
+
 /**
  * What's wrong with `value` under a tool's input schema, or undefined: the
  * keywords the eval's tools use (`type`, `required`, `properties`,
@@ -182,9 +252,10 @@ const invalid = (
   if (typeof schema.type === "string" && is[schema.type] === false)
     return `${at} must be ${schema.type}`
   if (typeof value === "string") {
-    if (value.length < (schema.minLength ?? 0)) return `${at} is too short`
-    if (value.length > (schema.maxLength ?? Infinity))
-      return `${at} is too long`
+    // In characters (code points), as JSON Schema counts: an emoji is one.
+    const length = [...value].length
+    if (length < (schema.minLength ?? 0)) return `${at} is too short`
+    if (length > (schema.maxLength ?? Infinity)) return `${at} is too long`
   }
   if (typeof value === "number" && value < (schema.minimum ?? -Infinity))
     return `${at} is below ${schema.minimum}`
@@ -197,9 +268,10 @@ const invalid = (
     const given = value as Record<string, unknown>
     const properties: Record<string, any> = schema.properties ?? {}
     for (const key of schema.required ?? [])
-      if (!(key in given)) return `${at}.${key} is required`
+      if (!Object.hasOwn(given, key)) return `${at}.${key} is required`
     for (const [key, item] of Object.entries(given)) {
-      if (!(key in properties)) {
+      // Its own names only: `constructor` is no argument, though every object has one.
+      if (!Object.hasOwn(properties, key)) {
         if (schema.additionalProperties === false)
           return `${at}.${key} isn't an argument`
         continue
@@ -211,11 +283,13 @@ const invalid = (
   return undefined
 }
 
-/** A tool call's result: Exa's recorded answers, the others' fixed ones. */
+/** A tool call's result: Exa's recorded answers, a conversion of the time it's given, the others' fixed ones. */
 const toolResult = (name: string, input: unknown) =>
   name.endsWith("_exa")
     ? exaTool(name, input)
-    : (FIXED[name] ?? `Error: no tool named ${name}`)
+    : name === "convert_time"
+      ? convertTime(input)
+      : (FIXED[name] ?? `Error: no tool named ${name}`)
 
 const GREETING: Array<ModelMessage> = [
   { role: "user", content: "Hi" },
@@ -265,7 +339,7 @@ type Case = {
    * and every call of that step must pass.
    */
   first?: Record<string, unknown>
-  /** A tool the model must have called, and had the result of, in an earlier step than that call. */
+  /** A tool the model must have called, and had the result of (not an error), in an earlier step than that call. */
   after?: string
   /** A case for one tool list only (see `tools` in runSuite's options). */
   only?: "lofi-agent"
@@ -280,16 +354,20 @@ type Case = {
 /** The 2026 World Series (it ended on October 28, 2026): what the recorded search says. */
 const WORLD_SERIES = /Brewers/i
 
-/** A time-tool call for Tokyo: `get_current_time`'s timezone, or `convert_time`'s target. */
+/**
+ * A time-tool call for Tokyo: `get_current_time`'s timezone, or a
+ * `convert_time` to Tokyo of the time it is now (16:52 in Los Angeles, say):
+ * a conversion of any other time isn't the time in Tokyo.
+ */
 const forTokyo = (input: unknown, name: string) => {
   const args = (input ?? {}) as {
     timezone?: unknown
     target_timezone?: unknown
   }
-  return (
-    String(name === "convert_time" ? args.target_timezone : args.timezone) ===
-    "Asia/Tokyo"
-  )
+  return name === "convert_time"
+    ? args.target_timezone === "Asia/Tokyo" &&
+        convertTime(input).includes('"datetime":"2026-11-16T09:52:00+09:00"')
+    : args.timezone === "Asia/Tokyo"
 }
 
 const CASES: Array<Case> = [
@@ -571,11 +649,17 @@ export async function runSuite(
             function: { name, arguments: JSON.stringify(input ?? {}) }
           }))
         },
-        ...reply.calls.map(({ id, name, input }): ModelMessage => ({
-          role: "tool",
-          toolCallId: id,
-          content: resultOf(name, input)
-        }))
+        // A refused call is marked as chat() marks a failed one: the message's `error`, which the adapter shows
+        // the model, not only an error's text as a result.
+        ...reply.calls.map(({ id, name, input }): ModelMessage => {
+          const error = refused(name, input)
+          return {
+            role: "tool",
+            toolCallId: id,
+            content: resultOf(name, input),
+            ...(error && { error })
+          }
+        })
       )
     }
     return steps
@@ -623,7 +707,11 @@ export async function runSuite(
       steps
         .slice(0, before)
         .some(
-          (r) => r.kind === "tool" && r.calls.some((call) => call.name === name)
+          (r) =>
+            r.kind === "tool" &&
+            r.calls.some(
+              (call) => call.name === name && !refused(call.name, call.input)
+            )
         )
     // A direct answer, or calls to the case's tools alone, each right: a call to any other tool fails.
     if (c.optional)

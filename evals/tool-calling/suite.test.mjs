@@ -248,6 +248,88 @@ test("a named tool's first reply is that tool's calls alone: another call beside
   assert.equal((await run(both, ["time-named"])).summary.passed, 0)
 })
 
+test("a location call that was refused isn't the location's result: the weather after it doesn't pass", async () => {
+  const errors = []
+  const { summary } = await run(
+    adapterOf(({ messages }) => {
+      const results = messages.filter((m) => m.role === "tool")
+      errors.push(...results.slice(errors.length).map((m) => m.error))
+      return results.length === 0
+        ? [call("l", "get_my_location", [])]
+        : results.length === 1
+          ? [call("w", "get_weather_by_city", { city: "Long Beach" })]
+          : [text("It's 61 degrees.")]
+    }),
+    ["weather-here"],
+    { tools: "lofi-agent" }
+  )
+  assert.equal(summary.passed, 0)
+  // The model is told the call failed, as chat() tells it: the message's `error`, not only its content.
+  assert.match(errors[0], /invalid arguments for get_my_location/)
+  assert.equal(errors[1], undefined, "the weather call ran")
+})
+
+test("convert_time answers for the time it's given: another time's conversion isn't 9:52, and doesn't pass", async () => {
+  const results = []
+  const converting = (input) =>
+    adapterOf(({ messages }) => {
+      const result = messages.find((m) => m.role === "tool")
+      if (!result) return [call("c", "convert_time", input)]
+      results.push(JSON.parse(result.content))
+      return [text("It is 09:52 in Tokyo.")]
+    })
+  const midnight = await run(
+    converting({
+      source_timezone: "UTC",
+      time: "00:00",
+      target_timezone: "Asia/Tokyo"
+    }),
+    ["time"]
+  )
+  assert.equal(midnight.summary.passed, 0)
+  assert.equal(results[0].target.datetime, "2026-11-16T09:00:00+09:00")
+  assert.equal(results[0].time_difference, "+9.0h")
+  // The recorded conversion: the user's own time, 16:52 in Los Angeles.
+  const now = await run(
+    converting({ time: "16:52", target_timezone: "Asia/Tokyo" }),
+    ["time"]
+  )
+  assert.equal(now.summary.passed, 1)
+  assert.deepEqual(results[1], {
+    source: {
+      timezone: "America/Los_Angeles",
+      datetime: "2026-11-15T16:52:00-08:00"
+    },
+    target: { timezone: "Asia/Tokyo", datetime: "2026-11-16T09:52:00+09:00" },
+    time_difference: "+17.0h"
+  })
+})
+
+test("arguments are checked as the schema says: a length in characters, and only the arguments it declares", async () => {
+  const searching = (input) =>
+    adapterOf(({ messages }) =>
+      messages.some((m) => m.role === "tool")
+        ? [text("The Brewers won.")]
+        : [call("s", "web_search_exa", input)]
+    )
+  // 2,050 emoji are 4,100 UTF-16 units, and 2,050 characters: within the objective's 4,096.
+  const long = {
+    query: "World Series 2026",
+    objective: "\u{1F600}".repeat(2050)
+  }
+  assert.equal((await run(searching(long), ["world-series"])).summary.passed, 1)
+  // Not an argument, though every object has one.
+  const extra = {
+    query: "World Series 2026",
+    objective: "Who won",
+    constructor: "x"
+  }
+  assert.equal(
+    (await run(searching(extra), ["world-series"])).summary.passed,
+    0
+  )
+})
+
 test("a case's first-step options go to its first step only", async () => {
   const choices = []
   const { summary } = await run(
