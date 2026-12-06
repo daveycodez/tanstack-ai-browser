@@ -158,13 +158,6 @@ type MetadataByModality = {
 }
 
 /**
- * Threads that keep a session open; the least recently used closes first. A
- * session holds its conversation in the model's memory (about 100 MB for
- * 6,000 tokens in Chrome 156), freed only by `destroy()`.
- */
-const KEPT_SESSIONS = 4
-
-/**
  * A thread's session (kept from the moment a step reserves it, while the
  * browser makes it), the settings it was made with, and the messages it holds.
  */
@@ -489,7 +482,12 @@ export class PromptApiTextAdapter extends BaseTextAdapter<
   private readonly inputs: ReadonlyArray<MediaInput>
   private readonly onDownloadProgress: DownloadProgressCallback | undefined
   private readonly onContextOverflow: ((event: Event) => void) | undefined
-  /** Each thread's session, least recently used first. */
+  /**
+   * Each thread's session, as many as the threads: Chrome sets no limit of
+   * its own. A session holds its conversation in the model's memory (about
+   * 84 MB for 4,300 tokens in Chrome 158, Mac: 30 sessions open at once all
+   * still held theirs), freed only by `destroy()`.
+   */
   private readonly kept = new Map<string, Kept>()
   /** The steps under way, for `destroy()` to stop. */
   private readonly live = new Set<Life>()
@@ -649,16 +647,9 @@ export class PromptApiTextAdapter extends BaseTextAdapter<
     return life
   }
 
-  /** Keeps a thread's session, closing the least recently used past the limit. */
+  /** Keeps a thread's session. */
   private keep(threadId: string, kept: Kept) {
-    this.kept.delete(threadId)
     this.kept.set(threadId, kept)
-    for (const [id, old] of this.kept) {
-      if (this.kept.size <= KEPT_SESSIONS) break
-      if (old.busy) continue
-      close(old.session)
-      this.kept.delete(id)
-    }
   }
 
   /** Closes a thread's session, unless a step is using it. */

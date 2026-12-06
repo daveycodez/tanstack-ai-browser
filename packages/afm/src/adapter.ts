@@ -200,8 +200,6 @@ type Thread = {
   handed: Map<string, string>
 }
 
-const KEPT_SESSIONS = 4
-
 /** A native side that changes no session's conversation (see `AfmTextAdapter.able`). */
 const NONE = { edits: false, restores: false, retexts: false, removes: false }
 
@@ -680,16 +678,14 @@ export class AfmTextAdapter extends BaseTextAdapter<
       .catch(() => undefined)
   }
 
-  /** Keeps a thread's session, ending the least recently used past the limit. */
+  /**
+   * Keeps a thread's session, as many as the threads: none is ended for
+   * another. macOS 27.2 held eight at once, each still holding its own
+   * conversation, eight even waiting on tool calls together. A session the
+   * system refuses fails its step with the system's error.
+   */
   private keep(key: string, thread: Thread) {
-    this.threads.delete(key)
     this.threads.set(key, thread)
-    for (const [id, old] of this.threads) {
-      if (this.threads.size <= KEPT_SESSIONS) break
-      if (old.busy) continue
-      this.close(old)
-      this.threads.delete(id)
-    }
   }
 
   /** A new native session for a thread, holding `messages`. */

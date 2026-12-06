@@ -1532,21 +1532,29 @@ test("destroy() while a reply's events are left unread: no tool call follows, on
   }
 })
 
-test("past four threads the least recently used session closes, and destroy() closes the rest", async () => {
+test("every thread keeps its session, however many: none closes until destroy() closes them all", async () => {
   const adapter = promptApiText("text")
-  for (const thread of ["a", "b", "c", "d", "e"])
+  const threads = Array.from({ length: 12 }, (_, i) => `t${i}`)
+  for (const thread of threads)
     await step(adapter, [{ role: "user", content: "Hi" }], { threadId: thread })
   // Each thread's session is its reply's clone, the session it was cloned from ended.
   const closed = () =>
     control.ended.filter((session) => control.clones.includes(session))
-  assert.deepEqual(closed(), [control.clones[0]], "thread a's")
+  assert.deepEqual(closed(), [], "no thread's session closed")
+  // The first thread's next message goes to the session it kept: nothing new is made.
+  const made = control.creates.length
+  await step(
+    adapter,
+    [
+      { role: "user", content: "Hi" },
+      { role: "assistant", content: control.pieces.join("") },
+      { role: "user", content: "Again" }
+    ],
+    { threadId: "t0" }
+  )
+  assert.equal(control.creates.length, made, "t0's session was still open")
   await adapter.destroy()
   assert.deepEqual(new Set(closed()), new Set(control.clones))
-  assert.equal(
-    control.ended.length,
-    10,
-    "the five sessions made and their five clones, once each"
-  )
 })
 
 test("a call is emitted as it parses: chat() checks its arguments", async () => {

@@ -1223,6 +1223,29 @@ test("reasoning high: the thread's session drafts working notes with tool callin
   assert.equal(native.named("deleteSession").length, 0, "kept for the thread")
 })
 
+test("every thread keeps its session, however many: none is ended for another, and each goes on in its own", async () => {
+  const threads = Array.from({ length: 12 }, (_, i) => `t${i}`)
+  native.replies = [
+    ...threads.map(() => [{ type: "done" as const, text: "Hello there" }]),
+    [{ type: "done" as const, text: "Rain." }]
+  ]
+  const adapter = afmText({ native })
+  for (const threadId of threads) await run(adapter, { threadId })
+  assert.equal(native.named("createSession").length, threads.length)
+  assert.equal(native.named("deleteSession").length, 0, "none ended")
+  // The first thread's next message goes on in the session it kept.
+  const chunks = await run(adapter, {
+    threadId: "t0",
+    messages: [
+      ...asked,
+      { role: "assistant", content: "Hello there" },
+      user("And tomorrow?")
+    ]
+  })
+  assert.equal(textIn(chunks), "Rain.")
+  assert.equal(native.named("createSession").length, threads.length)
+})
+
 test("the thread's next message goes on in the same session, with or without reasoning", async () => {
   native.replies = [
     NOTES,
