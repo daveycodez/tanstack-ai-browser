@@ -50,15 +50,20 @@ import type {
   AfmNative,
   AfmSampling,
   NativeEvent,
+  NativeGenerationSchema,
   NativeMessage,
   NativeUsage,
   UnavailableReason
 } from "./native.js"
 import {
+  afterResults,
   answerInstruction,
   draftInstruction,
   draftPrompt,
+  keptReply,
   REPLY_PROMPT,
+  thinkingIn,
+  thinkingSchema,
   thoughtsPrompt
 } from "./reasoning.js"
 import { answerIn, jsonAsk, underLabel } from "./repair.js"
@@ -93,6 +98,16 @@ export type AfmConfig = {
    * the prompt should name them. A request's `modelOptions` overrides it.
    */
   includeSchemaInPrompt?: boolean
+  /**
+   * Whether a thinking turn's notes come out of the session once its reply is
+   * done (`chat({ reasoning })`): true by default. A later turn then reads the
+   * conversation as a chat history without reasoning does. Taking them out
+   * costs the cache of the turn they were in: the next turn reads that turn
+   * again, and what came before it stays cached (on a Mac, 232 of 457 prompt
+   * tokens cached at a chat's third turn, against 490 of 614 with them left
+   * in; a whole turn took about 4 seconds either way). False leaves them in.
+   */
+  trimThinking?: boolean
 }
 
 /** Per-call `modelOptions`: the response's sampling and length, and the guardrails. */
@@ -172,12 +187,23 @@ type Thread = {
   thought?: {
     prompts: number
     message: string | undefined
+    /** Notes that stand before the turn's first prompt, their own prompt taken out (`rewriteResponse`). */
+    notes?: number
   }
   /** Calls waiting for results whose control tokens came out: their arguments as `chat()` got them, by call id. */
   repaired: Map<string, string>
+  /**
+   * Results this turn handed to the session with notes after them (see the
+   * notes about a tool's results): each one's output as the tool gave it, by
+   * call id, put back in its place once the turn's reply is done.
+   */
+  handed: Map<string, string>
 }
 
 const KEPT_SESSIONS = 4
+
+/** A native side that changes no session's conversation (see `AfmTextAdapter.able`). */
+const NONE = { edits: false, restores: false, retexts: false, removes: false }
 
 /** A message, as the session holds it: an assistant's text and its tool calls (ids, names, arguments). */
 const messageKey = (m: ModelMessage) =>
@@ -262,9 +288,22 @@ const thinkingUsageOf = (
 }
 
 /**
+ * The notes' budget when `reasoning` gives none. At times a schema's answer
+ * stops growing partway through its text while the model goes on using
+ * tokens, until the 8,192-token context is full (AFM 3 Core Advanced, a Mac:
+ * Lofi Agent's weather chat, 3 of about 100 runs, 3 to 4 minutes each). Each
+ * stood in a sentence saying it has no preferences of its own ("As an AI, I
+ * don't experience emotions or preferences, so I can't "). Asked for
+ * notes on that chat's sixth message 40 times, it did so 3 times, and the cap
+ * ended each in about 38 seconds as cut off: the step replies without them.
+ */
+const NOTES_TOKENS = 2048
+
+/**
  * A step's thinking, for `reasoning: "high"` (any level of thinking is the
- * model's one): its token budget, if it has one. Undefined for a step that
- * doesn't think: reasoning off or none, or a budget of no tokens.
+ * model's one): its token budget, `NOTES_TOKENS` if it gives none. Undefined
+ * for a step that doesn't think: reasoning off or none, or a budget of no
+ * tokens.
  */
 function thinkingOf(
   options: TextOptions<AfmTextModelOptions>,
@@ -277,7 +316,7 @@ function thinkingOf(
   if (reasoning?.level !== "high") return undefined
   if (reasoning.budgetTokens !== undefined && reasoning.budgetTokens <= 0)
     return undefined
-  return { budget: reasoning.budgetTokens }
+  return { budget: reasoning.budgetTokens ?? NOTES_TOKENS }
 }
 
 let ids = 0
@@ -443,39 +482,48 @@ export class AfmTextAdapter extends BaseTextAdapter<
     this.guardrails = config.guardrails
     this.sampling = config.sampling
     this.includeSchemaInPrompt = config.includeSchemaInPrompt
+    this.trimThinking = config.trimThinking ?? true
   }
+
+  private readonly trimThinking: boolean
 
   private readonly sampling: AfmSampling | undefined
   private abilities:
-    Promise<{ edits: boolean; stops: boolean; rewrites: boolean }> | undefined
+    | Promise<{
+        edits: boolean
+        restores: boolean
+        retexts: boolean
+        removes: boolean
+      }>
+    | undefined
 
   /** What the native side can do to a session's conversation, asked once. */
   private able() {
     const trims = typeof this.native.trimTranscript === "function"
-    const finishes = typeof this.native.finishToolCalls === "function"
+    const rewrites = typeof this.native.rewriteTurn === "function"
+    const retexts = typeof this.native.rewriteResponse === "function"
     return (this.abilities ??=
-      trims || finishes
+      trims || rewrites || retexts
         ? this.native
             .availability(
               this.guardrails ? { guardrails: this.guardrails } : undefined
             )
             .then(
-              (answer) => ({
-                edits: trims && answer.editsTranscript === true,
-                stops: finishes && answer.stopsAtToolCalls === true,
-                rewrites:
-                  finishes &&
-                  answer.stopsAtToolCalls === true &&
-                  answer.rewritesToolCalls === true
-              }),
-              () => ({ edits: false, stops: false, rewrites: false })
+              (answer) => {
+                const sets =
+                  retexts &&
+                  answer.editsTranscript === true &&
+                  answer.rewritesResponses === true
+                return {
+                  edits: trims && answer.editsTranscript === true,
+                  restores: rewrites && answer.rewritesToolOutputs === true,
+                  retexts: sets,
+                  removes: sets && answer.removesAnsweredPrompts === true
+                }
+              },
+              () => NONE
             )
-        : Promise.resolve({ edits: false, stops: false, rewrites: false }))
-  }
-
-  /** Whether the native side, ending a response at its tool calls, puts other arguments in a call's place. */
-  private async rewritesToolCalls() {
-    return (await this.able()).rewrites
+        : Promise.resolve(NONE))
   }
 
   /** Whether the native side takes entries back out of a session's own conversation (iOS/macOS 27). */
@@ -483,9 +531,19 @@ export class AfmTextAdapter extends BaseTextAdapter<
     return (await this.able()).edits
   }
 
-  /** Whether the native side can end a response at its tool calls, with their results in the session's conversation after them. */
-  private async stopsAtToolCalls() {
-    return (await this.able()).stops
+  /** Whether `rewriteTurn` puts a tool's output back in its result's place (`outputs`). */
+  private async restoresToolOutputs() {
+    return (await this.able()).restores
+  }
+
+  /** Whether `rewriteResponse` sets a session's last response (iOS/macOS 27). */
+  private async rewritesResponses() {
+    return (await this.able()).retexts
+  }
+
+  /** Whether `rewriteResponse` also takes out the prompt that response answered. */
+  private async removesAnsweredPrompts() {
+    return (await this.able()).removes
   }
   private readonly includeSchemaInPrompt: boolean | undefined
 
@@ -575,9 +633,26 @@ export class AfmTextAdapter extends BaseTextAdapter<
     for (const thread of all) this.close(thread)
     this.threads.clear()
     this.paused.clear()
+    this.destroyed += 1
     const listening = this.listening
     this.listening = undefined
     await listening?.then((handle) => handle.remove()).catch(() => undefined)
+  }
+
+  /**
+   * How many times `destroy()` has run. A step that began before the last one
+   * is over: a session it was still making ends as soon as it's made, and no
+   * response is asked of any session of its own (`alive`). Nothing would hear
+   * the response, and its stream would never end.
+   */
+  private destroyed = 0
+
+  /** Fails, as a closed session's response does, for a step that began before `destroy()` ran (`since`). */
+  private alive(since: number) {
+    if (this.destroyed !== since)
+      throw Object.assign(new Error("The session was closed"), {
+        code: "closed"
+      })
   }
 
   /** Routes the native events to their thread's response. Listens once, until `destroy()`. */
@@ -633,9 +708,11 @@ export class AfmTextAdapter extends BaseTextAdapter<
       written: "",
       waiting: new Set(),
       repaired: new Map(),
+      handed: new Map(),
       busy: true
     }
     const instructions = instructionsOf(options)
+    const since = this.destroyed
     await this.native.createSession({
       sessionId: thread.sessionId,
       ...(instructions && { instructions }),
@@ -652,7 +729,36 @@ export class AfmTextAdapter extends BaseTextAdapter<
         guardrails: this.guardrailsOf(options)
       })
     })
+    // A session made while `destroy()` ran isn't one it ended: it ends here.
+    if (this.destroyed !== since) {
+      void this.native
+        .deleteSession({ sessionId: thread.sessionId })
+        .catch(() => undefined)
+      this.alive(since)
+    }
     return thread
+  }
+
+  /** Moves a thread to a new native session holding `messages`, and ends the one it had. */
+  private async renew(
+    thread: Thread,
+    options: TextOptions<AfmTextModelOptions>,
+    messages: Array<NativeMessage>
+  ) {
+    const fresh = await this.open(
+      options,
+      offeredTools(options),
+      thread.settings,
+      messages
+    )
+    this.queues.delete(thread.sessionId)
+    thread.queue = undefined
+    void this.native
+      .deleteSession({ sessionId: thread.sessionId })
+      .catch(() => undefined)
+    thread.sessionId = fresh.sessionId
+    thread.turn = 0
+    thread.written = ""
   }
 
   /**
@@ -698,19 +804,11 @@ export class AfmTextAdapter extends BaseTextAdapter<
             !!m.toolCallId &&
             held.waiting.has(m.toolCallId)
         )
-      // A call whose control tokens came out is put in the session's conversation as the tool got it only
-      // where the response is ended at the calls (a thinking step's, see `stops`) by a native side that
-      // writes other arguments in. Elsewhere the session still holds the model's arguments: a new session
-      // holds the conversation as chat() has it.
+      // A call whose control tokens came out isn't resumed: the session holds the model's arguments, and a
+      // new session holds the conversation as chat() has it, with the arguments the tool got.
       const rewrites = [...held.waiting].some((id) => held.repaired.has(id))
-      // Held while the native side is asked, so that no other step takes the session meanwhile.
-      held.busy = true
-      const rewritten =
-        rewrites &&
-        !!thinkingOf(options, this.model) &&
-        !!held.thought &&
-        (await this.rewritesToolCalls())
-      if (results.length === held.waiting.size && (!rewrites || rewritten)) {
+      if (results.length === held.waiting.size && !rewrites) {
+        held.busy = true
         this.paused.delete(key)
         return {
           key,
@@ -721,7 +819,6 @@ export class AfmTextAdapter extends BaseTextAdapter<
         }
       }
       // Not resumed: the session is let go, and ended below.
-      held.busy = false
     }
     // A new message to the session's finished response.
     const last = options.messages.at(-1)
@@ -774,6 +871,8 @@ export class AfmTextAdapter extends BaseTextAdapter<
     const model = this.model
     const signal = signalOf(options)
     const timestamp = () => Date.now()
+    // Before the first event: a `destroy()` while the caller holds that event ends this step too (`alive`).
+    const since = this.destroyed
     yield {
       type: EventType.RUN_STARTED,
       runId,
@@ -790,15 +889,14 @@ export class AfmTextAdapter extends BaseTextAdapter<
     try {
       // A stopped request starts no native work (and one stopped meanwhile ends here).
       signal?.throwIfAborted()
+      this.alive(since)
       step = await this.begin(options)
       signal?.throwIfAborted()
-      const { thread, keys } = step
+      const { thread, keys, key } = step
       // A thinking step's draft: its tokens, and a tool call it ended with, read first below.
       let draftUsage: NativeUsage | undefined
       let first: NativeEvent | undefined
       const thinking = thinkingOf(options, model)
-      // Whether a response can be ended at its tool calls, for notes about their results.
-      const canStop = thinking ? await this.stopsAtToolCalls() : false
       const { temperature, maximumResponseTokens: max } =
         options.modelOptions ?? {}
       // A new message starts a new turn: nothing of an earlier turn's thinking is left to take out.
@@ -807,8 +905,10 @@ export class AfmTextAdapter extends BaseTextAdapter<
       const respond = async (
         prompt: string,
         tokens: number | undefined,
-        toolCallingMode: "required" | "disallowed" | undefined
+        toolCallingMode: "required" | "disallowed" | undefined,
+        schema?: NativeGenerationSchema
       ) => {
+        this.alive(since)
         const queue = new EventQueue()
         thread.turn += 1
         thread.written = ""
@@ -825,8 +925,11 @@ export class AfmTextAdapter extends BaseTextAdapter<
             ...(this.samplingOf(options) && {
               sampling: this.samplingOf(options)
             }),
-            ...(toolCallingMode && { toolCallingMode })
-          }
+            ...(toolCallingMode && { toolCallingMode }),
+            // The notes' schema stays out of the prompt (see `thinkingSchema`).
+            ...(schema && { includeSchemaInPrompt: false })
+          },
+          ...(schema && { schema })
         })
         return queue
       }
@@ -897,7 +1000,8 @@ export class AfmTextAdapter extends BaseTextAdapter<
       type Drafted = Extract<NativeEvent, { type: "done" | "toolCalls" }>
       /** A response read as notes: to its end, or to the tool calls it makes instead. */
       const readNotes = async function* (
-        queue: EventQueue
+        queue: EventQueue,
+        read: (text: string) => string = (text) => text
       ): AsyncGenerator<AdapterYieldChunk, Drafted> {
         let ended: Drafted | undefined
         try {
@@ -908,14 +1012,11 @@ export class AfmTextAdapter extends BaseTextAdapter<
               throw Object.assign(new Error(event.message), {
                 code: event.code
               })
-            else if (event.type === "stopped")
-              throw new Error(
-                "The notes' response was ended at tool calls nobody asked it to end at"
-              )
             else {
-              // Any of the notes not sent as deltas.
-              if (event.type === "done" && event.text.startsWith(notes))
-                yield* noteEvents(event.text.slice(notes.length))
+              // Any of the notes not sent as deltas (a schema's answer sends none: its notes are read out of it).
+              const text = event.type === "done" ? read(event.text) : ""
+              if (event.type === "done" && text.startsWith(notes))
+                yield* noteEvents(text.slice(notes.length))
               ended = event
             }
           }
@@ -929,92 +1030,176 @@ export class AfmTextAdapter extends BaseTextAdapter<
       // The budget caps the notes; `maximumResponseTokens` covers the notes and the reply together.
       const draftTokens = !thinking
         ? max
-        : thinking.budget === undefined
-          ? max
-          : max === undefined
-            ? thinking.budget
-            : Math.min(thinking.budget, max)
-      // Whether the notes and their prompt come back out of the session before the reply: where the session's
-      // own conversation can be changed (iOS/macOS 27), which keeps what it has read. Elsewhere they stay for
-      // the reply: taking them out would be another session, and AFM 2 Core (an iPad on iOS 26) did far worse
-      // handed its notes back in a prompt than left with them as its own turn (6 of 42 cases to 25).
+        : max === undefined
+          ? thinking.budget
+          : Math.min(thinking.budget, max)
+      // Which OS's wording the notes get (see reasoning.ts): iOS/macOS 27's, where the session's own
+      // conversation can be changed, or the one before it. On both the notes stay in the session for the reply,
+      // as its own turn, and the turn's clean-up takes them out once it's done.
       const takes = thinking ? await this.editsTranscript() : false
-      // A tool's results get notes where the turn began with them, in this session, and the native side can
-      // end the response that waits for the results at its calls: the notes are then a response of their own,
-      // as a message's are. (Handed back into the waiting response with the ask for notes after them, the
-      // results were just answered: a Mac's model wrote its answer as the notes 12 times in 12.)
-      const stops = !!step.results && !!thinking && !!thread.thought && canStop
       let drafted: Drafted | undefined
       let message: string | undefined
+      // Notes that used the cap up leave no reply. Their session holds the draft's prompt and the notes, and no
+      // reply to take them out around: it ends, as a failed step's does, and the next step starts anew.
+      const cutOff = (
+        used: NativeUsage | undefined
+      ): Array<AdapterYieldChunk> => {
+        this.close(thread)
+        if (this.threads.get(key) === thread) this.threads.delete(key)
+        if (this.paused.get(key) === thread) this.paused.delete(key)
+        discarded = true
+        // The step ends at its notes: every token it wrote is reasoning.
+        const usage =
+          used &&
+          ({
+            ...usageOf(used),
+            completionTokensDetails: { reasoningTokens: used.outputTokens }
+          } as TokenUsage)
+        return [
+          {
+            type: EventType.RUN_FINISHED,
+            runId,
+            threadId,
+            model,
+            timestamp: timestamp(),
+            finishReason: "length",
+            ...(usage && { usage })
+          }
+        ]
+      }
       if (step.results) {
-        if (stops && thread.thought) {
-          const ending = thread.queue as EventQueue
-          // A call whose control tokens came out is in the session's conversation as the tool got it.
-          const { repaired } = thread
-          const results = step.results.map((result) => {
-            const callId = result.toolCallId as string
-            const args = repaired.get(callId)
-            return {
-              callId,
-              output: contentText(result.content),
-              ...(args !== undefined && { arguments: args })
-            }
-          })
-          // Where the notes stayed in the session, so did the turn's asks. A native side that makes a new session
-          // here (before iOS/macOS 27) leaves them out of it: the user's message, then the notes and the calls.
-          const { prompts, message: asked } = thread.thought
-          const tidies = !takes && prompts > 0
-          await this.native.finishToolCalls?.({
-            sessionId: thread.sessionId,
-            results,
-            ...(tidies && {
-              prompts,
-              ...(asked !== undefined && { prompt: asked })
-            })
-          })
-          if (tidies) thread.thought.prompts = asked !== undefined ? 1 : 0
-          for (const result of results) {
-            thread.waiting.delete(result.callId)
-            repaired.delete(result.callId)
-          }
-          const ended = await ending.next(signal)
-          if (ended.type === "error")
-            throw Object.assign(new Error(ended.message), { code: ended.code })
-          if (ended.type !== "stopped")
-            throw new Error(
-              `The response went on (${ended.type}) instead of ending at its tool calls`
-            )
-          // The results are in the session's conversation, after the calls: the instruction alone asks about them.
-          drafted = yield* readNotes(
-            await respond(
-              draftPrompt(undefined, draftInstruction(options.messages, takes)),
-              draftTokens,
-              "disallowed"
-            )
+        // Notes about a tool's results are drafted in a session of their own, holding the conversation so far,
+        // and handed to the waiting response after the last result: it goes on from the results and the notes
+        // as it would from the results alone, and can still make another call (see reasoning.ts).
+        //
+        // With `maximumResponseTokens` the step writes no notes: the waiting response keeps the cap it started
+        // with, which can't be changed now, and the notes would be written on top of it.
+        let after = ""
+        if (thinking && max === undefined) {
+          const side = await this.open(
+            options,
+            offeredTools(options),
+            "",
+            toNativeMessages(options.messages)
           )
-        } else {
-          for (const result of step.results) {
-            const callId = result.toolCallId as string
-            thread.waiting.delete(callId)
-            await this.native.submitToolResult({
-              sessionId: thread.sessionId,
-              callId,
-              output: contentText(result.content)
+          try {
+            this.alive(since)
+            const queue = new EventQueue()
+            side.turn = 1
+            side.queue = queue
+            this.queues.set(side.sessionId, side)
+            await this.native.respond({
+              sessionId: side.sessionId,
+              turn: 1,
+              prompt: draftPrompt(
+                undefined,
+                draftInstruction(options.messages, takes)
+              ),
+              options: {
+                ...(temperature !== undefined && { temperature }),
+                ...(draftTokens !== undefined && {
+                  maximumResponseTokens: draftTokens
+                }),
+                ...(this.samplingOf(options) && {
+                  sampling: this.samplingOf(options)
+                }),
+                toolCallingMode: "disallowed"
+              }
             })
+            // A call the notes' response made all the same (before iOS/macOS 27 the framework can't be told
+            // not to) is left in that session: the waiting response gets the results alone.
+            const ended = yield* readNotes(queue)
+            draftUsage = ended.usage
+            if (ended.type === "done") after = handed(notes)
+          } catch (error) {
+            // Notes the guardrails refused, or cut off: the waiting response gets the results alone, and replies
+            // under its own guardrails. The tool has run, and its result isn't lost with the notes.
+            const code = (error as { code?: unknown }).code
+            if (code !== "guardrailViolation" && code !== "length") throw error
+          } finally {
+            this.close(side)
           }
+        }
+        for (const [index, result] of step.results.entries()) {
+          const callId = result.toolCallId as string
+          const output = contentText(result.content)
+          const notesAfter = after && index === step.results.length - 1
+          this.alive(since)
+          thread.waiting.delete(callId)
+          if (notesAfter) thread.handed.set(callId, output)
+          await this.native.submitToolResult({
+            sessionId: thread.sessionId,
+            callId,
+            output: notesAfter ? afterResults(output, after, takes) : output
+          })
         }
       } else if (!thinking) {
         await respond(step.prompt ?? "", max, toolCallingModeOf(options))
       } else {
         message = step.prompt || undefined
         thread.thought = { prompts: 0, message }
-        drafted = yield* readNotes(
-          await respond(
-            draftPrompt(message, draftInstruction(options.messages, takes)),
-            draftTokens,
-            "disallowed"
+        try {
+          // From iOS/macOS 27 the notes at a message are an answer to a schema, prompted with the message as it is
+          // (reasoning.ts). A conversation that ends in a tool's result has no message: its notes are asked about the
+          // results, in a prompt.
+          drafted =
+            takes && message !== undefined
+              ? yield* readNotes(
+                  await respond(
+                    message,
+                    draftTokens,
+                    "disallowed",
+                    thinkingSchema
+                  ),
+                  thinkingIn
+                )
+              : yield* readNotes(
+                  await respond(
+                    draftPrompt(
+                      message,
+                      draftInstruction(options.messages, takes)
+                    ),
+                    draftTokens,
+                    "disallowed"
+                  )
+                )
+        } catch (error) {
+          // Notes the guardrails refused, or a schema's answer cut off by the budget: the step goes on without
+          // them, as one without thinking, in a new session that holds the conversation as chat() has it. Asked
+          // in the session the notes failed in, the reply to a cut-off schema's answer wrote the schema out as
+          // its text (AFM 3 Core Advanced, a Mac: 5 times in 5), and once went on until the context was full.
+          //
+          // A cut-off answer used its cap, which counts against `maximumResponseTokens` like any notes. (The
+          // error carries no token counts, and a refusal's are counted as none.)
+          const code = (error as { code?: unknown }).code
+          if (code !== "guardrailViolation" && code !== "length") throw error
+          const left =
+            max === undefined
+              ? undefined
+              : max - (code === "length" ? (draftTokens ?? 0) : 0)
+          // The step's usage counts them too, as reasoning tokens: an estimate, the cap they reached.
+          if (code === "length" && draftTokens !== undefined)
+            draftUsage = {
+              inputTokens: 0,
+              outputTokens: draftTokens,
+              estimated: true
+            }
+          if (left !== undefined && left <= 0) {
+            yield* cutOff(draftUsage)
+            return
+          }
+          thread.thought = undefined
+          await this.renew(
+            thread,
+            options,
+            toNativeMessages(
+              options.messages.at(-1)?.role === "user"
+                ? options.messages.slice(0, -1)
+                : options.messages
+            )
           )
-        )
+          await respond(step.prompt ?? "", left, toolCallingModeOf(options))
+        }
       }
       if (drafted?.type === "toolCalls") {
         // A call the notes' response made all the same (before iOS/macOS 27 the framework can't be told not to) is the step's.
@@ -1026,39 +1211,35 @@ export class AfmTextAdapter extends BaseTextAdapter<
             ? undefined
             : max - (drafted.usage?.outputTokens ?? 0)
         if (left !== undefined && left <= 0) {
-          // Notes that used the cap up leave no reply. Their session holds the draft's instruction and the notes,
-          // and no reply to take them out around: it ends, as a failed step's does, and the next step starts anew.
-          this.close(thread)
-          if (this.threads.get(step.key) === thread)
-            this.threads.delete(step.key)
-          if (this.paused.get(step.key) === thread) this.paused.delete(step.key)
-          discarded = true
-          const usage = usageOf(drafted.usage)
-          yield {
-            type: EventType.RUN_FINISHED,
-            runId,
-            threadId,
-            model,
-            timestamp: timestamp(),
-            finishReason: "length",
-            ...(usage && { usage })
-          }
+          yield* cutOff(drafted.usage)
           return
         }
-        // The notes and their prompt come out, and the reply is to the message with the notes. Where they
-        // stay (see `takes`), the reply is asked for after them.
-        if (takes) {
-          await this.native.trimTranscript?.({
+        // The notes stay in the session as its own turn, and the reply is asked for after them. Taken out and
+        // handed back under the message, notes AFM 3 Core wrote from memory were trusted as facts, and AFM 2 Core
+        // (an iPad on iOS 26) did far worse with them handed back than left as its own turn (6 of 42 cases to 25).
+        //
+        // Notes that are a schema's answer sit in the session as its JSON, and the reply then wrote that JSON back
+        // (AFM 3 Core Advanced, a Mac: Lofi Agent's "hey!" and "thanks!" with no system prompt). They become the
+        // text they hold first, and the prompt they answered (the message) is taken out: the message then stands
+        // once in the conversation, after the notes, and asks for the reply (see reasoning.ts).
+        if (
+          takes &&
+          message !== undefined &&
+          this.native.rewriteResponse &&
+          (await this.rewritesResponses())
+        ) {
+          await this.native.rewriteResponse({
             sessionId: thread.sessionId,
-            entries: 2
+            text: notes
           })
-          if (thread.thought) thread.thought.prompts -= 1
+          // A native side that left the notes' prompt in (older than this adapter) has the message twice, as
+          // before, and both prompts are the turn's to take out.
+          if (thread.thought && (await this.removesAnsweredPrompts())) {
+            thread.thought.prompts -= 1
+            thread.thought.notes = 1
+          }
         }
-        await respond(
-          takes ? thoughtsPrompt(message, handed(notes)) : REPLY_PROMPT,
-          left,
-          toolCallingModeOf(options)
-        )
+        await respond(keptReply(message), left, toolCallingModeOf(options))
       }
 
       // This step's text (its assistant message), and the events that write it.
@@ -1154,20 +1335,47 @@ export class AfmTextAdapter extends BaseTextAdapter<
             ...keys,
             messageKey({ role: "assistant", content: text })
           ]
-          // A thinking turn's notes, out of the session's conversation: the message as the user sent it,
-          // then the reply. (A native side that can't leaves them in, as they were.)
-          if (thread.thought) {
-            const { prompts, message } = thread.thought
-            thread.thought = undefined
-            if (prompts > 0) {
-              await this.native
+          // A thinking turn's notes, out of the session's conversation: the message as the user sent it, the
+          // tool calls and their results as the tools gave them, then the reply. (A native side that can't
+          // take them out leaves them in, as they were.) Notes in a result that the native side can't put
+          // back, or a rewrite that fails, end the session: the next turn's reads the conversation as chat()
+          // has it, without them.
+          const {
+            prompts = 0,
+            message,
+            notes: before = 0
+          } = thread.thought ?? {}
+          let ends = false
+          const outputs = Object.fromEntries(thread.handed)
+          const handedSome = thread.handed.size > 0
+          thread.thought = undefined
+          thread.handed.clear()
+          // (A session no thread keeps ends with the step: nothing to take out of it. With `trimThinking` false
+          // they stay, and the turn stays cached.)
+          if (this.trimThinking && step.kept && (prompts > 0 || handedSome)) {
+            const rewritten =
+              (!handedSome || (await this.restoresToolOutputs())) &&
+              (await this.native
                 .rewriteTurn?.({
                   sessionId: thread.sessionId,
                   prompts,
-                  ...(message !== undefined && { prompt: message })
+                  ...(message !== undefined && { prompt: message }),
+                  ...(handedSome && { outputs }),
+                  ...(before > 0 && { notes: before })
                 })
-                ?.catch(() => undefined)
-            }
+                ?.then(
+                  () => true,
+                  () => false
+                ))
+            if (rewritten === false || (handedSome && !rewritten)) ends = true
+          }
+          if (ends && step.kept) {
+            this.close(thread)
+            if (this.threads.get(step.key) === thread)
+              this.threads.delete(step.key)
+            if (this.paused.get(step.key) === thread)
+              this.paused.delete(step.key)
+            discarded = true
           }
           const usage = thinkingUsageOf(draftUsage, event.usage)
           yield {
@@ -1180,10 +1388,6 @@ export class AfmTextAdapter extends BaseTextAdapter<
             ...(usage && { usage })
           }
           return
-        } else if (event.type === "stopped") {
-          throw new Error(
-            "The response was ended at tool calls nobody asked it to end at"
-          )
         } else {
           throw Object.assign(new Error(event.message), { code: event.code })
         }
@@ -1231,6 +1435,8 @@ export class AfmTextAdapter extends BaseTextAdapter<
     const { threadId } = chatOptions
     const messageId = nextId("msg")
     const model = this.model
+    // Before the first event, as in `chatStream`.
+    const since = this.destroyed
     yield {
       type: EventType.RUN_STARTED,
       runId,
@@ -1241,7 +1447,7 @@ export class AfmTextAdapter extends BaseTextAdapter<
     let result: StructuredOutputResult<unknown>
     try {
       // With reasoning, the working notes come first, as reasoning events.
-      result = yield* this.answerStructured(options)
+      result = yield* this.answerStructured(options, since)
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error)
       const own = (error as { code?: unknown } | undefined)?.code
@@ -1328,11 +1534,14 @@ export class AfmTextAdapter extends BaseTextAdapter<
    * answer's own and has no tools.
    */
   private async *answerStructured(
-    options: StructuredOutputOptions<AfmTextModelOptions>
+    options: StructuredOutputOptions<AfmTextModelOptions>,
+    // The `destroy()` count the step began at (`alive`): the caller's, where it gave an event out first.
+    since = this.destroyed
   ): AsyncGenerator<AdapterYieldChunk, StructuredOutputResult<unknown>> {
     const { chatOptions, outputSchema } = options
     const signal = signalOf(chatOptions)
     signal?.throwIfAborted()
+    this.alive(since)
     await this.listen()
     const model = this.model
     const last = chatOptions.messages.at(-1)
@@ -1355,6 +1564,7 @@ export class AfmTextAdapter extends BaseTextAdapter<
         tokens: number | undefined,
         schema?: ReturnType<typeof toNativeSchema>
       ) => {
+        this.alive(since)
         const queue = new EventQueue()
         thread.turn += 1
         thread.queue = queue
@@ -1388,11 +1598,7 @@ export class AfmTextAdapter extends BaseTextAdapter<
         const reasoningId = nextId("reasoning")
         // The budget caps the notes; `maximumResponseTokens` covers the notes and the answer together.
         const draftTokens =
-          thinking.budget === undefined
-            ? max
-            : max === undefined
-              ? thinking.budget
-              : Math.min(thinking.budget, max)
+          max === undefined ? thinking.budget : Math.min(thinking.budget, max)
         const queue = await respond(
           draftPrompt(message, answerInstruction(takes)),
           draftTokens
@@ -1510,7 +1716,8 @@ export class AfmTextAdapter extends BaseTextAdapter<
           whole,
           schema,
           left,
-          signal
+          signal,
+          since
         )
       }
       if (ended.type === "done") {
@@ -1536,7 +1743,8 @@ export class AfmTextAdapter extends BaseTextAdapter<
           whole,
           outputSchema,
           left,
-          signal
+          signal,
+          since
         )
         if (repair) {
           const usage = draft
@@ -1566,10 +1774,14 @@ export class AfmTextAdapter extends BaseTextAdapter<
     prompt: string,
     schema: ReturnType<typeof toNativeSchema>,
     tokens: number | undefined,
-    signal: AbortSignal | undefined
+    signal: AbortSignal | undefined,
+    since: number
   ): Promise<Ended> {
+    // The step's `destroy()` count (`alive`): none since, before the session and before its response.
+    this.alive(since)
     const thread = await this.open(chatOptions, [], "", earlier)
     try {
+      this.alive(since)
       const queue = new EventQueue()
       thread.turn = 1
       thread.queue = queue
@@ -1613,12 +1825,16 @@ export class AfmTextAdapter extends BaseTextAdapter<
     prompt: string,
     outputSchema: StructuredOutputOptions<AfmTextModelOptions>["outputSchema"],
     tokens: number | undefined,
-    signal: AbortSignal | undefined
+    signal: AbortSignal | undefined,
+    since: number
   ): Promise<{ data: unknown; usage: NativeUsage | undefined } | undefined> {
     const { temperature } = chatOptions.modelOptions ?? {}
     for (let attempt = 0; attempt < 2; attempt++) {
+      // The step's `destroy()` count (`alive`): none since, before each retry's session and its response.
+      this.alive(since)
       const thread = await this.open(chatOptions, [], "", earlier)
       try {
+        this.alive(since)
         const queue = new EventQueue()
         thread.turn = 1
         thread.queue = queue

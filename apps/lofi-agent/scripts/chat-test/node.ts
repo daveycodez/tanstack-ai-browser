@@ -7,10 +7,16 @@ import { appendFileSync, writeFileSync } from "node:fs"
 import { apfelText } from "@tanstack-ai-browser/apfel"
 
 import { run } from "./run"
+import type { Chat } from "./run"
 
-type Args = { out: string; requests: string; ask?: Array<string> }
+type Args = {
+  out: string
+  requests: string
+  ask?: Array<string>
+  chat?: Chat
+}
 
-export async function main({ out, requests, ask }: Args) {
+export async function main({ out, requests, ask, chat }: Args) {
   writeFileSync(requests, "")
   const realFetch = globalThis.fetch
   globalThis.fetch = async (input, init) => {
@@ -64,6 +70,7 @@ export async function main({ out, requests, ask }: Args) {
     name: "Apple Foundation Model",
     adapter: apfelText("apple-foundationmodel"),
     ask,
+    chat,
     progress: (line) => console.log(line)
   })
   writeFileSync(out, log)

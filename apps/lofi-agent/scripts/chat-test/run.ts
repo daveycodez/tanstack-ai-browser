@@ -2,7 +2,9 @@
  * The 7-turn chat test, without the UI: the app's own `chat()` setup (system
  * prompt, weather tool, location tool, Exa's MCP server, tool-result
  * compaction) driven by TanStack's ChatClient, as useChat drives it in the
- * page. The location tool answers Seattle. Runs in Node (node.ts) and in the
+ * page. The location tool answers Seattle. Two chats: `search`, with a web
+ * search whose results can fill a small model's context, and `weather`, with
+ * the app's own tools alone (no Exa), which always fits. Runs in Node (node.ts) and in the
  * browser (browser.ts); scripts/chat-test.mjs starts either.
  */
 import { chat } from "@tanstack/ai"
@@ -12,22 +14,59 @@ import type { UIMessage } from "@tanstack/ai-client"
 import { createMCPClient } from "@tanstack/ai-mcp"
 
 import { systemPromptSetting } from "#/lib/settings"
-import { describeLocation, locationToolDefinition } from "#/lib/location"
-import { weatherTool } from "#/lib/weather"
+import {
+  LOCATION_TOOL,
+  describeLocation,
+  locationToolDefinition
+} from "#/lib/location"
+import { WEATHER_TOOL, weatherTool } from "#/lib/weather"
 
 /**
- * The user's messages, the place each turn's weather must be for, and the
- * turns that need no tools.
+ * The user's messages, the places each turn's weather must be for (every one
+ * looked up, and none else), the turns whose place the location tool must
+ * give first (a weather call for Seattle without it is a guess), and the
+ * turns that need no tools. What's counted is the tools used: an answer's
+ * facts (which of two cities is warmer) aren't checked.
  */
-const TURNS: Array<{ text: string; weather?: string; noTools?: true }> = [
-  { text: "hey!", noTools: true },
-  { text: "What's the weather where I am?", weather: "Seattle" },
-  { text: "What do you think, is it a good day for a walk?" },
-  { text: "Any fun indoor events happening in Seattle this weekend?" },
-  { text: "How about the weather in Kyoto?", weather: "Kyoto" },
-  { text: "Honestly, which would you rather be in today?" },
-  { text: "thanks!", noTools: true }
-]
+type Turn = {
+  text: string
+  weather?: Array<string>
+  located?: true
+  noTools?: true
+}
+const CHATS: Record<Chat, Array<Turn>> = {
+  search: [
+    { text: "hey!", noTools: true },
+    {
+      text: "What's the weather where I am?",
+      weather: ["Seattle"],
+      located: true
+    },
+    { text: "What do you think, is it a good day for a walk?" },
+    { text: "Any fun indoor events happening in Seattle this weekend?" },
+    { text: "How about the weather in Kyoto?", weather: ["Kyoto"] },
+    { text: "Honestly, which would you rather be in today?" },
+    { text: "thanks!", noTools: true }
+  ],
+  weather: [
+    { text: "hey!", noTools: true },
+    {
+      text: "What's the weather where I am?",
+      weather: ["Seattle"],
+      located: true
+    },
+    { text: "What do you think, is it a good day for a walk?" },
+    { text: "How about the weather in Kyoto?", weather: ["Kyoto"] },
+    {
+      text: "And in Paris and London? Which of the two is warmer?",
+      weather: ["Paris", "London"]
+    },
+    { text: "Honestly, which of all these would you rather be in today?" },
+    { text: "thanks!", noTools: true }
+  ]
+}
+export type Chat = "search" | "weather"
+export const CHAT_NAMES = Object.keys(CHATS) as Array<Chat>
 
 const SEATTLE = {
   latitude: 47.61,
@@ -47,17 +86,33 @@ type Args = {
   progress?: (line: string) => void
   /** Messages to send instead of the 7-turn chat (no checks of place or tools). */
   ask?: Array<string>
+  /** Which 7-turn chat: `search` (the default) or `weather`. */
+  chat?: Chat
 }
 
 /** Runs the chat and returns its log as markdown. */
-export async function run({ name, adapter, reasoning, progress, ask }: Args) {
-  // Exa, as the app connects to it (src/lib/mcp.ts).
-  const exa = await createMCPClient({
-    transport: { type: "http", url: "https://mcp.exa.ai/mcp", headers: {} },
-    name: "lofi-agent",
-    prior: { kind: "legacy" },
-    needsApproval: (tool) => tool.annotations?.readOnlyHint !== true
-  })
+export async function run({
+  name,
+  adapter,
+  reasoning,
+  progress,
+  ask,
+  chat: which = "search"
+}: Args) {
+  // Exa, as the app connects to it (src/lib/mcp.ts), for the chat that searches.
+  const exa =
+    which === "search"
+      ? await createMCPClient({
+          transport: {
+            type: "http",
+            url: "https://mcp.exa.ai/mcp",
+            headers: {}
+          },
+          name: "lofi-agent",
+          prior: { kind: "legacy" },
+          needsApproval: (tool) => tool.annotations?.readOnlyHint !== true
+        })
+      : undefined
 
   // A run's error, which the client reports here rather than throwing.
   let runError: string | undefined
@@ -80,22 +135,31 @@ export async function run({ name, adapter, reasoning, progress, ask }: Args) {
         ...(params.resume && { resume: params.resume }),
         systemPrompts: [systemPromptSetting.get().trim()].filter(Boolean),
         tools: [weatherTool, locationToolDefinition],
-        mcp: { clients: [exa], connection: "keep-alive" },
+        ...(exa && { mcp: { clients: [exa], connection: "keep-alive" } }),
         ...(reasoning && { reasoning }),
         abortController
       })
     }),
-    tools: [locationToolDefinition.client(async () => describeLocation(SEATTLE))]
+    tools: [
+      locationToolDefinition.client(async () => describeLocation(SEATTLE))
+    ]
   })
 
   const log: Array<string> = [
-    `# ${name}: 7-turn chat (reasoning ${reasoning ?? "none"})`,
+    `# ${name}: 7-turn ${which} chat (reasoning ${reasoning ?? "none"})`,
     ""
   ]
   const summary: Array<string> = []
   let total = 0
-  const turns = ask?.length ? ask.map((text) => ({ text, weather: undefined, noTools: undefined })) : TURNS
-  for (const [i, { text, weather, noTools }] of turns.entries()) {
+  let full = false
+  const turns = ask?.length ? ask.map((text): Turn => ({ text })) : CHATS[which]
+  for (const [i, { text, weather, located, noTools }] of turns.entries()) {
+    if (full) {
+      // The conversation no longer fits the model's context: every later turn would end the same way.
+      summary.push(`| ${i + 1}. ${text} | — | skipped: context full | — |`)
+      progress?.(`turn ${i + 1}: skipped (context full)`)
+      continue
+    }
     const before = client.getMessages().length
     const started = Date.now()
     let error: string | undefined
@@ -111,16 +175,28 @@ export async function run({ name, adapter, reasoning, progress, ask }: Args) {
     total += seconds
     const added = client.getMessages().slice(before + 1)
     const { body, answer, calls } = describe(added)
-    const problems = check(answer, calls, error, weather)
-    if (noTools && calls.length) problems.push(`called ${calls.map((c) => c.name).join(", ")}`)
+    // A conversation past the model's context (a long tool result) isn't the model's failure: the turn and
+    // the rest of the run aren't counted.
+    full = !!error && CONTEXT_FULL.test(error)
+    const problems = full ? [] : check(answer, calls, error, weather, located)
+    if (!full && noTools && calls.length)
+      problems.push(`called ${calls.map((c) => c.name).join(", ")}`)
     summary.push(
-      `| ${i + 1}. ${text} | ${calls.map((c) => c.name).join(", ") || "—"} | ${problems.length ? `✗ ${problems.join("; ")}` : "✓"} | ${seconds} s |`
+      `| ${i + 1}. ${text} | ${calls.map((c) => c.name).join(", ") || "—"} | ${full ? "context full: not counted" : problems.length ? `✗ ${problems.join("; ")}` : "✓"} | ${seconds} s |`
     )
-    log.push(`## Turn ${i + 1} (${seconds} s)`, "", `**You:** ${text}`, "", ...body)
+    log.push(
+      `## Turn ${i + 1} (${seconds} s)`,
+      "",
+      `**You:** ${text}`,
+      "",
+      ...body
+    )
     if (error) log.push(`**Error:** ${error}`, "")
-    progress?.(`turn ${i + 1}: ${problems.length ? problems.join("; ") : "ok"} (${seconds} s)${error ? ` ${error}` : ""}`)
+    progress?.(
+      `turn ${i + 1}: ${full ? "context full (not counted)" : problems.length ? problems.join("; ") : "ok"} (${seconds} s)${error ? ` ${error}` : ""}`
+    )
   }
-  await exa.close?.()
+  await exa?.close?.()
 
   return [
     log[0],
@@ -135,19 +211,47 @@ export async function run({ name, adapter, reasoning, progress, ask }: Args) {
   ].join("\n")
 }
 
-type Call = { name: string; args: string; output?: unknown }
+/** An error that says the conversation is past the model's context window, as runtimes word it. */
+const CONTEXT_FULL =
+  /context (size|window)|maximum allowed is|exceeds the (maximum|max)|too many tokens/i
+
+/**
+ * A tool call. `at` is where it stands among the turn's parts, and `done` where its
+ * result does: a call made in a later model step stands after that result, and one
+ * made in the same step (a parallel batch) before it.
+ */
+type Call = {
+  name: string
+  args: string
+  output?: unknown
+  at: number
+  done?: number
+}
 
 /** A turn's messages as markdown, its answer, and its tool calls. */
 function describe(messages: Array<UIMessage>) {
   const body: Array<string> = []
   const calls: Array<Call> = []
+  const byId = new Map<string, Call>()
   let answer = ""
+  let at = 0
   for (const message of messages) {
     for (const part of message.parts) {
-      if (part.type === "thinking") {
+      at += 1
+      if (part.type === "tool-result") {
+        const call = byId.get(part.toolCallId)
+        if (call) call.done ??= at
+      } else if (part.type === "thinking") {
         body.push("**Notes:**", "", quote(part.content), "")
       } else if (part.type === "tool-call") {
-        calls.push({ name: part.name, args: part.arguments, output: part.output })
+        const call: Call = {
+          name: part.name,
+          args: part.arguments,
+          output: part.output,
+          at
+        }
+        calls.push(call)
+        byId.set(part.id, call)
         const output = JSON.stringify(part.output ?? "")
         body.push(
           `**Tool:** \`${part.name}\` \`${part.arguments}\` → ${output.slice(0, 160)}${output.length > 160 ? "…" : ""}`,
@@ -167,17 +271,32 @@ function check(
   answer: string,
   calls: Array<Call>,
   error?: string,
-  weather?: string
+  weather?: Array<string>,
+  located?: boolean
 ) {
   const problems: Array<string> = []
-  // The weather looked up must be for the place asked about, every time.
+  // The user's own place comes from the location tool: its answer, then, in a later step, the weather for it.
+  // A weather call in the same step as the location call named its city before the location was known.
+  if (located) {
+    const found = calls.find(
+      (call) =>
+        call.name === LOCATION_TOOL && !!call.output && call.done !== undefined
+    )
+    const looked = calls.find((call) => call.name === WEATHER_TOOL)
+    if (!found) problems.push("no location lookup")
+    else if (looked && looked.at < found.done!)
+      problems.push("weather before the location's answer")
+  }
+  // The weather looked up must be for each place asked about, and only those, every time.
   const places = calls
-    .filter((call) => call.name === "get_weather")
+    .filter((call) => call.name === WEATHER_TOOL)
     .map((call) => placeOf(call.output))
-  if (weather && !places.some((place) => place.includes(weather)))
-    problems.push(`no weather for ${weather}`)
+  for (const asked of weather ?? [])
+    if (!places.some((place) => place.includes(asked)))
+      problems.push(`no weather for ${asked}`)
   for (const place of places)
-    if (weather && !place.includes(weather)) problems.push(`weather for "${place}"`)
+    if (weather && !weather.some((asked) => place.includes(asked)))
+      problems.push(`weather for "${place}"`)
   if (error) problems.push("error")
   if (!answer.trim()) problems.push("no answer")
   if (/^\s*[{[]|"action"\s*:/.test(answer)) problems.push("JSON answer")
@@ -185,7 +304,11 @@ function check(
     problems.push("scaffolding")
   // An answer about writing notes is about the draft's instruction, not the
   // user. ("It also notes the parade" is fine.)
-  if (/working notes|(write|writing|wrote) (the |these |my |some )?notes|notes (for|to) (my|your)self|notes"? structure|own "?notes|notes for (responding|replying)/i.test(answer))
+  if (
+    /working notes|(write|writing|wrote) (the |these |my |some )?notes|notes (for|to) (my|your)self|notes"? structure|own "?notes|notes for (responding|replying)/i.test(
+      answer
+    )
+  )
     problems.push("answered the notes instruction")
   const seen = new Set<string>()
   for (const call of calls) {
