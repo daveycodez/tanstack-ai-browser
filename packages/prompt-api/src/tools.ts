@@ -6,6 +6,7 @@
  * back as JSON lines in that fence, results in a ```tool_result fence. The adapter reads calls out of the streamed text; `chat()` checks
  * them against the tools.
  */
+import { validateJsonSchema } from "@tanstack/ai"
 import type { ModelMessage, Tool } from "@tanstack/ai"
 
 /** A tool call read from the model's text. */
@@ -85,7 +86,7 @@ export function declaredArguments(
  * Nano (Chrome), its thinking off, wrote `lookup_mtg_cards_by_name` with `{}`
  * for "what does thoughtseize do?", though the schema required `card_names`.
  * Such a call would only be refused: the missing properties are asked for,
- * held to the schema (`fillingTool`, adapter.ts).
+ * held to the schema with the call's own values pinned (`pinnedTool`, adapter.ts).
  */
 export function missingRequired(
   tool: Pick<Tool, "inputSchema"> | undefined,
@@ -104,53 +105,47 @@ export function lacksRequired(
   return missingRequired(tool, args).length > 0
 }
 
-/** Schema keywords about a call's other properties, or how many it has: not for its missing ones alone. */
-const ABOUT_OTHER_PROPERTIES = new Set([
-  "patternProperties",
-  "dependentRequired",
-  "dependentSchemas",
-  "minProperties",
-  "maxProperties"
-])
-
 /**
- * The tool as asked for only the properties a call lacks (`missing`): its
- * schema with those properties alone, each as the tool declares it, all
- * required and no others allowed. The rest of the schema (`$defs`, say)
- * stays, for references in those properties. The model writes nothing the
- * call already has: asked for a whole call again, it rewrote a supplied
- * `deck` as well as the missing `count`.
+ * The tool as asked to fill in a call it already began: its schema whole,
+ * every rule and reference as it was, with the values the call has pinned
+ * (an `allOf` entry holding each to a `const` of its value). The model writes
+ * the missing properties and can't change the others: asked for the whole
+ * call again, it rewrote a supplied `deck` as well as the missing `count`.
+ * Narrowed to the missing properties alone, the schema broke a reference to
+ * a supplied property's schema, took the wrong branch of a condition on a
+ * supplied value, and lost the tool's `patternProperties`. Gemini Nano
+ * (Chrome 158) kept a pinned string in 4 of 4 answers where unpinned it wrote
+ * another, and pinned arrays and objects as given.
  */
-export function fillingTool<T extends Pick<Tool, "inputSchema">>(
+export function pinnedTool<T extends Pick<Tool, "inputSchema">>(
   tool: T,
-  missing: Array<string>
+  args: unknown
 ): T {
-  // Keywords about the other properties, or how many there are, don't apply to the missing ones alone.
-  const schema = Object.fromEntries(
-    Object.entries(tool.inputSchema ?? {}).filter(
-      ([key]) => !ABOUT_OTHER_PROPERTIES.has(key)
-    )
-  )
-  const declared = isObject(schema.properties) ? schema.properties : {}
+  if (!isObject(args) || Object.keys(args).length === 0) return tool
+  const schema = (tool.inputSchema ?? {
+    type: "object",
+    properties: {}
+  }) as Record<string, unknown>
+  const pins = {
+    properties: Object.fromEntries(
+      Object.entries(args).map(([key, value]) => [key, { const: value }])
+    ),
+    required: Object.keys(args)
+  }
   return {
     ...tool,
     inputSchema: {
       ...schema,
-      type: "object",
-      properties: Object.fromEntries(
-        missing.map((key) => [key, declared[key] ?? {}])
-      ),
-      required: missing,
-      additionalProperties: false
+      allOf: [...(Array.isArray(schema.allOf) ? schema.allOf : []), pins]
     }
   }
 }
 
 /**
  * A call's arguments with the `missing` properties filled from `asked` (what
- * the model wrote when asked for them alone, `fillingTool`), every property
- * the call had kept as it was. Undefined unless the result then has every
- * property the schema requires.
+ * the model wrote, held to `pinnedTool`), every property the call had kept as
+ * it was. Undefined unless the whole result passes the tool's schema, checked
+ * as `chat()` checks a tool's input (`validateJsonSchema`).
  */
 export function filledArguments(
   tool: Pick<Tool, "inputSchema">,
@@ -167,7 +162,11 @@ export function filledArguments(
     ),
     ...(isObject(args) ? args : {})
   }
-  return lacksRequired(tool, filled) ? undefined : filled
+  const checked = validateJsonSchema(
+    (tool.inputSchema ?? { type: "object", properties: {} }) as never,
+    filled
+  )
+  return checked.issues ? undefined : filled
 }
 
 /** Whether two JSON values are equal: objects whatever their keys' order, arrays in order. */

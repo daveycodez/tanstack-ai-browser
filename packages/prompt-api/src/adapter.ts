@@ -59,7 +59,7 @@ import { RUNAWAY_WHITESPACE, tokenCap, whitespaceRun } from "./runaway.js"
 import {
   DATA_KEYWORDS,
   filledArguments,
-  fillingTool,
+  pinnedTool,
   missingRequired,
   NAMED_SCHEMAS,
   toolCallReader,
@@ -921,9 +921,9 @@ export class PromptApiTextAdapter extends BaseTextAdapter<
    * that named its tool but couldn't be read. The tool stays the one the
    * model chose. Where only `missing` properties are asked for (a call
    * without notes that lacks what its schema requires), the ask is held to
-   * those alone (`fillingTool`), and the call keeps every property it had:
-   * it changes only where the filled arguments have all the schema
-   * requires (`filledArguments`). Returns the call (as it was where the ask
+   * the tool's whole schema with the call's own values pinned (`pinnedTool`),
+   * the call keeps every property it had, and it changes only where the
+   * filled arguments pass the schema (`filledArguments`). Returns the call (as it was where the ask
    * fails, runs away or reaches `max`), with what the ask wrote and the
    * pieces it took, a failed ask's too; an abort is thrown on.
    */
@@ -947,7 +947,7 @@ export class PromptApiTextAdapter extends BaseTextAdapter<
         plain,
         {
           responseConstraint: callConstraint([
-            missing ? fillingTool(tool, missing) : tool
+            missing ? pinnedTool(tool, call.arguments) : tool
           ]),
           omitResponseConstraintInput: true
         },

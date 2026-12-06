@@ -3,10 +3,10 @@ import { test } from "node:test"
 
 import {
   filledArguments,
-  fillingTool,
   lacksRequired,
   missingRequired,
   parseToolCall,
+  pinnedTool,
   toolCallFence,
   toolCallReader,
   toolResultFence,
@@ -49,62 +49,96 @@ test("a call lacks what its schema requires where a required property is missing
   assert.equal(lacksRequired(undefined, {}), false)
 })
 
-test("missing required properties are filled alone: the schema asks for only those, and every property the call had stays", () => {
+test("a call's missing properties are filled under its whole schema, its own values pinned; the result passes the schema or is nothing", () => {
   const edit = {
     name: "edit_deck",
     inputSchema: {
       type: "object",
       properties: {
         deck: { type: "string" },
-        count: { type: "integer" },
-        board: { $ref: "#/$defs/board" }
+        source: { type: "string", enum: ["main", "side"] },
+        // A missing property's schema is a supplied one's.
+        target: { $ref: "#/properties/source" }
       },
-      required: ["deck", "count", "board"],
+      // count's rule comes from patternProperties alone.
+      patternProperties: { "^count$": { type: "integer" } },
+      required: ["deck", "source", "target", "count"],
       additionalProperties: false,
-      patternProperties: { "^x-": { type: "string" } },
-      $defs: { board: { type: "string", enum: ["main", "side"] } }
+      // A condition on a supplied value.
+      if: { properties: { deck: { const: "Draft" } } },
+      then: { properties: { count: { maximum: 4 } } },
+      else: { properties: { count: { maximum: 100 } } }
     }
   }
-  assert.deepEqual(missingRequired(edit, { deck: "Draft" }), ["count", "board"])
-  assert.deepEqual(missingRequired(edit, "Draft"), ["deck", "count", "board"])
-  assert.deepEqual(
-    missingRequired(edit, { deck: "D", count: 1, board: "main" }),
-    []
-  )
+  const given = { deck: "Draft", source: "main" }
+  const missing = ["target", "count"]
+  assert.deepEqual(missingRequired(edit, given), missing)
+  assert.deepEqual(missingRequired(edit, "Draft"), [
+    "deck",
+    "source",
+    "target",
+    "count"
+  ])
 
-  // Only the missing properties, as declared, all required; the $defs they reach stay.
-  assert.deepEqual(fillingTool(edit, ["count", "board"]), {
+  // The schema whole, with an entry holding the supplied values to themselves.
+  assert.deepEqual(pinnedTool(edit, given), {
     name: "edit_deck",
     inputSchema: {
-      type: "object",
-      properties: {
-        count: { type: "integer" },
-        board: { $ref: "#/$defs/board" }
-      },
-      required: ["count", "board"],
-      additionalProperties: false,
-      $defs: { board: { type: "string", enum: ["main", "side"] } }
+      ...edit.inputSchema,
+      allOf: [
+        {
+          properties: { deck: { const: "Draft" }, source: { const: "main" } },
+          required: ["deck", "source"]
+        }
+      ]
     }
   })
+  // A tool's own allOf stays, the pins after it; nothing supplied, nothing pinned.
+  const withAllOf = {
+    inputSchema: { type: "object", allOf: [{ required: ["a"] }] }
+  }
+  assert.deepEqual(
+    pinnedTool(withAllOf, { a: [1, { b: 2 }] }).inputSchema.allOf,
+    [
+      { required: ["a"] },
+      { properties: { a: { const: [1, { b: 2 }] } }, required: ["a"] }
+    ]
+  )
+  assert.equal(pinnedTool(edit, {}), edit)
+  assert.equal(pinnedTool(edit, "Draft"), edit)
 
-  // The call's own deck stays, whatever the answer says; only what was missing is taken.
+  // The supplied values stay, whatever the answer says; only what was missing is taken.
   assert.deepEqual(
     filledArguments(
       edit,
-      { deck: "Draft" },
-      { deck: "Published", count: 1, board: "main" },
-      ["count", "board"]
+      given,
+      { deck: "Published", source: "side", target: "side", count: 3 },
+      missing
     ),
-    { deck: "Draft", count: 1, board: "main" }
+    { deck: "Draft", source: "main", target: "side", count: 3 }
   )
-  // Still lacking a required property, or not an object: nothing.
-  assert.equal(
-    filledArguments(edit, { deck: "Draft" }, { count: 1 }, ["count", "board"]),
-    undefined
-  )
-  assert.equal(
-    filledArguments(edit, { deck: "Draft" }, "1", ["count", "board"]),
-    undefined
+  // The whole result is checked: the $ref, the condition's branch for "Draft", patternProperties.
+  for (const asked of [
+    { target: "elsewhere", count: 3 },
+    { target: "side", count: 50 },
+    { target: "side", count: "five" },
+    { target: "side" },
+    "3"
+  ])
+    assert.equal(
+      filledArguments(edit, given, asked, missing),
+      undefined,
+      JSON.stringify(asked)
+    )
+  // Under "Published", the other branch: 50 passes.
+  assert.deepEqual(
+    filledArguments(
+      edit,
+      { deck: "Published", source: "main" },
+      { target: "side", count: 50 },
+      missing
+    ),
+    { deck: "Published", source: "main", target: "side", count: 50 }
   )
 })
 

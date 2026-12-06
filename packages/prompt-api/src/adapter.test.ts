@@ -3302,9 +3302,9 @@ const draftOnly =
   '```tool_call\n{"name": "edit_deck", "arguments": {"deck": "Draft"}}\n```'
 const useDraft = [{ role: "user", content: "Use Draft. Add one." }]
 
-test("a call that lacks required properties is asked for those alone; every property it had stays as written", async () => {
+test("a call that lacks required properties is asked to fill them under its whole schema, its own values pinned; it keeps them, and goes as written unless the result passes the schema", async () => {
   control.pieces = [draftOnly]
-  // Asked for the count, the answer also names another deck: only the count is taken.
+  // The answer names another deck: only the missing count is taken.
   control.answer = JSON.stringify({
     name: "edit_deck",
     arguments: { deck: "Published", count: 1 }
@@ -3319,27 +3319,31 @@ test("a call that lacks required properties is asked for those alone; every prop
     callTo({
       name: "edit_deck",
       inputSchema: {
-        type: "object",
-        properties: { count: { type: "integer" } },
-        required: ["count"],
-        additionalProperties: false
+        ...editDeck.inputSchema,
+        allOf: [
+          { properties: { deck: { const: "Draft" } }, required: ["deck"] }
+        ]
       }
     })
   )
 
-  // An answer that still leaves a required property out changes nothing: the call goes as written.
-  Object.assign(control, {
-    prompts: [],
-    answer: JSON.stringify({ name: "edit_deck", arguments: { note: "x" } })
-  })
-  const unfilled = await run({
-    tools: [editDeck],
-    messages: useDraft,
-    threadId: "unfilled"
-  })
-  assert.deepEqual(unfilled.find((c) => c.type === "TOOL_CALL_END")?.input, {
-    deck: "Draft"
-  })
+  // A filled count the schema refuses, or none: the call goes as written.
+  for (const args of [{ deck: "Draft", count: "one" }, { note: "x" }]) {
+    Object.assign(control, {
+      prompts: [],
+      answer: JSON.stringify({ name: "edit_deck", arguments: args })
+    })
+    const unfilled = await run({
+      tools: [editDeck],
+      messages: useDraft,
+      threadId: JSON.stringify(args)
+    })
+    assert.deepEqual(
+      unfilled.find((c) => c.type === "TOOL_CALL_END")?.input,
+      { deck: "Draft" },
+      JSON.stringify(args)
+    )
+  }
 })
 
 test("an argument ask that fails after a piece leaves the call as written, and its piece counts in the step's completion tokens", async () => {
