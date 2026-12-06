@@ -16,6 +16,7 @@ public class AfmPlugin: CAPPlugin, CAPBridgedPlugin {
         CAPPluginMethod(name: "submitToolResult", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "trimTranscript", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "rewriteTurn", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "rewriteResponse", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "cancel", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "deleteSession", returnType: CAPPluginReturnPromise)
     ]
@@ -69,6 +70,11 @@ public class AfmPlugin: CAPPlugin, CAPBridgedPlugin {
     @objc func rewriteTurn(_ call: CAPPluginCall) {
         guard #available(iOS 26.0, *) else { return unsupported(call) }
         perform(call) { try self.afm.rewriteTurn($0) }
+    }
+
+    @objc func rewriteResponse(_ call: CAPPluginCall) {
+        guard #available(iOS 26.0, *) else { return unsupported(call) }
+        perform(call) { try self.afm.rewriteResponse($0) }
     }
 
     @objc func cancel(_ call: CAPPluginCall) {

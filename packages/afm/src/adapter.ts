@@ -50,6 +50,7 @@ import type {
   AfmNative,
   AfmSampling,
   NativeEvent,
+  NativeGenerationSchema,
   NativeMessage,
   NativeUsage,
   UnavailableReason
@@ -61,6 +62,8 @@ import {
   draftPrompt,
   keptReply,
   REPLY_PROMPT,
+  thinkingIn,
+  thinkingSchema,
   thoughtsPrompt
 } from "./reasoning.js"
 import { answerIn, jsonAsk, underLabel } from "./repair.js"
@@ -184,6 +187,8 @@ type Thread = {
     prompts: number
     message: string | undefined
   }
+  /** Whether this turn's notes at its message were refused (the session ends with the turn). */
+  unthought?: boolean
   /** Calls waiting for results whose control tokens came out: their arguments as `chat()` got them, by call id. */
   repaired: Map<string, string>
   /**
@@ -279,9 +284,22 @@ const thinkingUsageOf = (
 }
 
 /**
+ * The notes' budget when `reasoning` gives none. At times a schema's answer
+ * stops growing partway through its text while the model goes on using
+ * tokens, until the 8,192-token context is full (AFM 3 Core Advanced, a Mac:
+ * Lofi Agent's weather chat, 3 of about 100 runs, 3 to 4 minutes each). Each
+ * stood in a sentence saying it has no preferences of its own ("As an AI, I
+ * don't experience emotions or preferences, so I can't "). Asked for
+ * notes on that chat's sixth message 40 times, it did so 3 times, and the cap
+ * ended each in about 38 seconds as cut off: the step replies without them.
+ */
+const NOTES_TOKENS = 2048
+
+/**
  * A step's thinking, for `reasoning: "high"` (any level of thinking is the
- * model's one): its token budget, if it has one. Undefined for a step that
- * doesn't think: reasoning off or none, or a budget of no tokens.
+ * model's one): its token budget, `NOTES_TOKENS` if it gives none. Undefined
+ * for a step that doesn't think: reasoning off or none, or a budget of no
+ * tokens.
  */
 function thinkingOf(
   options: TextOptions<AfmTextModelOptions>,
@@ -294,7 +312,7 @@ function thinkingOf(
   if (reasoning?.level !== "high") return undefined
   if (reasoning.budgetTokens !== undefined && reasoning.budgetTokens <= 0)
     return undefined
-  return { budget: reasoning.budgetTokens }
+  return { budget: reasoning.budgetTokens ?? NOTES_TOKENS }
 }
 
 let ids = 0
@@ -466,14 +484,16 @@ export class AfmTextAdapter extends BaseTextAdapter<
   private readonly trimThinking: boolean
 
   private readonly sampling: AfmSampling | undefined
-  private abilities: Promise<{ edits: boolean; restores: boolean }> | undefined
+  private abilities:
+    Promise<{ edits: boolean; restores: boolean; retexts: boolean }> | undefined
 
   /** What the native side can do to a session's conversation, asked once. */
   private able() {
     const trims = typeof this.native.trimTranscript === "function"
     const rewrites = typeof this.native.rewriteTurn === "function"
+    const retexts = typeof this.native.rewriteResponse === "function"
     return (this.abilities ??=
-      trims || rewrites
+      trims || rewrites || retexts
         ? this.native
             .availability(
               this.guardrails ? { guardrails: this.guardrails } : undefined
@@ -481,11 +501,15 @@ export class AfmTextAdapter extends BaseTextAdapter<
             .then(
               (answer) => ({
                 edits: trims && answer.editsTranscript === true,
-                restores: rewrites && answer.rewritesToolOutputs === true
+                restores: rewrites && answer.rewritesToolOutputs === true,
+                retexts:
+                  retexts &&
+                  answer.editsTranscript === true &&
+                  answer.rewritesResponses === true
               }),
-              () => ({ edits: false, restores: false })
+              () => ({ edits: false, restores: false, retexts: false })
             )
-        : Promise.resolve({ edits: false, restores: false }))
+        : Promise.resolve({ edits: false, restores: false, retexts: false }))
   }
 
   /** Whether the native side takes entries back out of a session's own conversation (iOS/macOS 27). */
@@ -496,6 +520,11 @@ export class AfmTextAdapter extends BaseTextAdapter<
   /** Whether `rewriteTurn` puts a tool's output back in its result's place (`outputs`). */
   private async restoresToolOutputs() {
     return (await this.able()).restores
+  }
+
+  /** Whether `rewriteResponse` sets a session's last response (iOS/macOS 27). */
+  private async rewritesResponses() {
+    return (await this.able()).retexts
   }
   private readonly includeSchemaInPrompt: boolean | undefined
 
@@ -807,7 +836,8 @@ export class AfmTextAdapter extends BaseTextAdapter<
       const respond = async (
         prompt: string,
         tokens: number | undefined,
-        toolCallingMode: "required" | "disallowed" | undefined
+        toolCallingMode: "required" | "disallowed" | undefined,
+        schema?: NativeGenerationSchema
       ) => {
         const queue = new EventQueue()
         thread.turn += 1
@@ -826,7 +856,8 @@ export class AfmTextAdapter extends BaseTextAdapter<
               sampling: this.samplingOf(options)
             }),
             ...(toolCallingMode && { toolCallingMode })
-          }
+          },
+          ...(schema && { schema })
         })
         return queue
       }
@@ -897,7 +928,8 @@ export class AfmTextAdapter extends BaseTextAdapter<
       type Drafted = Extract<NativeEvent, { type: "done" | "toolCalls" }>
       /** A response read as notes: to its end, or to the tool calls it makes instead. */
       const readNotes = async function* (
-        queue: EventQueue
+        queue: EventQueue,
+        read: (text: string) => string = (text) => text
       ): AsyncGenerator<AdapterYieldChunk, Drafted> {
         let ended: Drafted | undefined
         try {
@@ -909,9 +941,10 @@ export class AfmTextAdapter extends BaseTextAdapter<
                 code: event.code
               })
             else {
-              // Any of the notes not sent as deltas.
-              if (event.type === "done" && event.text.startsWith(notes))
-                yield* noteEvents(event.text.slice(notes.length))
+              // Any of the notes not sent as deltas (a schema's answer sends none: its notes are read out of it).
+              const text = event.type === "done" ? read(event.text) : ""
+              if (event.type === "done" && text.startsWith(notes))
+                yield* noteEvents(text.slice(notes.length))
               ended = event
             }
           }
@@ -925,11 +958,9 @@ export class AfmTextAdapter extends BaseTextAdapter<
       // The budget caps the notes; `maximumResponseTokens` covers the notes and the reply together.
       const draftTokens = !thinking
         ? max
-        : thinking.budget === undefined
-          ? max
-          : max === undefined
-            ? thinking.budget
-            : Math.min(thinking.budget, max)
+        : max === undefined
+          ? thinking.budget
+          : Math.min(thinking.budget, max)
       // Which OS's wording the notes get (see reasoning.ts): iOS/macOS 27's, where the session's own
       // conversation can be changed, or the one before it. On both the notes stay in the session for the reply,
       // as its own turn, and the turn's clean-up takes them out once it's done.
@@ -997,13 +1028,41 @@ export class AfmTextAdapter extends BaseTextAdapter<
       } else {
         message = step.prompt || undefined
         thread.thought = { prompts: 0, message }
-        drafted = yield* readNotes(
-          await respond(
-            draftPrompt(message, draftInstruction(options.messages, takes)),
-            draftTokens,
-            "disallowed"
-          )
-        )
+        try {
+          // From iOS/macOS 27 the notes at a message are an answer to a schema, prompted with the message as it is
+          // (reasoning.ts). A conversation that ends in a tool's result has no message: its notes are asked about the
+          // results, in a prompt.
+          drafted =
+            takes && message !== undefined
+              ? yield* readNotes(
+                  await respond(
+                    message,
+                    draftTokens,
+                    "disallowed",
+                    thinkingSchema
+                  ),
+                  thinkingIn
+                )
+              : yield* readNotes(
+                  await respond(
+                    draftPrompt(
+                      message,
+                      draftInstruction(options.messages, takes)
+                    ),
+                    draftTokens,
+                    "disallowed"
+                  )
+                )
+        } catch (error) {
+          // Notes the guardrails refused, or a schema's answer cut off by the budget: the step goes on without
+          // them, as one without thinking. What the failed ask left in the session isn't known, so the session
+          // ends with the turn, and the next turn's reads the conversation as chat() has it.
+          const code = (error as { code?: unknown }).code
+          if (code !== "guardrailViolation" && code !== "length") throw error
+          thread.thought = undefined
+          thread.unthought = true
+          await respond(step.prompt ?? "", max, toolCallingModeOf(options))
+        }
       }
       if (drafted?.type === "toolCalls") {
         // A call the notes' response made all the same (before iOS/macOS 27 the framework can't be told not to) is the step's.
@@ -1037,6 +1096,15 @@ export class AfmTextAdapter extends BaseTextAdapter<
         // The notes stay in the session as its own turn, and the reply is asked for after them. Taken out and
         // handed back under the message, notes AFM 3 Core wrote from memory were trusted as facts, and AFM 2 Core
         // (an iPad on iOS 26) did far worse with them handed back than left as its own turn (6 of 42 cases to 25).
+        //
+        // Notes that are a schema's answer sit in the session as its JSON, and the reply then wrote that JSON back
+        // (AFM 3 Core Advanced, a Mac: Lofi Agent's "hey!" and "thanks!" with no system prompt). They become the
+        // text they hold first.
+        if (takes && message !== undefined && (await this.rewritesResponses()))
+          await this.native.rewriteResponse?.({
+            sessionId: thread.sessionId,
+            text: notes
+          })
         await respond(keptReply(message), left, toolCallingModeOf(options))
       }
 
@@ -1139,6 +1207,9 @@ export class AfmTextAdapter extends BaseTextAdapter<
           // back, or a rewrite that fails, end the session: the next turn's reads the conversation as chat()
           // has it, without them.
           const { prompts = 0, message } = thread.thought ?? {}
+          // Notes that were refused (see the notes at a message) end the session too.
+          let ends = thread.unthought
+          thread.unthought = false
           const outputs = Object.fromEntries(thread.handed)
           const handedSome = thread.handed.size > 0
           thread.thought = undefined
@@ -1159,14 +1230,15 @@ export class AfmTextAdapter extends BaseTextAdapter<
                   () => true,
                   () => false
                 ))
-            if (rewritten === false || (handedSome && !rewritten)) {
-              this.close(thread)
-              if (this.threads.get(step.key) === thread)
-                this.threads.delete(step.key)
-              if (this.paused.get(step.key) === thread)
-                this.paused.delete(step.key)
-              discarded = true
-            }
+            if (rewritten === false || (handedSome && !rewritten)) ends = true
+          }
+          if (ends && step.kept) {
+            this.close(thread)
+            if (this.threads.get(step.key) === thread)
+              this.threads.delete(step.key)
+            if (this.paused.get(step.key) === thread)
+              this.paused.delete(step.key)
+            discarded = true
           }
           const usage = thinkingUsageOf(draftUsage, event.usage)
           yield {
@@ -1383,11 +1455,7 @@ export class AfmTextAdapter extends BaseTextAdapter<
         const reasoningId = nextId("reasoning")
         // The budget caps the notes; `maximumResponseTokens` covers the notes and the answer together.
         const draftTokens =
-          thinking.budget === undefined
-            ? max
-            : max === undefined
-              ? thinking.budget
-              : Math.min(thinking.budget, max)
+          max === undefined ? thinking.budget : Math.min(thinking.budget, max)
         const queue = await respond(
           draftPrompt(message, answerInstruction(takes)),
           draftTokens

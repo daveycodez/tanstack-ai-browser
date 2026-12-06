@@ -80,6 +80,8 @@ public final class AfmBridge: @unchecked Sendable {
         if #available(iOS 27.0, macOS 27.0, *) { result["editsTranscript"] = true }
         // `rewriteTurn` puts a tool's output back in its result's place (`outputs`).
         result["rewritesToolOutputs"] = true
+        // `rewriteResponse` sets a session's last response.
+        result["rewritesResponses"] = true
         if result["available"] as? Bool == true { result.merge(variant()) { _, new in new } }
         return result
     }
@@ -188,6 +190,13 @@ public final class AfmBridge: @unchecked Sendable {
     public func rewriteTurn(_ options: [String: Any]) throws {
         let outputs = options["outputs"] as? [String: String] ?? [:]
         try session(options).rewriteTurn(prompts: (options["prompts"] as? NSNumber)?.intValue ?? 1, prompt: options["prompt"] as? String, outputs: outputs)
+    }
+
+    /// A session's last response becomes `text` (`sessionId`, `text`), and the prompt it
+    /// answers asks for no schema, between responses (see `BridgeSession.setTranscript`):
+    /// a structured answer, as the text it holds.
+    public func rewriteResponse(_ options: [String: Any]) throws {
+        try session(options).rewriteResponse(options["text"] as? String ?? "")
     }
 
     /// A tool's result (`sessionId`, `callId`, `output`): the waiting call returns it.
@@ -426,6 +435,22 @@ final class BridgeSession: @unchecked Sendable {
     func trim(_ count: Int) throws {
         guard count > 0 else { return }
         try setTranscript(Array(session.transcript.dropLast(count)))
+    }
+
+    /// The transcript's last response becomes `text` (see `AfmBridge.rewriteResponse`).
+    func rewriteResponse(_ text: String) throws {
+        var entries = Array(session.transcript)
+        guard let index = entries.indices.last(where: { if case .response = entries[$0] { true } else { false } }) else {
+            throw Schema.Unsupported(description: "Session \(id)'s transcript has no response")
+        }
+        entries[index] = .response(Transcript.Response(assetIDs: [], segments: Conversation.segments(text)))
+        // The prompt it answers loses the schema it asked for: left in, the next response wrote the schema's
+        // shape out as its text.
+        if let at = entries[..<index].indices.last(where: { if case .prompt = entries[$0] { true } else { false } }),
+           case .prompt(let prompt) = entries[at] {
+            entries[at] = .prompt(Transcript.Prompt(segments: prompt.segments))
+        }
+        try setTranscript(entries)
     }
 
     /// A thinking turn's entries, from its first prompt (the `count`-th last), become a

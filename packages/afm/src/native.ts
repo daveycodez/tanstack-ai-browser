@@ -32,6 +32,8 @@ export type NativeAvailability = {
   editsTranscript?: boolean
   /** Whether `rewriteTurn` puts a tool's output back in its result's place (`outputs`). */
   rewritesToolOutputs?: boolean
+  /** Whether the native side has `rewriteResponse`. */
+  rewritesResponses?: boolean
 }
 
 /**
@@ -194,6 +196,12 @@ export interface AfmNative {
     prompt?: string
     outputs?: Record<string, string>
   }): Promise<void>
+  /**
+   * A session's last response becomes `text`, and the prompt it answers asks for no
+   * schema, between responses: a structured answer, as the text it holds. Not in every
+   * host's native side.
+   */
+  rewriteResponse?(options: { sessionId: string; text: string }): Promise<void>
   /** A tool's result: the session's waiting call returns it, and the response goes on. */
   submitToolResult(options: {
     sessionId: string
@@ -237,6 +245,8 @@ export const Afm: AfmNative = {
     (await capacitor()).plugin.trimTranscript?.(options),
   rewriteTurn: async (options) =>
     (await capacitor()).plugin.rewriteTurn?.(options),
+  rewriteResponse: async (options) =>
+    (await capacitor()).plugin.rewriteResponse?.(options),
   cancel: async (options) => (await capacitor()).plugin.cancel(options),
   deleteSession: async (options) =>
     (await capacitor()).plugin.deleteSession(options),

@@ -5,7 +5,9 @@
  * model's. A turn thinks at the user's message, and again at each tool's
  * results:
  *
- * - At the message, `draftPrompt` asks the thread's own session for the notes.
+ * - At the message, the thread's own session drafts them: from iOS/macOS 27
+ *   as an answer to `thinkingSchema`, prompted with the message as it is;
+ *   before, asked in `draftPrompt`'s prompt.
  * - At a tool's results, a session of their own drafts them: one made for
  *   them, holding the conversation so far. They're then handed to the response
  *   that waits for the results, after the last one (`afterResults`). It goes
@@ -56,29 +58,22 @@
  * without `rewriteTurn` leaves the notes at a message in its conversation.
  */
 import type { ModelMessage } from "@tanstack/ai"
+import type { NativeGenerationSchema } from "./native.js"
 
 /**
- * What asks for the notes (`draftPrompt` puts it in the notes' prompt): at a
- * message, about the message below it; after a tool's results, about the
- * results above it (asked about the message again, the model plans the call
- * it has just made).
+ * What asks for the notes in a prompt (`draftPrompt` puts it there): after a
+ * tool's results, about the results above it (asked about the message again,
+ * the model plans the call it has just made), and before iOS/macOS 27 at a
+ * message too, about the message below it. From 27 the notes at a message are
+ * an answer to `thinkingSchema` instead.
  *
- * At a message there are two wordings, by what the OS runs: from iOS/macOS
- * 27 (`edits`: the session's transcript can be changed) the models are AFM
- * 3's, and before it AFM 2 Core's.
- *
- * AFM 3's ask, at a message, is a sentence or two on what the model will do
- * about it, and whether that takes a tool or just a reply. Asked instead
- * "will you answer directly or call a tool?" (AFM 2 Core's ask), AFM 3 Core
- * (an iPhone) took "can you add one?" for a question to answer, and added
- * nothing in 4 of 8; asked this way, 0 of 10. Asked "which tools, if any, will
- * you call for it?", it missed 3 of 8, and asked how it would reply, "with
- * words alone or by calling a tool first", it called tools to "Hi" in 6 of 10.
- * After a tool's results AFM 3's ask is what the results say, and whether to
- * answer now or call another tool.
+ * After a tool's results there are two wordings, by what the OS runs: from
+ * iOS/macOS 27 (`edits`: the session's transcript can be changed) the models
+ * are AFM 3's, and before it AFM 2 Core's. AFM 3's ask is what the results
+ * say, and whether to answer now or call another tool.
  *
  * AFM 2 Core's ask is for a sentence or two of thinking: what the user wants
- * and whether it will answer directly or call a tool, and after a tool's
+ * and what answering it would take, and after a tool's
  * results what they tell it and whether it will answer now. Asked to "write
  * notes for yourself, not to the user", it wrote about the asking: about 3 of
  * every 10 notes (25 of 95, 33 of 111 and 31 of 108, over three runs of its 42
@@ -92,13 +87,71 @@ export function draftInstruction(
   messages: ReadonlyArray<ModelMessage>,
   edits: boolean
 ): string {
-  const afterTool = messages.at(-1)?.role === "tool"
-  if (edits) return afterTool ? AFTER_TOOL_INSTRUCTION : MESSAGE_INSTRUCTION
-  return afterTool ? KEPT_AFTER_TOOL_INSTRUCTION : KEPT_MESSAGE_INSTRUCTION
+  if (messages.at(-1)?.role !== "tool") return KEPT_MESSAGE_INSTRUCTION
+  return edits ? AFTER_TOOL_INSTRUCTION : KEPT_AFTER_TOOL_INSTRUCTION
 }
 
-const MESSAGE_INSTRUCTION =
-  "Before replying to the user's message below, think it through in a sentence or two: what will you do about it, and does that take a tool or just a reply? Write only that. Don't call tools or write the reply yet."
+/**
+ * From iOS/macOS 27, the notes at a message are generated to a schema: the
+ * prompt is the user's message as it is, in its place in the conversation,
+ * and the notes are the one field of the answer, whose description asks for
+ * them (`thinkingIn` reads them out of it).
+ *
+ * Asked in a prompt, above the message under "Message:", AFM 3 Core (an
+ * iPhone 16 Pro Max on iOS 27) wrote its notes in the voice of the app's
+ * replies, and lost what the message meant in the conversation: after asking
+ * what a card does, "can you add one?" got notes about "a new enchantment",
+ * and it added another card in 3 of 10 and 2 of 8 turns where, with thinking
+ * off, it added the card 20 times in 20. Asked through the field, its notes
+ * said what the user wanted ("The player wants to add one copy of
+ * Thoughtseize. This requires searching for the card and then adding it to
+ * the mainboard."), and it added the card 10 times in 10. With the message
+ * first and the ask under it in the prompt, it took the ask for the user's
+ * request: to "Hi" it searched for cards and added them. Asked "what will you
+ * do about it" through the field, it found work to do for a greeting; asked
+ * also to go "by the conversation so far", it read the schema as the user
+ * asking for JSON.
+ *
+ * AFM 3 Core Advanced (a Mac on macOS 27) read notes that named the next step
+ * ("I'll add the card to the mainboard") as done, and the reply said so
+ * without the call: told the notes are a plan, it added a card it was asked
+ * to add 10 times in 10, and 4 in 10 without, run by run in turn.
+ *
+ * The schema is shown in the prompt, and AFM 3 Core at times read it as the
+ * user asking for JSON. Told in the schema's own description that the app
+ * asks for it ("…The user didn't ask for it."), AFM 3 Core Advanced left a
+ * card it was asked to add unadded in 11 of 18; with that sentence taken out,
+ * in 3 of 10; with no description, in 2 of 21. Asked in the field "what did
+ * they say" rather than "what are they asking for", in 3 of 10. Each was run
+ * by run in turn with no description, and on the iPhone none did better
+ * than it on DeckGen's "Hi".
+ */
+export const thinkingSchema: NativeGenerationSchema = {
+  root: {
+    kind: "object",
+    name: "Thinking",
+    properties: [
+      {
+        name: "thinking",
+        description:
+          "Your thinking about the user's message, for yourself and never shown to the user: what are they asking for, and does answering it take a tool or just a reply? It's a plan: nothing in it is done until a tool call does it. The reply comes after this, not in it.",
+        optional: false,
+        schema: { kind: "string" }
+      }
+    ]
+  },
+  definitions: []
+}
+
+/** The notes in an answer to `thinkingSchema` (its JSON): the text as it is where it isn't one. */
+export function thinkingIn(json: string): string {
+  try {
+    const value = (JSON.parse(json) as { thinking?: unknown }).thinking
+    return typeof value === "string" ? value : ""
+  } catch {
+    return json
+  }
+}
 /**
  * What asks for the notes before a structured answer (`chat({ outputSchema })`):
  * its session has no tools, so the ask is about the answer alone. Two wordings
@@ -121,10 +174,13 @@ const KEPT_ANSWER_INSTRUCTION =
 /**
  * Before iOS/macOS 27, at a message, the ask is about the message as it is:
  * asked "what do they want", AFM 2 Core (an iPad on iOS 26) wrote what it
- * guessed they wanted, and answered that.
+ * guessed they wanted, and answered that. Asked "will you answer directly or
+ * call a tool?", it called tools to DeckGen's "Hi" in 5 of 36; asked "what
+ * would answering it take?", 1 of 36, and it still looked up the card it was
+ * asked about (thinking off: 0 of 36, run by run in turn).
  */
 const KEPT_MESSAGE_INSTRUCTION =
-  "Before replying to the user's message below, think it through in a sentence or two: what are they saying or asking, without adding anything they didn't say, and will you answer directly or call a tool? Write only that. Don't call tools or write the reply yet."
+  "Before replying to the user's message below, think it through in a sentence or two: what are they saying or asking, without adding anything they didn't say, and what would answering it take? Write only that. Don't call tools or write the reply yet."
 const AFTER_TOOL_INSTRUCTION =
   "Before replying, think it through in a sentence or two: what do the tool results above tell you, and will you answer now or call another tool? Write only that. Don't call tools or write the reply yet."
 /**

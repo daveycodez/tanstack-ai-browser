@@ -19,6 +19,7 @@ const afm = {
   submitToolResult: call("submitToolResult"),
   trimTranscript: call("trimTranscript"),
   rewriteTurn: call("rewriteTurn"),
+  rewriteResponse: call("rewriteResponse"),
   cancel: call("cancel"),
   deleteSession: call("deleteSession"),
   addListener(_name, listener) {
