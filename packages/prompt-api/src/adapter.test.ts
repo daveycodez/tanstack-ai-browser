@@ -3168,6 +3168,52 @@ test("a call that names its tool but can't be read is asked for again of the ste
   assert.equal(failed.at(-1)?.finishReason, "stop")
 })
 
+test("without notes, a call that lacks a property its schema requires is asked for again, held to that tool's schema: it never comes back as {}", async () => {
+  // Gemini Nano (Chrome), its thinking off, at "what does thoughtseize do?".
+  const lookup = {
+    name: "lookup_mtg_cards_by_name",
+    description: "",
+    inputSchema: {
+      type: "object",
+      properties: { card_names: { type: "array", items: { type: "string" } } },
+      required: ["card_names"],
+      additionalProperties: false
+    }
+  }
+  const asked = [{ role: "user", content: "what does thoughtseize do?" }]
+  control.pieces = [
+    '```tool_call\n{"name": "lookup_mtg_cards_by_name", "arguments": {}}\n```'
+  ]
+  control.answer = JSON.stringify({
+    name: "lookup_mtg_cards_by_name",
+    arguments: { card_names: ["Thoughtseize"] }
+  })
+  const chunks = await run({ tools: [lookup], messages: asked })
+  const end = chunks.find((c) => c.type === "TOOL_CALL_END")
+  assert.equal(end?.toolCallName, "lookup_mtg_cards_by_name")
+  assert.deepEqual(end?.input, { card_names: ["Thoughtseize"] })
+  assert.equal(chunks.at(-1)?.finishReason, "tool_calls")
+  const ask = control.prompts.at(-1)
+  assert.deepEqual(ask?.options.responseConstraint, callTo(lookup))
+  assert.equal(ask?.options.omitResponseConstraintInput, true)
+  // Prompted as the step was: its message, no notes.
+  assert.deepEqual(ask?.input, asked)
+  assert.equal(control.creates.length, 1, "no session of its own")
+
+  // A call with the required property is the model's as written: nothing is asked again.
+  Object.assign(control, {
+    prompts: [],
+    pieces: [
+      '```tool_call\n{"name": "lookup_mtg_cards_by_name", "arguments": {"card_names": ["Duress"]}}\n```'
+    ]
+  })
+  const written = await run({ tools: [lookup], messages: asked, threadId: "w" })
+  assert.deepEqual(written.find((c) => c.type === "TOOL_CALL_END")?.input, {
+    card_names: ["Duress"]
+  })
+  assert.equal(control.prompts.length, 1)
+})
+
 test("a malformed fence after an explanation stays text: only a standalone fence's named call is recovered", async () => {
   const label = {
     name: "set_label",

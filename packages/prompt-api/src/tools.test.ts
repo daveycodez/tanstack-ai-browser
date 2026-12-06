@@ -2,6 +2,7 @@ import assert from "node:assert/strict"
 import { test } from "node:test"
 
 import {
+  lacksRequired,
   parseToolCall,
   toolCallFence,
   toolCallReader,
@@ -19,6 +20,31 @@ const weather = {
     required: ["city"]
   }
 }
+
+test("a call lacks what its schema requires where a required property is missing or the arguments aren't an object: {} never passes for a required array", () => {
+  const lookup = {
+    inputSchema: {
+      type: "object",
+      properties: { card_names: { type: "array", items: { type: "string" } } },
+      required: ["card_names"],
+      additionalProperties: false
+    }
+  }
+  assert.equal(lacksRequired(lookup, {}), true)
+  assert.equal(lacksRequired(lookup, { names: ["Thoughtseize"] }), true)
+  assert.equal(lacksRequired(lookup, "Thoughtseize"), true)
+  assert.equal(lacksRequired(lookup, null), true)
+  assert.equal(lacksRequired(lookup, ["Thoughtseize"]), true)
+  assert.equal(lacksRequired(lookup, { card_names: ["Thoughtseize"] }), false)
+  // Present is enough here: the schema's own check judges its value.
+  assert.equal(lacksRequired(lookup, { card_names: [] }), false)
+  // Nothing required: nothing lacking.
+  assert.equal(
+    lacksRequired({ inputSchema: { type: "object", properties: {} } }, {}),
+    false
+  )
+  assert.equal(lacksRequired(undefined, {}), false)
+})
 
 /** What a reader shows for these pieces, and the call it read. */
 function read(pieces: Array<string>) {

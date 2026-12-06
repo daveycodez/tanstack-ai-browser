@@ -58,6 +58,7 @@ import {
 import { RUNAWAY_WHITESPACE, tokenCap, whitespaceRun } from "./runaway.js"
 import {
   DATA_KEYWORDS,
+  lacksRequired,
   NAMED_SCHEMAS,
   toolCallReader,
   toolSystemPrompt
@@ -1471,16 +1472,26 @@ export class PromptApiTextAdapter extends BaseTextAdapter<
               ? [readerCall]
               : [])
         ]
-        // Tools by prompt: the model chose the tool. A call written after working notes, and one that named its
-        // tool but couldn't be read, get their arguments from the step's session without notes (`reasked`). A call
-        // a reply without notes wrote is the model's as written. Not a forced call: it was held to the schema
+        // Tools by prompt: the model chose the tool. A call written after working notes, one that named its
+        // tool but couldn't be read, and one whose arguments lack a property its schema requires (it could only
+        // be refused) get their arguments from the step's session without notes (`reasked`). Any other call a
+        // reply without notes wrote is the model's as written. Not a forced call: it was held to the schema
         // already. What the ask writes is the step's too: within the cap, and in its usage.
-        if (reader && !forced && plain && (step.thinking || unread)) {
+        if (reader && !forced && plain) {
           let left =
             max === undefined
               ? undefined
               : max - (draft?.pieces ?? 0) - cap.pieces
           for (const [index, call] of calls.entries()) {
+            if (
+              !step.thinking &&
+              !unread &&
+              !lacksRequired(
+                tools.find((t) => t.name === call.name),
+                call.arguments
+              )
+            )
+              continue
             if (left !== undefined && left <= 0) break
             const asked = await this.reasked(
               call,

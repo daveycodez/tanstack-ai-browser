@@ -79,6 +79,24 @@ export function declaredArguments(
   }
 }
 
+/**
+ * Whether a call's arguments can't pass its tool's schema for want of a
+ * property the schema requires (at the top level), or for not being an
+ * object at all. Gemini Nano (Chrome), its thinking off, wrote
+ * `lookup_mtg_cards_by_name` with `{}` for "what does thoughtseize do?",
+ * though the schema required `card_names`. Such a call would only be refused:
+ * its arguments are asked for again, held to the schema (adapter.ts).
+ */
+export function lacksRequired(
+  tool: Pick<Tool, "inputSchema"> | undefined,
+  args: unknown
+): boolean {
+  const schema = (tool?.inputSchema ?? {}) as Schema
+  const required = Array.isArray(schema.required) ? schema.required : []
+  if (required.length === 0) return false
+  return !isObject(args) || required.some((key) => !Object.hasOwn(args, key))
+}
+
 /** Whether two JSON values are equal: objects whatever their keys' order, arrays in order. */
 function sameJson(a: unknown, b: unknown): boolean {
   if (Array.isArray(a) || Array.isArray(b))
