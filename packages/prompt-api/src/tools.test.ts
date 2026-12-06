@@ -373,6 +373,71 @@ test("a fenced call short of a closing bracket is the call, closed or left open;
   })
 })
 
+test("with named, a fence that names one of the tools but can't be read is a call to it, its arguments still to write", () => {
+  // Gemini Nano (Chrome 158): the right card, then keys from another tool and a stray `]`.
+  const fence =
+    '```tool_call\n{"name": "add_cards", "arguments": { "cards": [{"name": "Thoughtseize", "quantity": 1, "board": "mainboard"}], "from": "deck", "to": "mainboard"}]}\n```'
+  const tools = [{ name: "add_cards" }, { name: "move_cards" }]
+  const named = toolCallReader(tools, { named: true })
+  // Held back until the reply ends: only then is it known to be all the reply wrote.
+  assert.equal(named.push(fence), "")
+  assert.equal(named.push("\n"), "")
+  assert.equal(named.call, undefined)
+  assert.equal(named.end(), "")
+  assert.deepEqual(named.call, { name: "add_cards", arguments: {} })
+  assert.equal(named.unread, fence)
+  // Only a fence that is all the reply has written: with text before it, or after it in the piece that closed it, it's text.
+  for (const pieces of [
+    ["Like this:\n", fence],
+    [fence + " That's an example."],
+    [fence, "\nThat's only an example."]
+  ]) {
+    const reader = toolCallReader(tools, { named: true })
+    const shown =
+      pieces.map((piece) => reader.push(piece)).join("") + reader.end()
+    assert.equal(shown, pieces.join(""))
+    assert.equal(reader.call, undefined)
+  }
+  // Cut by the adapter, the reply didn't end there: text.
+  const stopped = toolCallReader(tools, { named: true })
+  assert.equal(stopped.push(fence) + stopped.end(true), fence)
+  assert.equal(stopped.call, undefined)
+  // Without named, as before: text.
+  const plain = toolCallReader(tools)
+  assert.equal(plain.push(fence) + plain.end(), fence)
+  assert.equal(plain.call, undefined)
+  // Left open at the reply's end, the same; not where the reply was cut.
+  const open = toolCallReader(tools, { named: true })
+  open.push(fence.slice(0, -4))
+  assert.equal(open.end(), "")
+  assert.equal(open.unread, fence.slice(0, -4))
+  const cut = toolCallReader(tools, { named: true })
+  cut.push(fence.slice(0, -4))
+  assert.equal(cut.end(true), fence.slice(0, -4))
+  assert.equal(cut.call, undefined)
+  // A name the step doesn't offer, a name not at the head of the body, or a body that reads as a call (to another tool): text.
+  for (const body of [
+    '{"name": "create_deck", "arguments": {]}',
+    '{"arguments": {]}, "name": "add_cards"}',
+    '{"name": "other", "arguments": {}}'
+  ]) {
+    const reader = toolCallReader(tools, { named: true })
+    const text = "```tool_call\n" + body + "\n```"
+    assert.equal(reader.push(text) + reader.end(), text, body)
+    assert.equal(reader.call, undefined)
+    assert.equal(reader.unread, undefined)
+  }
+  // A body that reads is the call as written, nothing unread.
+  const read = toolCallReader(tools, { named: true })
+  read.push(
+    '```tool_call\n{"name": "add_cards", "arguments": {"cards": []}}\n```'
+  )
+  assert.deepEqual(
+    [read.call, read.unread],
+    [{ name: "add_cards", arguments: { cards: [] } }, undefined]
+  )
+})
+
 test("no call: all the text is shown", () => {
   assert.deepEqual(read(["It's ", "sunny ", "today."]), {
     shown: "It's sunny today.",
@@ -533,6 +598,64 @@ test("the system prompt is the tools and their format, then the caller's, with n
   })
   assert.equal(JSON.parse(second!).name, "get_tide")
   assert.equal(first, JSON.stringify(JSON.parse(first!)), "no indentation")
+  // additionalProperties: false isn't shown, at any depth; a schema for extra keys is.
+  const strict = {
+    ...weather,
+    inputSchema: {
+      type: "object",
+      properties: {
+        city: { type: "string" },
+        days: {
+          type: "array",
+          items: {
+            type: "object",
+            properties: { n: { type: "integer" } },
+            additionalProperties: false
+          }
+        },
+        tags: { type: "object", additionalProperties: { type: "string" } }
+      },
+      additionalProperties: false
+    }
+  }
+  const [, shown] = toolSystemPrompt("", [strict]).split("\n")
+  assert.doesNotMatch(shown!, /"additionalProperties":false/)
+  assert.deepEqual(JSON.parse(shown!).parameters.properties.tags, {
+    type: "object",
+    additionalProperties: { type: "string" }
+  })
+  // Only schemas are shortened: a literal value (`const`, `enum`, `default`, `examples`) is shown as it is, or the
+  // prompt would show an argument the schema rejects. A property named like one of those is a schema.
+  const closed = { type: "object", additionalProperties: false }
+  const literal = {
+    ...weather,
+    inputSchema: {
+      type: "object",
+      properties: {
+        shape: { const: closed },
+        kinds: { enum: [closed], default: closed, examples: [closed] },
+        const: closed
+      }
+    }
+  }
+  const [, literals] = toolSystemPrompt("", [literal]).split("\n")
+  assert.deepEqual(JSON.parse(literals!).parameters.properties, {
+    shape: { const: closed },
+    kinds: { enum: [closed], default: closed, examples: [closed] },
+    const: { type: "object" }
+  })
+  assert.deepEqual(JSON.parse(shown!).parameters.properties.days.items, {
+    type: "object",
+    properties: { n: { type: "integer" } }
+  })
+  // A tool without a description has no description key.
+  const [, bare] = toolSystemPrompt("", [
+    { ...weather, description: "" }
+  ]).split("\n")
+  assert.deepEqual(JSON.parse(bare!), {
+    name: "get_weather",
+    parameters: weather.inputSchema
+  })
   assert.equal(blank, "")
   assert.match(
     prompt,
@@ -857,4 +980,92 @@ test("results of identical calls name their call's place in the message too, wha
     { role: "tool", toolCallId: "y", content: "3" }
   ])
   assert.match(String(out.at(-1)?.content), /"call":1,.*\n.*"call":2,/)
+})
+
+/**
+ * What a reader shows, and reads, from a reply cut into `pieces`: the call and
+ * the text shown before it (or all of it, with no call). Not the trailing
+ * text, which is what came in the piece that closed the call.
+ */
+function readPieces(pieces: Array<string>, tools = [weather, lookup]) {
+  const reader = toolCallReader(tools)
+  let shown = ""
+  for (const piece of pieces) {
+    shown += reader.push(piece)
+    if (reader.call) break
+  }
+  shown += reader.end()
+  return { shown, call: reader.call }
+}
+
+const lookup = {
+  name: "lookup",
+  description: "Look a card up",
+  inputSchema: {
+    type: "object",
+    properties: { query: { type: "string" } },
+    required: ["query"]
+  }
+}
+
+/** Every way to cut `text` in two, and the text one character at a time. */
+const cuts = (text: string) => [
+  ...Array.from({ length: text.length - 1 }, (_, i) => [
+    text.slice(0, i + 1),
+    text.slice(i + 1)
+  ]),
+  [...text]
+]
+
+test("a call is read the same however the reply is cut into pieces", () => {
+  const replies = [
+    'Let me check. [lookup(query="Opt")]',
+    "[lookup(query='Opt')] after",
+    'Sure!\n```tool_call\n{"name": "get_weather", "arguments": {"city": "Paris"}}\n```\nDone.',
+    'Ok <tool_call>{"name": "lookup", "arguments": {"query": "Opt"}}</tool_call>',
+    '<|tool_call_start|>[lookup(query="Opt")]<|tool_call_end|>',
+    "See [the docs](https://example.com) and [1] too.",
+    "No call here, just [brackets] and a list: [a, b]."
+  ]
+  for (const reply of replies) {
+    const whole = readPieces([reply])
+    for (const pieces of cuts(reply))
+      assert.deepEqual(readPieces(pieces), whole, JSON.stringify(pieces))
+  }
+  assert.deepEqual(readPieces([[...replies[0]].join("")]).call, {
+    name: "lookup",
+    arguments: { query: "Opt" }
+  })
+  assert.deepEqual(
+    readPieces([...replies[0]]).call,
+    { name: "lookup", arguments: { query: "Opt" } },
+    "a Python-style call one character at a time"
+  )
+  assert.equal(readPieces([...replies[0]]).shown, "Let me check. ")
+})
+
+test("a closing delimiter inside a call's quoted string doesn't close it", () => {
+  const replies = [
+    [
+      '<tool_call>{"name": "lookup", "arguments": {"query": "a </tool_call> b"}}</tool_call>',
+      "a </tool_call> b"
+    ],
+    [
+      '```tool_call\n{"name": "lookup", "arguments": {"query": "say ``` and \\"quote\\""}}\n```',
+      'say ``` and "quote"'
+    ],
+    ['[lookup(query="smile :)] ok")]', "smile :)] ok"],
+    ["[lookup(query='it)]s')]", "it)]s"]
+  ] as const
+  for (const [reply, query] of replies) {
+    const whole = readPieces([reply])
+    assert.deepEqual(
+      whole.call,
+      { name: "lookup", arguments: { query } },
+      reply
+    )
+    assert.equal(whole.shown, "")
+    for (const pieces of cuts(reply))
+      assert.deepEqual(readPieces(pieces), whole, JSON.stringify(pieces))
+  }
 })

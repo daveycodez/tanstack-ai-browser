@@ -151,11 +151,56 @@ function parametersOf(tool: Pick<Tool, "inputSchema">): Array<string> {
  * against 36). "Start your reply with" the call instead had it call a tool to
  * answer a greeting (9 of 40 on Gemini Nano, and Aion every time).
  */
+/** Keywords whose values are data, not schemas. */
+export const DATA_KEYWORDS = new Set(["const", "enum", "default", "examples"])
+/** Keywords whose values map names to schemas: a name there (`"const"`, say) is no keyword. */
+export const NAMED_SCHEMAS = new Set([
+  "properties",
+  "patternProperties",
+  "$defs",
+  "definitions",
+  "dependentSchemas"
+])
+
+/**
+ * A schema as the prompt shows it: without `additionalProperties: false`, at
+ * any depth. Only in schemas: a literal value (`const`, `enum`, `default`,
+ * `examples`) is shown as it is, or the prompt would show an argument the
+ * schema rejects.
+ */
+function shownSchema(schema: unknown): unknown {
+  if (Array.isArray(schema)) return schema.map(shownSchema)
+  if (!isObject(schema)) return schema
+  return Object.fromEntries(
+    Object.entries(schema)
+      .filter(
+        ([key, value]) => !(key === "additionalProperties" && value === false)
+      )
+      .map(([key, value]) => [
+        key,
+        DATA_KEYWORDS.has(key)
+          ? value
+          : NAMED_SCHEMAS.has(key) && isObject(value)
+            ? Object.fromEntries(
+                Object.entries(value).map(([name, sub]) => [
+                  name,
+                  shownSchema(sub)
+                ])
+              )
+            : shownSchema(value)
+      ])
+  )
+}
+
 function toolInstructions(tools: ReadonlyArray<Tool>) {
+  // An empty description says nothing: the key is left out. So is `additionalProperties: false`: the adapter holds
+  // calls to the tool's own schema itself (`declaredArguments`, `responseConstraint`).
   const definitions = tools.map((tool) => ({
     name: tool.name,
-    description: tool.description,
-    parameters: tool.inputSchema ?? { type: "object", properties: {} }
+    ...(tool.description && { description: tool.description }),
+    parameters: shownSchema(
+      tool.inputSchema ?? { type: "object", properties: {} }
+    )
   }))
   // A tool a line, without indentation: the same list in about a fifth fewer characters.
   return `# Tools
@@ -471,8 +516,42 @@ function parsePythonCall(
   return { name: match[2], arguments: args }
 }
 
-/** Characters at the end of `text` that could start a fence. */
+/**
+ * Where a fence's `end` closes it in `text`, past quoted text: the index of
+ * `end` after `from` that isn't inside a JSON string, or -1. A JSON call's
+ * string can hold the delimiter (`"</tool_call>"`, three backticks).
+ */
+function fenceClose(text: string, end: string, from: number) {
+  let quoted = false
+  for (let i = from; i < text.length; i++) {
+    if (quoted) {
+      if (text[i] === "\\") i++
+      else if (text[i] === '"') quoted = false
+    } else if (text[i] === '"') quoted = true
+    else if (text.startsWith(end, i)) return i
+  }
+  return -1
+}
+
+/**
+ * Where a Python-style call (`text` starts with `[name(`) ends: the index
+ * after its `]`, past quoted text (an argument can hold `)]`). -1 while it
+ * may still be coming; where its `)` isn't followed by `]`, the index after
+ * the `)`: then it isn't a call.
+ */
+function pythonEnd(text: string, open: number) {
+  const close = closing(text, open)
+  if (close === -1) return -1
+  let after = close + 1
+  while (/\s/.test(text[after] ?? "")) after++
+  if (after === text.length) return -1
+  return text[after] === "]" ? after + 1 : close + 1
+}
+
+/** Characters at the end of `text` that could start a fence, or a Python-style call (`[`, then a name). */
 function partialFenceStart(text: string) {
+  const python = /\[\w*$/.exec(text)
+  if (python) return text.length - python.index
   for (
     let size = Math.min(
       text.length,
@@ -500,7 +579,8 @@ function partialFenceStart(text: string) {
  * nothing more was coming), else text.
  */
 export function toolCallReader(
-  tools?: ReadonlyArray<Pick<Tool, "name" | "inputSchema">>
+  tools?: ReadonlyArray<Pick<Tool, "name" | "inputSchema">>,
+  { named = false }: { named?: boolean } = {}
 ) {
   const names = tools?.map((tool) => tool.name)
   const parameterNames: ParameterNames = (name) => {
@@ -515,6 +595,25 @@ export function toolCallReader(
   let trailing = ""
   // The call as read isn't the model's text: `end` added a fence's closing brackets, or keys copying its schema went.
   let repaired = false
+  // With `named`, the fence of a call that names its tool but couldn't be read: its arguments are still to write.
+  let unread: string | undefined
+  // Text shown so far, other than whitespace.
+  let said = false
+  // With `named`, a closed fence that names its tool but couldn't be read, with nothing before it: held back until
+  // the reply ends (a call, if nothing but whitespace came after it) or writes more (text, the fence and all).
+  let held: { name: string; fence: string } | undefined
+
+  /**
+   * With `named`, the tool a JSON fence body names that doesn't parse but
+   * opens with the name of one of `tools`: `{"name": "<tool>", …`. Only a
+   * fence that is all the reply writes is that tool's call, its arguments
+   * still to write (`unread`): a malformed fence in an explanation is text.
+   */
+  const namedOnly = (body: string): string | undefined => {
+    if (!named || !names) return undefined
+    const name = /^\{\s*"name"\s*:\s*"([^"\\]+)"\s*,/.exec(body.trim())?.[1]
+    return name && names.includes(name) ? name : undefined
+  }
 
   /** A call to one of `tools` (any, when not given), without keys that copy its schema's own keywords. */
   const known = (
@@ -532,6 +631,12 @@ export function toolCallReader(
   const read = (): string => {
     let shown = ""
     while (!call) {
+      if (held) {
+        // More than whitespace after the held fence: it was text.
+        if (!buffer.trim()) return shown
+        shown += held.fence
+        held = undefined
+      }
       if (!start) {
         const python = PYTHON_CALL.exec(buffer)
         const found = [
@@ -557,18 +662,28 @@ export function toolCallReader(
         buffer = buffer.slice(found.at)
         start = found.d
       }
-      const close = buffer.indexOf(start.end, start.start.length)
+      if (start.python) {
+        const end = pythonEnd(buffer, start.start.length - 1)
+        if (end === -1) return shown
+        const fence = buffer.slice(0, end)
+        call = known(parseToolCall(fence, parameterNames))
+        buffer = buffer.slice(fence.length)
+        start = undefined
+        if (call) trailing = buffer
+        else shown += fence
+        continue
+      }
+      const close = fenceClose(buffer, start.end, start.start.length)
       if (close === -1) return shown
       const fence = buffer.slice(0, close + start.end.length)
-      call = known(
-        parseToolCall(
-          start.python ? fence : fence.slice(start.start.length, close),
-          parameterNames
-        )
-      )
+      const body = fence.slice(start.start.length, close)
+      const parsed = parseToolCall(body, parameterNames)
+      call = parsed ? known(parsed) : undefined
+      const name = parsed || said || shown.trim() ? undefined : namedOnly(body)
       buffer = buffer.slice(fence.length)
       start = undefined
       if (call) trailing = buffer
+      else if (name) held = { name, fence }
       else shown += fence
     }
     return shown
@@ -590,9 +705,20 @@ export function toolCallReader(
     get repaired() {
       return repaired
     },
+    /**
+     * With `named`, the fence of a call that names one of `tools` but whose
+     * body couldn't be read (Gemini Nano: a stray `]`, keys from another
+     * tool): the call's arguments are still to write, and where they can't
+     * be, the fence is text.
+     */
+    get unread() {
+      return unread
+    },
     push(piece: string): string {
       buffer += piece
-      return read()
+      const shown = read()
+      said ||= !!shown.trim()
+      return shown
     },
     /**
      * The rest. `cut`: the adapter stopped the reply (at a token cap or
@@ -601,13 +727,35 @@ export function toolCallReader(
      */
     end(cut = false): string {
       if (call) return ""
+      if (held) {
+        // The reply ended after the fence (read already: only whitespace came after it). Not where it was cut.
+        const { name, fence } = held
+        held = undefined
+        if (!cut) {
+          call = { name, arguments: {} }
+          unread = fence
+          trailing = buffer
+          buffer = ""
+          return ""
+        }
+        const rest = fence + buffer
+        buffer = ""
+        return rest
+      }
       if (start && !start.python) {
         const body = buffer.slice(start.start.length)
         const whole = known(parseToolCall(body, parameterNames, false))
         const closed =
           whole || cut ? undefined : known(parseToolCall(body, parameterNames))
-        if (whole || closed) {
-          call = whole ?? closed
+        // Not where the reply was cut: the call may not have been finished.
+        const name =
+          whole || cut || said || parseToolCall(body, parameterNames)
+            ? undefined
+            : namedOnly(body)
+        if (name) unread = buffer
+        const onlyNamed = name ? { name, arguments: {} } : undefined
+        if (whole || closed || onlyNamed) {
+          call = whole ?? closed ?? onlyNamed
           repaired ||= !!closed
           buffer = ""
           return ""

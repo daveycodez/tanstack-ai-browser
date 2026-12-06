@@ -54,6 +54,8 @@ export type Settings = {
   locationTool: boolean
   /** Whether models get the built-in weather tool (lib/weather.ts). */
   weatherTool: boolean
+  /** Whether models get the built-in calculator (lib/calculator.ts). */
+  calculatorTool: boolean
   /** The image model the built-in image tool draws with, or "none" for no tool (lib/image.ts). */
   imageModel: ImageModelChoice
 }
@@ -140,7 +142,11 @@ if (import.meta.hot) import.meta.hot.accept(() => window.location.reload())
 /** Opens the database and loads every collection. Safe to call again. */
 export function openDb() {
   opening ??= (async () => {
-    const db = await createIndexedDB({ name: DATABASE, version: 1, stores: STORES })
+    const db = await createIndexedDB({
+      name: DATABASE,
+      version: 1,
+      stores: STORES
+    })
     const next = new DbClient({ idb: db })
     await Promise.all([
       next.collection(threadsCollection).preload(),
@@ -191,7 +197,10 @@ export const replyStats = () => dbClient().collection(replyStatsCollection)
 
 /** Deletes a row if it's there. */
 export function deleteIfPresent(
-  collection: { has: (key: string) => boolean; delete: (key: string) => unknown },
+  collection: {
+    has: (key: string) => boolean
+    delete: (key: string) => unknown
+  },
   key: string
 ) {
   if (collection.has(key)) collection.delete(key)

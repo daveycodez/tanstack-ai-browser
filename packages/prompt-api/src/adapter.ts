@@ -48,11 +48,18 @@ import type {
 import {
   answerInstruction,
   draftInstruction,
+  draftPrompt,
   earlierNotes,
+  keptNotesReply,
   withWorkingNotes
 } from "./reasoning.js"
 import { RUNAWAY_WHITESPACE, tokenCap, whitespaceRun } from "./runaway.js"
-import { toolCallReader, toolSystemPrompt } from "./tools.js"
+import {
+  DATA_KEYWORDS,
+  NAMED_SCHEMAS,
+  toolCallReader,
+  toolSystemPrompt
+} from "./tools.js"
 import { PromptApiVariant } from "./variant.js"
 import { toolClasses } from "./types.js"
 import type {
@@ -215,6 +222,128 @@ const messageKey = (m: ModelMessage) =>
       ])
     : JSON.stringify([m.role, m.content, m.toolCallId ?? null, m.error ?? null])
 
+/** Whether a step must call a tool: `toolChoice: "required"`, or a tool named. */
+const mustCall = ({ toolChoice }: TextOptions<PromptApiTextModelOptions>) =>
+  toolChoice === "required" || typeof toolChoice === "object"
+
+/**
+ * The JSON schema of a call to one of `tools`, for the Prompt API's
+ * `responseConstraint`: `{"name", "arguments"}`, the arguments held to the
+ * tool's own schema (the call as the system prompt shows it, without its
+ * fence). With more than one tool, a call to any of them.
+ */
+function callConstraint(tools: ReadonlyArray<Tool>): object {
+  const calls = tools.map((tool, index) => ({
+    type: "object",
+    properties: {
+      name: { type: "string", enum: [tool.name] },
+      arguments: embedded(
+        tool.inputSchema ?? { type: "object", properties: {} },
+        `${tools.length === 1 ? "" : `/anyOf/${index}`}/properties/arguments`
+      )
+    },
+    required: ["name", "arguments"],
+    additionalProperties: false
+  }))
+  return calls.length === 1 ? calls[0] : { anyOf: calls }
+}
+
+/**
+ * A tool's schema placed at `at` (a JSON pointer) in a larger one. Its local
+ * references reach what they reached at the tool schema's own root:
+ * - a pointer (`"$ref": "#/$defs/Label"`) points there;
+ * - a named anchor's (`"$ref": "#Label"`, for `"$anchor": "Label"`) becomes
+ *   the pointer to the schema the tool gave that name, and the anchor is left
+ *   out: two tools may each name a `Label`, and one schema holds a name once.
+ *
+ * Not inside a schema with its own `$id` (its references resolve against it,
+ * wherever it sits), nor in data (`const`, `enum`, `default`, `examples`)
+ * rather than schemas.
+ */
+function embedded(schema: unknown, at: string): unknown {
+  const anchors = new Map<string, string>()
+  // Once to find the anchors, wherever they are; again for the references to them.
+  const placed = rescoped(schema, at, anchors, "")
+  return anchors.size > 0 ? rescoped(schema, at, anchors, "") : placed
+}
+
+/** `embedded`'s walk: `path` is the pointer to `schema` in the tool's own, and `anchors` the names found so far. */
+function rescoped(
+  schema: unknown,
+  at: string,
+  anchors: Map<string, string>,
+  path: string
+): unknown {
+  if (Array.isArray(schema))
+    return schema.map((item, index) =>
+      rescoped(item, at, anchors, `${path}/${index}`)
+    )
+  if (!schema || typeof schema !== "object" || "$id" in schema) return schema
+  return Object.fromEntries(
+    Object.entries(schema).flatMap(([key, value]) => {
+      const under = `${path}/${pointerToken(key)}`
+      if (key === "$anchor" && typeof value === "string") {
+        if (!anchors.has(value)) anchors.set(value, path)
+        return []
+      }
+      if (
+        key === "$ref" &&
+        typeof value === "string" &&
+        value.startsWith("#")
+      ) {
+        const to =
+          value === "#" || value.startsWith("#/")
+            ? value.slice(1)
+            : anchors.get(value.slice(1))
+        return [[key, to === undefined ? value : `#${at}${to}`]]
+      }
+      if (DATA_KEYWORDS.has(key)) return [[key, value]]
+      if (NAMED_SCHEMAS.has(key) && value && typeof value === "object")
+        return [
+          [
+            key,
+            Object.fromEntries(
+              Object.entries(value).map(([name, sub]) => [
+                name,
+                rescoped(sub, at, anchors, `${under}/${pointerToken(name)}`)
+              ])
+            )
+          ]
+        ]
+      return [[key, rescoped(value, at, anchors, under)]]
+    })
+  )
+}
+
+/**
+ * A key as a token of a JSON pointer in a `$ref`: escaped as a pointer's
+ * (`~0`, `~1`), then as a URI fragment's, which a validator decodes first
+ * (a key `foo%20bar` would otherwise be read as `foo bar`).
+ */
+const pointerToken = (key: string) => {
+  const token = key.replace(/~/g, "~0").replace(/\//g, "~1")
+  try {
+    return encodeURI(token).replace(/#/g, "%23")
+  } catch {
+    // A lone surrogate, which no URI holds: the token as it is.
+    return token
+  }
+}
+
+/** The call in a reply held to `callConstraint(tools)`. */
+function forcedCall(written: string, tools: ReadonlyArray<Tool>): StepCall {
+  const call = JSON.parse(written) as { name?: unknown; arguments?: unknown }
+  if (!tools.some((tool) => tool.name === call.name))
+    throw new Error(
+      `The model called "${String(call.name)}", which isn't one of the tools`
+    )
+  return {
+    id: nextId("call"),
+    name: call.name as string,
+    arguments: call.arguments ?? {}
+  }
+}
+
 /** The tools a step offers: none for `toolChoice: "none"`, only the chosen one for a named choice. */
 function offeredTools(
   options: TextOptions<PromptApiTextModelOptions>
@@ -275,6 +404,22 @@ function thinkingOf(
   if (reasoning.budgetTokens !== undefined && reasoning.budgetTokens <= 0)
     return undefined
   return { budget: reasoning.budgetTokens }
+}
+
+/**
+ * Text as it streams, without the whitespace it ends with: each piece's
+ * trailing whitespace is held back and goes out with the next text, so what
+ * the model writes last, if only whitespace, is never streamed. Gemini Nano
+ * (Chrome 158) ends most replies and notes with "\n\n\n\n".
+ */
+const untrailed = () => {
+  let held = ""
+  return (piece: string) => {
+    const text = held + piece
+    const shown = text.trimEnd()
+    held = text.slice(shown.length)
+    return shown
+  }
 }
 
 /** A piece of a reply as text: a string, or `text` content. */
@@ -651,8 +796,10 @@ export class PromptApiTextAdapter extends BaseTextAdapter<
    * new session read what it holds (the system prompt) in this step. A
    * step's `draft` adds its own prompt (the step's messages and the draft's
    * instruction, read by the session's clone) and the notes it wrote, which
-   * are also reported as the reply's reasoning tokens. Nothing where the
-   * browser can't measure.
+   * are also reported as the reply's reasoning tokens. What was `asked`
+   * for a call's arguments (`reasked`) adds its prompt, each time it was
+   * read, and what a new session made for it held (the system prompt, read
+   * again). Nothing where the browser can't measure.
    */
   private async usage(
     session: LanguageModelSession,
@@ -663,20 +810,31 @@ export class PromptApiTextAdapter extends BaseTextAdapter<
     reply: string,
     // The prompt's own options: a schema Chrome writes into the input counts as input.
     promptOptions?: LanguageModelPromptOptions,
-    draft?: { input: LanguageModelInput; notes: string }
+    draft?: { input: LanguageModelInput; notes: string },
+    asked?: { input: LanguageModelInput; times: number; held: number }
   ): Promise<TokenUsage | undefined> {
     try {
-      const [read, written, markers, draftRead, draftWritten] =
+      const [read, written, markers, draftRead, draftWritten, askRead] =
         await Promise.all([
           input ? session.measureContextUsage(input, promptOptions) : 0,
           session.measureContextUsage(reply),
           session.measureContextUsage(""),
           draft ? session.measureContextUsage(draft.input) : 0,
-          draft ? session.measureContextUsage(draft.notes) : 0
+          draft ? session.measureContextUsage(draft.notes) : 0,
+          asked?.times ? session.measureContextUsage(asked.input) : 0
         ])
-      const counts = [held, read, written, markers, draftRead, draftWritten]
+      const asks = asked ? asked.times * askRead + asked.held : 0
+      const counts = [
+        held,
+        read,
+        written,
+        markers,
+        draftRead,
+        draftWritten,
+        asks
+      ]
       if (!counts.every((count) => Number.isFinite(count))) return undefined
-      const promptTokens = held + read + draftRead
+      const promptTokens = held + read + draftRead + asks
       const reasoningTokens = draft ? Math.max(0, draftWritten - markers) : 0
       const completionTokens = Math.max(0, written - markers) + reasoningTokens
       return {
@@ -712,7 +870,7 @@ export class PromptApiTextAdapter extends BaseTextAdapter<
     constraint: LanguageModelPromptOptions,
     signal: AbortSignal | undefined,
     max: number | undefined
-  ): Promise<{ text: string; stopped?: "runaway" | "length" }> {
+  ): Promise<{ text: string; pieces: number; stopped?: "runaway" | "length" }> {
     const stop = new AbortController()
     const generation = signal
       ? AbortSignal.any([signal, stop.signal])
@@ -738,7 +896,61 @@ export class PromptApiTextAdapter extends BaseTextAdapter<
     } catch (error) {
       if (!stop.signal.aborted || signal?.aborted) throw error
     }
-    return { text, ...(stopped && { stopped }) }
+    return { text, pieces: cap.pieces, ...(stopped && { stopped }) }
+  }
+
+  /**
+   * A call's arguments asked for again, of the step's session: the one that
+   * read the system prompt, the tools and the conversation (`ask` makes a
+   * clone of it, or a new session that reads the whole step), prompted as a
+   * step without notes is (`plain`), its reply held to a call to that tool
+   * (`callConstraint`), as a named `toolChoice` holds it. For a call the
+   * reply wrote after working notes (Gemini Nano's notes read "can you add
+   * one?" as "add any card", and the call followed them), and for a call
+   * that named its tool but couldn't be read. The tool stays the one the
+   * model chose. Returns the call (as it was where the ask fails, runs away
+   * or reaches `max`), with what the ask wrote and the pieces it took; an
+   * abort is thrown on.
+   */
+  private async reasked(
+    call: StepCall,
+    tools: ReadonlyArray<Tool>,
+    ask: () => Promise<LanguageModelSession>,
+    plain: Array<LanguageModelMessage>,
+    signal: AbortSignal,
+    max: number | undefined
+  ): Promise<{ call: StepCall; text: string; pieces: number }> {
+    const tool = tools.find((t) => t.name === call.name)
+    if (!tool) return { call, text: "", pieces: 0 }
+    let asker: LanguageModelSession | undefined
+    let written: Awaited<ReturnType<typeof this.constrained>> | undefined
+    try {
+      asker = await ask()
+      written = await this.constrained(
+        asker,
+        plain,
+        {
+          responseConstraint: callConstraint([tool]),
+          omitResponseConstraintInput: true
+        },
+        signal,
+        max
+      )
+      if (!written.stopped) {
+        const asked = JSON.parse(written.text) as {
+          name?: unknown
+          arguments?: unknown
+        }
+        // Not the call it was held to: the call as it was.
+        if (asked.name === tool.name && asked.arguments !== undefined)
+          call = { ...call, arguments: asked.arguments }
+      }
+    } catch (error) {
+      if (signal.aborted) throw error
+    } finally {
+      if (asker) destroySession(asker)
+    }
+    return { call, text: written?.text ?? "", pieces: written?.pieces ?? 0 }
   }
 
   /**
@@ -772,7 +984,9 @@ export class PromptApiTextAdapter extends BaseTextAdapter<
     const cap = tokenCap(max)
     const budgeted = tokenCap(budget)
     const calls: Array<StepCall> = []
+    // The notes as the model wrote them, for the reply to read; streamed without the whitespace they end with.
     let notes = ""
+    const untrail = untrailed()
     let pieces = 0
     let capped = false
     // The budget stopped the notes: the model didn't end them.
@@ -788,7 +1002,8 @@ export class PromptApiTextAdapter extends BaseTextAdapter<
           const piece = pieceText(raw)
           const shown = reader ? reader.push(piece) : piece
           notes += shown
-          if (shown) yield shown
+          const out = untrail(shown)
+          if (out) yield out
         }
         capped = cap.reached()
         spent = budgeted.reached()
@@ -811,7 +1026,8 @@ export class PromptApiTextAdapter extends BaseTextAdapter<
       // Not repaired where the cap or the budget stopped it.
       const rest = reader.end(capped || spent)
       notes += rest
-      if (rest) yield rest
+      const out = untrail(rest)
+      if (out) yield out
       if (reader.call) calls.push({ id: nextId("call"), ...reader.call })
     }
     return { notes, pieces, capped, calls }
@@ -915,14 +1131,34 @@ export class PromptApiTextAdapter extends BaseTextAdapter<
       }
       // Resumed after destroy() (or the caller's abort): no session is made.
       signal.throwIfAborted()
+      // A named tool the step doesn't offer (a middleware changed the tools, say) is a misconfiguration: with no
+      // tool left to hold the reply to, it would be a reply in words. No session is made, and nothing is asked.
+      const { toolChoice } = options
+      if (
+        typeof toolChoice === "object" &&
+        !options.tools?.some((tool) => tool.name === toolChoice.name)
+      )
+        throw new Error(
+          `toolChoice names "${toolChoice.name}", which isn't one of the step's tools (${
+            options.tools?.map((tool) => tool.name).join(", ") || "none"
+          })`
+        )
       step = await this.begin(options, signal)
       const { session, kept, keys, tools, native, goesOn } = step
       // What the session holds before this step's prompts.
       const held = session.contextUsage
       const max = this.capOf(options)
+      // A call the step must make (`toolChoice: "required"`, or a tool named), tools by prompt: the reply is the
+      // call itself, its JSON held to the offered tools' schemas.
+      const forced =
+        tools.length > 0 && !native && mustCall(options)
+          ? callConstraint(tools)
+          : undefined
       // With reasoning, the working notes first: streamed as reasoning, then
       // the last message of the reply's prompt. A tool call the draft made is
-      // the step's, and nothing more is asked.
+      // the step's, and nothing more is asked; unless the step must call: the
+      // draft's call isn't held to the schemas, so the notes end before it and
+      // the call is the reply's.
       let draft: ({ input: LanguageModelInput } & Drafted) | undefined
       let input: Array<LanguageModelMessage> = step.input
       // What the session itself reads in this step, for its token counts.
@@ -931,6 +1167,9 @@ export class PromptApiTextAdapter extends BaseTextAdapter<
       let replier = session
       // The reply's clone holds the step's messages too: it goes on as the thread's session if its reply finishes.
       let successor = false
+      // What a step without notes would prompt the session with: a call's arguments can be asked for again
+      // with it (`reasked`), of another clone, or of a new session where the step's own was asked itself.
+      let plain: Array<LanguageModelMessage> | undefined
       if (step.thinking) {
         // The thread's session reads the step's messages once (`append`) and
         // stays the thread's: the draft and the reply each go on from a clone
@@ -938,22 +1177,30 @@ export class PromptApiTextAdapter extends BaseTextAdapter<
         // next turn goes on from what it holds. The reply isn't in it: the
         // next step sends that. Where the browser has no `append`, the clones
         // read the step's messages themselves, and the next step sends them again.
+        // At the user's message the session reads the messages before it: the
+        // message goes in the draft's prompt, under the instruction, and again
+        // in the reply's (see reasoning.ts), so the next step sends it too.
         const appends = typeof session.append === "function"
+        const message =
+          options.messages.at(-1)?.role === "user" &&
+          step.input.at(-1)?.role === "user"
+            ? step.input.at(-1)
+            : undefined
+        const head = message ? step.input.slice(0, -1) : step.input
         if (appends) {
-          if (step.input.length > 0)
-            await session.append?.(step.input, signal ? { signal } : undefined)
-          if (kept) kept.seen = keys
+          if (head.length > 0)
+            await session.append?.(head, signal ? { signal } : undefined)
+          if (kept) kept.seen = message ? keys.slice(0, -1) : keys
         }
-        const before = appends ? [] : step.input
+        const before = appends ? [] : head
         // A step that brings a tool's results goes on a turn: it reads the notes of the turn's earlier steps,
         // after its own messages. (Not their instructions: those were only ever a clone's.)
         const earlier =
           options.messages.at(-1)?.role === "tool" ? (kept?.notes ?? []) : []
-        const draftInput = [
-          ...before,
-          ...earlierNotes(earlier),
-          draftInstruction(options.messages)
-        ]
+        const prompt = message
+          ? draftPrompt(message)
+          : draftInstruction(options.messages)
+        const draftInput = [...before, ...earlierNotes(earlier), prompt]
         const draftReader =
           tools.length > 0 && !native ? toolCallReader(tools) : undefined
         const ended = yield* this.reasoned(
@@ -970,13 +1217,26 @@ export class PromptApiTextAdapter extends BaseTextAdapter<
         draft = { input: draftInput, ...ended }
         const noted = draft.notes ? [...earlier, draft.notes] : earlier
         if (kept) kept.notes = noted
-        input = withWorkingNotes(before, noted.join("\n\n"))
-        const replied = !draft.capped && draft.calls.length === 0
-        read = appends
-          ? [...step.input, ...(replied ? input : [])]
+        input =
+          message && draft.notes
+            ? [...before, ...keptNotesReply(prompt, draft.notes, message)]
+            : // The reply reads this step's notes alone: the earlier steps' were
+              // plans the draft has read and moved past ("I need the weather
+              // tool"), and handed to the reply, Gemini Nano acted on them and
+              // called the tool again after its own notes said it was done.
+              withWorkingNotes(
+                message ? [...before, message] : before,
+                draft.notes
+              )
+        plain = message ? [...before, message] : withWorkingNotes(before, "")
+        const replied = !draft.capped && (draft.calls.length === 0 || !!forced)
+        // Nothing where the session read nothing and no reply was asked for (the draft made the call at the first message).
+        const reads = appends
+          ? [...head, ...(replied ? input : [])]
           : replied
             ? input
-            : undefined
+            : []
+        read = reads.length > 0 ? reads : undefined
         if (replied) replier = await this.clone(session, life)
       } else if (!native && options.messages.at(-1)?.role === "tool") {
         // Tools by prompt, a step that brings a tool's results: the reply is
@@ -995,7 +1255,10 @@ export class PromptApiTextAdapter extends BaseTextAdapter<
         }
         input = withWorkingNotes(appends ? [] : step.input, "")
         read = appends ? [...step.input, ...input] : input
-        if (kept) replier = await this.clone(session, life)
+        if (kept) {
+          replier = await this.clone(session, life)
+          plain = input
+        }
       } else if (kept) {
         // A thread's session is never asked itself. Chrome keeps the prompt of
         // a turn that's stopped (at a tool call by prompt, at the token cap,
@@ -1005,19 +1268,44 @@ export class PromptApiTextAdapter extends BaseTextAdapter<
         // finishes goes on as the thread's session (below).
         replier = await this.clone(session, life)
         successor = true
+        plain = input
+      }
+      // A session no thread keeps (`promptCache` retention "none", a second step on a busy thread) is asked
+      // itself: it holds the reply, so it can't be asked again. A new one, made as it was, reads the whole step.
+      const itself = !step.thinking && !kept
+      if (itself) plain = input
+      const { fresh } = step
+      // What the asks read, for the step's usage: the prompt each time, and what a new session held.
+      const asks = { times: 0, held: 0 }
+      const ask = async () => {
+        const asker = itself ? await fresh() : await this.clone(session, life)
+        asks.times++
+        if (itself) {
+          life.sessions.add(asker)
+          asks.held += asker.contextUsage
+        }
+        return asker
       }
       // Tools by prompt: calls are read out of the text. Without tools, or with
       // the browser's own tool use, the text is all text.
+      // A call that names its tool but can't be read gets its arguments written (below).
       const reader =
-        tools.length > 0 && !native ? toolCallReader(tools) : undefined
+        tools.length > 0 && !native
+          ? toolCallReader(tools, { named: true })
+          : undefined
       // The browser's own calls, as they come.
       const nativeCalls: Array<LanguageModelToolCall> = []
       let text = ""
+      // All the text the caller is given, the whitespace held back between pieces included (the kept session's key).
+      let streamed = ""
+      const shown = untrailed()
       // Every event from here is checked against the signal first: once `destroy()` (or the caller) has
       // stopped the step, even with its events left unread, it emits nothing but its run error.
       const textEvents = function* (
-        delta: string
+        piece: string
       ): Generator<AdapterYieldChunk> {
+        streamed += piece
+        const delta = shown(piece)
         if (!delta) return
         signal.throwIfAborted()
         if (!text)
@@ -1047,8 +1335,8 @@ export class PromptApiTextAdapter extends BaseTextAdapter<
         max === undefined ? undefined : max - (draft?.pieces ?? 0)
       )
       let capped = !!draft?.capped
-      // The draft's own tool call ends the step: no reply is asked for.
-      const drafted = draft?.calls.length ? draft.calls : undefined
+      // The draft's own tool call ends the step: no reply is asked for. Not where the step must call (above).
+      const drafted = draft?.calls.length && !forced ? draft.calls : undefined
       // Not text, but written all the same: counted as its JSON.
       if (drafted)
         written = drafted
@@ -1061,7 +1349,14 @@ export class PromptApiTextAdapter extends BaseTextAdapter<
       try {
         for await (const raw of capped || drafted
           ? []
-          : replier.promptStreaming(input, { signal: generation })) {
+          : replier.promptStreaming(input, {
+              signal: generation,
+              // The tools are in the system prompt already: Chrome needn't describe the schema too.
+              ...(forced && {
+                responseConstraint: forced,
+                omitResponseConstraintInput: true
+              })
+            })) {
           // A native call: the turn goes on to its end, so the session holds the call.
           if (typeof raw !== "string" && raw.type === "tool-call") {
             const call = raw.value as LanguageModelToolCall
@@ -1075,12 +1370,15 @@ export class PromptApiTextAdapter extends BaseTextAdapter<
           }
           const piece = pieceText(raw)
           written += piece
-          yield* textEvents(reader ? reader.push(piece) : piece)
-          if (reader?.call) {
+          // A call the step must make is JSON, not text: read once it's whole.
+          if (!forced) yield* textEvents(reader ? reader.push(piece) : piece)
+          // Counted before a call ends the reply: its piece is one of the step's too.
+          const reached = cap.reached()
+          if (!forced && reader?.call) {
             stop.abort()
             break
           }
-          if (cap.reached()) {
+          if (reached) {
             capped = true
             stop.abort()
             break
@@ -1098,11 +1396,60 @@ export class PromptApiTextAdapter extends BaseTextAdapter<
       signal.throwIfAborted()
       // The reply's last text: what the reader held back, and text after a call in the piece that closed it.
       // A reply the cap stopped isn't the model's end: its open fence isn't repaired.
-      const ending = reader ? [reader.end(capped), reader.trailing] : []
-      const calls: Array<StepCall> = drafted ?? [
-        ...nativeCalls.map(stepCall),
-        ...(reader?.call ? [{ id: nextId("call"), ...reader.call }] : [])
-      ]
+      const ending =
+        reader && !forced ? [reader.end(capped), reader.trailing] : []
+      const readerCall =
+        reader?.call && !forced
+          ? { id: nextId("call"), ...reader.call }
+          : undefined
+      const unread = !drafted && reader?.unread
+      let calls: Array<StepCall>
+      try {
+        calls = drafted ?? [
+          ...nativeCalls.map(stepCall),
+          ...(forced
+            ? finished
+              ? [forcedCall(written, tools)]
+              : []
+            : readerCall
+              ? [readerCall]
+              : [])
+        ]
+        // Tools by prompt: the model chose the tool. A call written after working notes, and one that named its
+        // tool but couldn't be read, get their arguments from the step's session without notes (`reasked`). A call
+        // a reply without notes wrote is the model's as written. Not a forced call: it was held to the schema
+        // already. What the ask writes is the step's too: within the cap, and in its usage.
+        if (reader && !forced && plain && (step.thinking || unread)) {
+          let left =
+            max === undefined
+              ? undefined
+              : max - (draft?.pieces ?? 0) - cap.pieces
+          for (const [index, call] of calls.entries()) {
+            if (left !== undefined && left <= 0) break
+            const asked = await this.reasked(
+              call,
+              tools,
+              ask,
+              plain,
+              signal,
+              left
+            )
+            calls[index] = asked.call
+            written += asked.text
+            if (left !== undefined) left -= asked.pieces
+          }
+        }
+      } catch (error) {
+        // A forced reply that isn't a call, or a stop while the arguments were asked for: a finished reply's
+        // clone, kept for the thread above, ends here.
+        if (replier !== session) destroySession(replier)
+        throw error
+      }
+      // A call that named its tool but couldn't be read, whose arguments couldn't be written either: its fence is text.
+      if (unread && calls.at(-1) === readerCall) {
+        calls.pop()
+        ending.splice(1, 0, unread)
+      }
       // The thread's session from here, for the step's token counts.
       let thread = session
       if (successor && finished) {
@@ -1132,7 +1479,7 @@ export class PromptApiTextAdapter extends BaseTextAdapter<
             ...keys,
             messageKey({
               role: "assistant",
-              content: text + ending.join(""),
+              content: streamed + ending.join(""),
               ...(toolCalls.length && { toolCalls })
             })
           ]
@@ -1191,7 +1538,8 @@ export class PromptApiTextAdapter extends BaseTextAdapter<
         read,
         written,
         undefined,
-        draft
+        draft,
+        plain && { input: plain, ...asks }
       )
       signal.throwIfAborted()
       yield {

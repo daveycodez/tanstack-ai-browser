@@ -11,6 +11,7 @@ import { stream } from "@tanstack/ai-react"
 
 import { getMcpClients, reportMcpDiscoveryError } from "#/lib/mcp"
 import { systemPromptSetting } from "#/lib/settings"
+import { calculatorTool, calculatorToolSetting } from "#/lib/calculator"
 import { locationToolDefinition, locationToolSetting } from "#/lib/location"
 import { timeTools, timeToolsSetting } from "#/lib/time"
 import { todayLine } from "#/lib/time-server"
@@ -120,10 +121,12 @@ async function* reply(
     // The system prompt from Settings: the default, or the user's own (none
     // if they saved it empty), then today's date (lib/time-server.ts). Models
     // read the time of day with the time tool.
-    systemPrompts: [systemPromptSetting.get().trim(), todayLine()].filter(Boolean),
+    systemPrompts: [systemPromptSetting.get().trim(), todayLine()].filter(
+      Boolean
+    ),
     // Tools, for a model that calls them (LFM2.5-Audio doesn't, and gets
     // none). The built-in ones, unless turned off in Settings: current time,
-    // location, then weather. The location tool is a client tool, only its
+    // location, weather, then the calculator. The location tool is a client tool, only its
     // definition here, so the run pauses for useChat to run its browser part
     // (components/chat/thread.tsx). The image tool, once an image model is
     // picked in Settings (lib/image.ts). Then the MCP servers' tools, Exa's web
@@ -134,6 +137,7 @@ async function* reply(
         ...(timeToolsSetting.get() ? timeTools() : []),
         ...(locationToolSetting.get() ? [locationToolDefinition] : []),
         ...(weatherToolSetting.get() ? [weatherTool] : []),
+        ...(calculatorToolSetting.get() ? [calculatorTool] : []),
         ...(pickedImageModel() ? [imageToolFor(model)] : [])
       ],
       mcp: {
