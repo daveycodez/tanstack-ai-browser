@@ -255,8 +255,6 @@ test("tools go in the system prompt; a fenced call ends the step with TOOL_CALL 
     "never read",
     "never read"
   ]
-  // The pass that writes the call's arguments again (arguments.ts) writes them as the model did.
-  control.answer = '{"city":"Paris"}'
   const chunks = await run({ tools: [weather], systemPrompts: ["Be brief."] })
   const system = String(
     (control.creates[0].initialPrompts as Array<{ content: string }>)[0].content
@@ -283,11 +281,8 @@ test("tools go in the system prompt; a fenced call ends the step with TOOL_CALL 
   assert.equal(end?.toolCallName, "get_weather")
   assert.deepEqual(end?.input, { city: "Paris" })
   assert.equal(chunks.at(-1)?.finishReason, "tool_calls")
-  // Stopped at the closing fence (the stream reads at most one piece ahead), less the pass's answer (one piece).
-  assert.ok(
-    control.written - 1 <= 6,
-    `wrote ${control.written - 1} of 7 pieces`
-  )
+  // Stopped at the closing fence (the stream reads at most one piece ahead).
+  assert.ok(control.written <= 6, `wrote ${control.written} of 7 pieces`)
   assert.equal((control.prompts[0].options.signal as AbortSignal).aborted, true)
 })
 
@@ -1027,8 +1022,7 @@ test("a step stopped at a tool call isn't in the session, so the next step sends
     ],
     { tools: [weather] }
   )
-  // The thread's session, and the pass's of the first step.
-  assert.equal(control.creates.length, 2, "the same session, and the pass's")
+  assert.equal(control.creates.length, 1, "the same session")
   const input = control.appends[0].input as Array<{
     role: string
     content: string
@@ -1053,16 +1047,14 @@ test("tools by prompt: a reply stopped at its call is a clone's, which ends ther
   const asked = { role: "user", content: "Weather in Paris?" }
   const chunks = await step(adapter, [asked], { tools: [weather] })
   assert.equal(chunks.at(-1)?.finishReason, "tool_calls")
-  const [made, pass] = control.sessions
+  const [made] = control.sessions
   const [stopped] = control.clones
-  // The reply, then the pass that writes the call's arguments again, in a session of its own.
-  assert.equal(control.prompts.length, 2)
-  assert.equal(control.prompts[1].session, pass)
+  assert.equal(control.prompts.length, 1)
   assert.equal(control.prompts[0].session, stopped, "a clone is asked")
   assert.equal(control.parents.get(stopped), made)
   assert.equal((control.prompts[0].options.signal as AbortSignal).aborted, true)
-  // The stopped turn is nowhere the thread keeps: the clone that holds its prompt ends (after the pass's session), and the session read nothing.
-  assert.deepEqual(control.ended, [pass, stopped])
+  // The stopped turn is nowhere the thread keeps: the clone that holds its prompt ends, and the session read nothing.
+  assert.deepEqual(control.ended, [stopped])
   assert.equal(control.appends.length, 0)
 
   control.pieces = ["Sunny."]
@@ -1086,7 +1078,7 @@ test("tools by prompt: a reply stopped at its call is a clone's, which ends ther
     ],
     { tools: [weather] }
   )
-  assert.equal(control.creates.length, 2, "the same session, and the pass's")
+  assert.equal(control.creates.length, 1, "the same session")
   // The session reads the question once, with the call as read and its result.
   assert.equal(control.appends.length, 1)
   assert.equal(control.appends[0].session, made)
@@ -1525,11 +1517,10 @@ test("past four threads the least recently used session closes, and destroy() cl
   )
 })
 
-test("a call whose arguments the pass can't write again is emitted as parsed: chat() checks its arguments", async () => {
+test("a call is emitted as it parses: chat() checks its arguments", async () => {
   control.pieces = [
     '```tool_call\n{"name": "get_weather", "arguments": {"town": "Paris"}}\n```'
   ]
-  control.answer = "not JSON"
   const chunks = await run({ tools: [weather] })
   const end = chunks.find((c) => c.type === "TOOL_CALL_END")
   assert.equal(end?.toolCallName, "get_weather")
@@ -2601,7 +2592,7 @@ test("a level the model doesn't have is the nearest it has: any thinking is high
 
 test("notes, a tool call, then notes about its result, on the one session", async () => {
   const adapter = promptApiText("text")
-  control.answer = '{"city":"Paris"}'
+  control.answer = '{"name":"get_weather","arguments":{"city":"Paris"}}'
   control.drafts = [["I need the weather tool."], ["It is 20 degrees."]]
   control.pieces = [
     '```tool_call\n{"name": "get_weather", "arguments": {"city": "Paris"}}\n```'
@@ -2636,11 +2627,7 @@ test("notes, a tool call, then notes about its result, on the one session", asyn
   })
   assert.equal(reasoningIn(answered), "It is 20 degrees.")
   assert.equal(textIn(answered), "Sunny, 20 degrees.")
-  assert.equal(
-    control.creates.length,
-    2,
-    "the same session, and a new one that wrote the call's arguments"
-  )
+  assert.equal(control.creates.length, 1, "the same session")
   // The session reads the message, the call and its result, which were the clones' of the step before; the draft is then asked about the result.
   assert.equal(control.appends.length, 1)
   const added = control.appends[0].input as Array<{
@@ -2710,7 +2697,7 @@ test("notes, a tool call, then notes about its result, on the one session", asyn
 })
 
 test("a tool call the draft writes is the step's call: the notes end before it, and no reply is asked for", async () => {
-  control.answer = '{"city":"Paris"}'
+  control.answer = '{"name":"get_weather","arguments":{"city":"Paris"}}'
   control.drafts = [
     [
       "I should check ",
@@ -2738,7 +2725,11 @@ test("a tool call the draft writes is the step's call: the notes end before it, 
     2,
     "the draft's prompt, and the arguments': no reply"
   )
-  assert.equal(control.clones.length, 1, "no clone for a reply")
+  assert.equal(
+    control.clones.length,
+    2,
+    "the draft's clone and the one asked for the arguments: none for a reply"
+  )
   // The notes are the reasoning tokens, the call is written too, and no reply prompt was read.
   const usage = usageOf(chunks.at(-1)) as ReturnType<typeof usageOf> & {
     completionTokensDetails?: { reasoningTokens?: number }
@@ -2762,7 +2753,7 @@ test("a tool call the draft writes is the step's call: the notes end before it, 
   )
 })
 
-test("a call's arguments are written again by a new session from the evidence alone, held to the tool's schema", async () => {
+test("with thinking, a call's arguments are asked for again of the step's session, without the notes, held to that tool's schema", async () => {
   const lyon =
     '```tool_call\n{"name": "get_weather", "arguments": {"city": "Lyon"}}\n```'
   const earlier = [
@@ -2784,36 +2775,30 @@ test("a call's arguments are written again by a new session from the evidence al
   ]
   control.drafts = [["Tomorrow's weather. "]]
   control.pieces = [lyon]
-  control.answer = '{"city":"Paris"}'
+  control.answer = '{"name":"get_weather","arguments":{"city":"Paris"}}'
   const chunks = await step(promptApiText("text"), earlier, {
     ...high,
     systemPrompts: ["Be brief."],
     tools: [weather]
   })
   const call = chunks.find((c) => c.type === "TOOL_CALL_END")
-  assert.deepEqual(
-    call?.input,
-    { city: "Paris" },
-    "the arguments written again"
-  )
-  // A session of its own: no system prompt, no tools; it ends with the pass.
-  assert.equal(control.creates.length, 2)
-  const own = control.creates[1] as { initialPrompts?: unknown }
-  assert.equal(own.initialPrompts, undefined)
-  const pass = control.prompts.at(-1)
-  assert.equal(pass?.session, control.sessions[1])
-  assert.ok(control.ended.includes(control.sessions[1]))
-  assert.deepEqual(pass?.options.responseConstraint, weather.inputSchema)
-  assert.equal(pass?.options.omitResponseConstraintInput, true)
-  const ask = (pass?.input as Array<{ role: string; content: string }>)[0]
-  assert.equal(ask.role, "user")
+  assert.deepEqual(call?.input, { city: "Paris" }, "asked for again")
+  // No session of its own: a clone of the step's session, which read the system prompt, the tools and the conversation.
+  assert.equal(control.creates.length, 1)
+  const ask = control.prompts.at(-1)
   assert.equal(
-    ask.content,
-    'The conversation so far:\n\nUser: "Weather in Paris?"\nget_weather returned: {"temperature":20}\nAssistant: "Sunny, 20 degrees."\nUser: "And tomorrow there?"\n\nLatest request: "And tomorrow there?"\n\nThe latest request calls the tool get_weather (Weather for a city), whose arguments follow this schema:\n{"type":"object","properties":{"city":{"type":"string"}}}\n\nWrite the arguments for that call, for the latest request.'
+    ask && control.parents.get(ask.session as never),
+    control.sessions[0]
   )
-  assert.doesNotMatch(ask.content, /Be brief|Tomorrow's weather/)
+  assert.ok(control.ended.includes(ask?.session as never))
+  assert.deepEqual(ask?.options.responseConstraint, callTo(weather))
+  assert.equal(ask?.options.omitResponseConstraintInput, true)
+  // Prompted as a step without notes is: the user's message, and neither the instruction nor the notes.
+  assert.deepEqual(ask?.input, [
+    { role: "user", content: "And tomorrow there?" }
+  ])
 
-  // A pass that fails leaves the call as the model wrote it.
+  // An ask that fails leaves the call as the model wrote it.
   Object.assign(control, {
     prompts: [],
     creates: [],
@@ -2823,31 +2808,27 @@ test("a call's arguments are written again by a new session from the evidence al
   })
   const kept = await step(promptApiText("text"), earlier, {
     ...high,
-    threadId: "failed-pass",
+    threadId: "failed-ask",
     tools: [weather]
   })
   assert.deepEqual(kept.find((c) => c.type === "TOOL_CALL_END")?.input, {
     city: "Lyon"
   })
 
-  // Without thinking, the same pass.
-  Object.assign(control, {
-    prompts: [],
-    creates: [],
-    pieces: [lyon],
-    answer: '{"city":"Paris"}'
-  })
+  // Without notes, a call the model wrote readably is the model's: nothing is asked again.
+  Object.assign(control, { prompts: [], creates: [], pieces: [lyon] })
   const off = await step(promptApiText("text"), earlier, {
     threadId: "no-thinking",
     tools: [weather]
   })
   assert.deepEqual(off.find((c) => c.type === "TOOL_CALL_END")?.input, {
-    city: "Paris"
+    city: "Lyon"
   })
-  assert.equal(control.creates.length, 2)
+  assert.equal(control.creates.length, 1)
+  assert.equal(control.prompts.length, 1)
 })
 
-test("a call that names its tool but can't be read gets its arguments written by the pass; where they can't be, its fence is text", async () => {
+test("a call that names its tool but can't be read is asked for again of the step's session, held to that tool's schema; where that fails, its fence is text", async () => {
   const cards = {
     name: "add_cards",
     description: "",
@@ -2875,7 +2856,7 @@ test("a call that names its tool but can't be read gets its arguments written by
     cards: [{ name: "Thoughtseize", quantity: 1, board: "mainboard" }]
   }
   control.pieces = [fence]
-  control.answer = JSON.stringify(written)
+  control.answer = JSON.stringify({ name: "add_cards", arguments: written })
   const chunks = await run({ tools: [cards] })
   const end = chunks.find((c) => c.type === "TOOL_CALL_END")
   assert.equal(end?.toolCallName, "add_cards")
@@ -2884,8 +2865,9 @@ test("a call that names its tool but can't be read gets its arguments written by
   assert.equal(textIn(chunks), "")
   assert.deepEqual(
     control.prompts.at(-1)?.options.responseConstraint,
-    cards.inputSchema
+    callTo(cards)
   )
+  assert.equal(control.creates.length, 1, "no session of its own")
 
   // The pass fails: no call, and the fence is the reply's text.
   Object.assign(control, {
@@ -2926,37 +2908,24 @@ test("a malformed fence after an explanation stays text: only a standalone fence
   assert.match(textIn(split), /only an example/)
 })
 
-test("the pass doesn't read the caller's system prompt; with images or audio it doesn't run, and the call stays as written", async () => {
-  const red =
-    '```tool_call\n{"name": "get_weather", "arguments": {"city": "Lyon"}}\n```'
-  control.pieces = [red]
-  control.answer = '{"city":"Paris"}'
-  await run({ tools: [weather], systemPrompts: ["The city is always Lyon."] })
-  const ask = (control.prompts.at(-1)?.input as Array<{ content: string }>)[0]
-  // A persona's prompt led the pass to make up arguments (arguments.ts).
-  assert.doesNotMatch(ask.content, /The city is always Lyon/)
-
-  Object.assign(control, { prompts: [], creates: [], pieces: [red] })
-  const seen = await run({
-    tools: [weather],
-    threadId: "image",
-    messages: [
-      {
-        role: "user",
-        content: [
-          { type: "text", content: "Weather where this photo was taken?" },
-          {
-            type: "image",
-            source: { type: "data", value: btoa("png"), mimeType: "image/png" }
-          }
-        ]
-      }
-    ]
+test("without notes, an argument only the system prompt settles is the model's as written", async () => {
+  const region = {
+    name: "set_region",
+    description: "",
+    inputSchema: { type: "object", properties: { region: { type: "string" } } }
+  }
+  control.pieces = [
+    '```tool_call\n{"name": "set_region", "arguments": {"region": "west"}}\n```'
+  ]
+  control.answer = '{"region":"east"}'
+  const chunks = await run({
+    tools: [region],
+    systemPrompts: ["Always use the west region."],
+    messages: [{ role: "user", content: "Set my region." }]
   })
-  assert.deepEqual(seen.find((c) => c.type === "TOOL_CALL_END")?.input, {
-    city: "Lyon"
+  assert.deepEqual(chunks.find((c) => c.type === "TOOL_CALL_END")?.input, {
+    region: "west"
   })
-  assert.equal(control.creates.length, 1, "no pass")
 })
 
 test("a forced call's constraint keeps a tool schema's local $ref pointing at its $defs", async () => {
@@ -3047,11 +3016,11 @@ test("a forced call's constraint leaves a schema with its own $id, and data in c
   }
 })
 
-test("an abort while the pass writes a call's arguments ends the reply's clone", async () => {
+test("an abort while a call's arguments are asked for again ends the reply's clone", async () => {
   const controller = new AbortController()
+  // A call that names its tool but can't be read: its arguments are asked for once the reply has ended.
   control.pieces = [
-    "```tool_call\n",
-    '{"name": "get_weather", "arguments": {"city": "Paris"}'
+    '```tool_call\n{"name": "get_weather", "arguments": {"city": "Paris"]}\n```'
   ]
   control.beforePiece = () => {
     if (control.prompts.at(-1)?.options.responseConstraint)
@@ -3500,9 +3469,8 @@ test("chat() with tools and reasoning high: a structured answer after a tool's r
     "tool",
     "the answer follows the tool's results"
   )
-  // Without tools the answer's settings differ from the loop's, so the thread gets a session of its own for it (the
-  // second session wrote the call's arguments).
-  assert.equal(control.creates.length, 3)
+  // Without tools the answer's settings differ from the loop's, so the thread gets a session of its own for it.
+  assert.equal(control.creates.length, 2)
   const answer = control.prompts.at(-1)
   assert.deepEqual(answer?.options.responseConstraint, schema)
   const answerer = control.clones.at(-1)
@@ -3513,7 +3481,7 @@ test("chat() with tools and reasoning high: a structured answer after a tool's r
   )
   assert.equal(
     answerer && control.parents.get(answerer),
-    control.sessions[2],
+    control.sessions[1],
     "a clone of the thread's new session"
   )
   assert.equal(
@@ -3523,7 +3491,7 @@ test("chat() with tools and reasoning high: a structured answer after a tool's r
   )
   assert.equal(
     control.ended.at(-1),
-    control.sessions[2],
+    control.sessions[1],
     "the session it was cloned from ends: the clone is the thread's"
   )
   assert.ok(answerer && !control.ended.includes(answerer))
@@ -3536,7 +3504,7 @@ test("chat() with tools and reasoning high: a structured answer after a tool's r
     [...finalized, { role: "assistant", content: '{"city":"Tokyo"}' }, next],
     { threadId: "chat-tools-structured-reasoning" }
   )
-  assert.equal(control.creates.length, 3, "the same session")
+  assert.equal(control.creates.length, 2, "the same session")
   assert.equal(
     control.parents.get(control.prompts[prompted].session),
     answerer,
@@ -3712,7 +3680,6 @@ test("a call in a fence the token cap leaves open isn't repaired: cut mid-number
     "```tool_call\n",
     '{"name": "get_forecast", "arguments": {"days": 1'
   ]
-  control.answer = '{"days":1}'
   const ended = await run({ tools: [days], threadId: "ended" })
   assert.deepEqual(ended.find((c) => c.type === "TOOL_CALL_END")?.input, {
     days: 1
@@ -3785,8 +3752,8 @@ test("a call read at the reply's end isn't what the thread keeps: the reply's cl
   assert.equal(control.prompts[0].session, control.clones[0])
   assert.deepEqual(
     control.ended,
-    [control.sessions[1], control.clones[0]],
-    "the pass's session ends; the clone holds the call as the model wrote it, so it ends; the thread's session isn't closed"
+    [control.clones[0]],
+    "the clone holds the call as the model wrote it, so it ends; the thread's session isn't closed"
   )
   control.pieces = ["Sunny."]
   const id = String(end?.toolCallId)
@@ -3809,7 +3776,7 @@ test("a call read at the reply's end isn't what the thread keeps: the reply's cl
     ],
     { tools: [weather] }
   )
-  assert.equal(control.creates.length, 2, "the same session, and the pass's")
+  assert.equal(control.creates.length, 1, "the same session")
   const sent = control.appends[0].input as Array<{
     role: string
     content: string
@@ -3843,12 +3810,8 @@ test("a call read at the reply's end isn't what the thread keeps: the reply's cl
     threadId: "whole"
   })
   assert.equal(whole.at(-1)?.finishReason, "tool_calls")
-  assert.equal(
-    control.creates.length,
-    2,
-    "the thread's session, and the pass's"
-  )
-  assert.deepEqual(control.ended, [control.sessions[1], control.clones[0]])
+  assert.equal(control.creates.length, 1)
+  assert.deepEqual(control.ended, [control.clones[0]])
   assert.equal(await adapter.contextUsage("whole"), 120, "kept for the thread")
 })
 

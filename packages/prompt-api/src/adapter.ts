@@ -31,7 +31,6 @@ import type {
   StructuredOutputResult
 } from "@tanstack/ai/adapters"
 
-import { argumentsPrompt } from "./arguments.js"
 import { contentText, mediaIn, toLanguageModelMessages } from "./messages.js"
 import {
   baseOptions,
@@ -825,53 +824,53 @@ export class PromptApiTextAdapter extends BaseTextAdapter<
   }
 
   /**
-   * A call's arguments written again by a new session that holds nothing but
-   * the ask (see arguments.ts), held to the tool's schema. The call as the
-   * model wrote it where the tool has no schema, where the conversation holds
-   * images or audio (evidence the pass, reading text, wouldn't see), or where
-   * the pass fails or runs away; an abort is thrown on.
+   * A call's arguments asked for again, of a clone of the step's session:
+   * the session that read the system prompt, the tools and the conversation,
+   * prompted as a step without notes is (`plain`), its reply held to a call
+   * to that tool (`callConstraint`), as a named `toolChoice` holds it. For a
+   * call the reply wrote after working notes (Gemini Nano's notes read "can
+   * you add one?" as "add any card", and the call followed them), and for a
+   * call that named its tool but couldn't be read. The tool stays the one
+   * the model chose. The call as it was where the ask fails or runs away; an
+   * abort is thrown on.
    */
-  private async grounded(
+  private async reasked(
     call: StepCall,
     tools: ReadonlyArray<Tool>,
-    options: TextOptions<PromptApiTextModelOptions>,
+    session: LanguageModelSession,
+    plain: Array<LanguageModelMessage>,
     life: Life,
     max: number | undefined
   ): Promise<StepCall> {
-    const { messages } = options
     const tool = tools.find((t) => t.name === call.name)
-    const schema = tool?.inputSchema
-    if (!tool || !schema || mediaIn(messages).length > 0) return call
+    if (!tool) return call
     const { signal } = life
-    let session: LanguageModelSession | undefined
+    let asker: LanguageModelSession | undefined
     try {
-      session = await createSession(
-        baseOptions(this.languages),
-        signal,
-        this.onDownloadProgress
-      )
-      life.sessions.add(session)
-      if (this.onContextOverflow)
-        session.addEventListener("contextoverflow", this.onContextOverflow)
+      asker = await this.clone(session, life)
       const written = await this.constrained(
-        session,
-        [
-          {
-            role: "user",
-            content: argumentsPrompt(messages, tool, schema)
-          }
-        ],
-        { responseConstraint: schema, omitResponseConstraintInput: true },
+        asker,
+        plain,
+        {
+          responseConstraint: callConstraint([tool]),
+          omitResponseConstraintInput: true
+        },
         signal,
         max
       )
       if (written.stopped) return call
-      return { ...call, arguments: JSON.parse(written.text) as unknown }
+      const asked = JSON.parse(written.text) as {
+        name?: unknown
+        arguments?: unknown
+      }
+      // Not the call it was held to: the call as it was.
+      if (asked.name !== tool.name || asked.arguments === undefined) return call
+      return { ...call, arguments: asked.arguments }
     } catch (error) {
       if (signal.aborted) throw error
       return call
     } finally {
-      if (session) destroySession(session)
+      if (asker) destroySession(asker)
     }
   }
 
@@ -1073,6 +1072,9 @@ export class PromptApiTextAdapter extends BaseTextAdapter<
       let replier = session
       // The reply's clone holds the step's messages too: it goes on as the thread's session if its reply finishes.
       let successor = false
+      // What a step without notes would prompt the session with, where the session itself isn't asked (a clone
+      // is): a call's arguments can then be asked for again of another clone (`reasked`).
+      let plain: Array<LanguageModelMessage> | undefined
       if (step.thinking) {
         // The thread's session reads the step's messages once (`append`) and
         // stays the thread's: the draft and the reply each go on from a clone
@@ -1127,6 +1129,7 @@ export class PromptApiTextAdapter extends BaseTextAdapter<
                 message ? [...before, message] : before,
                 noted.join("\n\n")
               )
+        plain = message ? [...before, message] : withWorkingNotes(before, "")
         const replied = !draft.capped && (draft.calls.length === 0 || !!forced)
         // Nothing where the session read nothing and no reply was asked for (the draft made the call at the first message).
         const reads = appends
@@ -1153,7 +1156,10 @@ export class PromptApiTextAdapter extends BaseTextAdapter<
         }
         input = withWorkingNotes(appends ? [] : step.input, "")
         read = appends ? [...step.input, ...input] : input
-        if (kept) replier = await this.clone(session, life)
+        if (kept) {
+          replier = await this.clone(session, life)
+          plain = input
+        }
       } else if (kept) {
         // A thread's session is never asked itself. Chrome keeps the prompt of
         // a turn that's stopped (at a tool call by prompt, at the token cap,
@@ -1163,6 +1169,7 @@ export class PromptApiTextAdapter extends BaseTextAdapter<
         // finishes goes on as the thread's session (below).
         replier = await this.clone(session, life)
         successor = true
+        plain = input
       }
       // Tools by prompt: calls are read out of the text. Without tools, or with
       // the browser's own tool use, the text is all text.
@@ -1283,19 +1290,27 @@ export class PromptApiTextAdapter extends BaseTextAdapter<
             ? [readerCall]
             : [])
       ]
-      // Tools by prompt: the model chose the tool, and its arguments are written again apart (arguments.ts).
-      // Not a forced call's: its arguments were already held to the schema in a reply that read the whole conversation.
-      if (reader && !forced)
+      // Tools by prompt: the model chose the tool. A call written after working notes, and one that named its tool
+      // but couldn't be read, get their arguments from the step's session without notes (`reasked`). A call a
+      // reply without notes wrote is the model's as written. Not a forced call: it was held to the schema already.
+      const unread = !drafted && reader?.unread
+      if (reader && !forced && plain && (step.thinking || unread))
         try {
           for (const [index, call] of calls.entries())
-            calls[index] = await this.grounded(call, tools, options, life, max)
+            calls[index] = await this.reasked(
+              call,
+              tools,
+              session,
+              plain,
+              life,
+              max
+            )
         } catch (error) {
-          // Stopped while the pass wrote: a finished reply's clone, kept for the thread above, ends here.
+          // Stopped while the arguments were asked for: a finished reply's clone, kept for the thread above, ends here.
           if (replier !== session) destroySession(replier)
           throw error
         }
       // A call that named its tool but couldn't be read, whose arguments couldn't be written either: its fence is text.
-      const unread = !drafted && reader?.unread
       if (unread && calls.at(-1) === readerCall) {
         calls.pop()
         ending.splice(1, 0, unread)
