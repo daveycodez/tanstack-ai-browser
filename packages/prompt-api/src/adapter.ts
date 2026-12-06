@@ -1116,8 +1116,11 @@ export class PromptApiTextAdapter extends BaseTextAdapter<
       }
       // Tools by prompt: calls are read out of the text. Without tools, or with
       // the browser's own tool use, the text is all text.
+      // A call that names its tool but can't be read gets its arguments written (below).
       const reader =
-        tools.length > 0 && !native ? toolCallReader(tools) : undefined
+        tools.length > 0 && !native
+          ? toolCallReader(tools, { named: true })
+          : undefined
       // The browser's own calls, as they come.
       const nativeCalls: Array<LanguageModelToolCall> = []
       let text = ""
@@ -1216,14 +1219,18 @@ export class PromptApiTextAdapter extends BaseTextAdapter<
       // A reply the cap stopped isn't the model's end: its open fence isn't repaired.
       const ending =
         reader && !forced ? [reader.end(capped), reader.trailing] : []
+      const readerCall =
+        reader?.call && !forced
+          ? { id: nextId("call"), ...reader.call }
+          : undefined
       const calls: Array<StepCall> = drafted ?? [
         ...nativeCalls.map(stepCall),
         ...(forced
           ? finished
             ? [forcedCall(written, tools)]
             : []
-          : reader?.call
-            ? [{ id: nextId("call"), ...reader.call }]
+          : readerCall
+            ? [readerCall]
             : [])
       ]
       // Tools by prompt: the model chose the tool, and its arguments are written again apart (arguments.ts).
@@ -1237,6 +1244,12 @@ export class PromptApiTextAdapter extends BaseTextAdapter<
             life,
             max
           )
+      // A call that named its tool but couldn't be read, whose arguments couldn't be written either: its fence is text.
+      const unread = !drafted && reader?.unread
+      if (unread && calls.at(-1) === readerCall) {
+        calls.pop()
+        ending.splice(1, 0, unread)
+      }
       // The thread's session from here, for the step's token counts.
       let thread = session
       if (successor && finished) {

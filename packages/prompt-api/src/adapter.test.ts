@@ -2847,6 +2847,58 @@ test("a call's arguments are written again by a new session from the evidence al
   assert.equal(control.creates.length, 2)
 })
 
+test("a call that names its tool but can't be read gets its arguments written by the pass; where they can't be, its fence is text", async () => {
+  const cards = {
+    name: "add_cards",
+    description: "",
+    inputSchema: {
+      type: "object",
+      properties: {
+        cards: {
+          type: "array",
+          items: {
+            type: "object",
+            properties: {
+              name: { type: "string" },
+              quantity: { type: "number" },
+              board: { type: "string" }
+            }
+          }
+        }
+      }
+    }
+  }
+  // Gemini Nano (Chrome 158): the right card, then keys from another tool and a stray `]`.
+  const fence =
+    '```tool_call\n{"name": "add_cards", "arguments": { "cards": [{"name": "Thoughtseize", "quantity": 1, "board": "mainboard"}], "from": "deck", "to": "mainboard"}]}\n```'
+  const written = {
+    cards: [{ name: "Thoughtseize", quantity: 1, board: "mainboard" }]
+  }
+  control.pieces = [fence]
+  control.answer = JSON.stringify(written)
+  const chunks = await run({ tools: [cards] })
+  const end = chunks.find((c) => c.type === "TOOL_CALL_END")
+  assert.equal(end?.toolCallName, "add_cards")
+  assert.deepEqual(end?.input, written)
+  assert.equal(chunks.at(-1)?.finishReason, "tool_calls")
+  assert.equal(textIn(chunks), "")
+  assert.deepEqual(
+    control.prompts.at(-1)?.options.responseConstraint,
+    cards.inputSchema
+  )
+
+  // The pass fails: no call, and the fence is the reply's text.
+  Object.assign(control, {
+    prompts: [],
+    pieces: ["Adding. ", fence],
+    answer: "not JSON"
+  })
+  const failed = await run({ tools: [cards], threadId: "failed" })
+  assert.ok(!failed.some((c) => c.type === "TOOL_CALL_END"), "no call")
+  assert.equal(textIn(failed), "Adding. " + fence)
+  assert.equal(failed.at(-1)?.finishReason, "stop")
+})
+
 test("a call in a fence the draft leaves open is the step's too; a call to a tool the step doesn't offer is notes", async () => {
   control.drafts = [
     [

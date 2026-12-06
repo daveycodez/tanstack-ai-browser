@@ -373,6 +373,52 @@ test("a fenced call short of a closing bracket is the call, closed or left open;
   })
 })
 
+test("with named, a fence that names one of the tools but can't be read is a call to it, its arguments still to write", () => {
+  // Gemini Nano (Chrome 158): the right card, then keys from another tool and a stray `]`.
+  const fence =
+    '```tool_call\n{"name": "add_cards", "arguments": { "cards": [{"name": "Thoughtseize", "quantity": 1, "board": "mainboard"}], "from": "deck", "to": "mainboard"}]}\n```'
+  const tools = [{ name: "add_cards" }, { name: "move_cards" }]
+  const named = toolCallReader(tools, { named: true })
+  assert.equal(named.push(fence + " after"), "")
+  assert.deepEqual(named.call, { name: "add_cards", arguments: {} })
+  assert.equal(named.unread, fence)
+  assert.equal(named.trailing, " after")
+  // Without named, as before: text.
+  const plain = toolCallReader(tools)
+  assert.equal(plain.push(fence) + plain.end(), fence)
+  assert.equal(plain.call, undefined)
+  // Left open at the reply's end, the same; not where the reply was cut.
+  const open = toolCallReader(tools, { named: true })
+  open.push(fence.slice(0, -4))
+  assert.equal(open.end(), "")
+  assert.equal(open.unread, fence.slice(0, -4))
+  const cut = toolCallReader(tools, { named: true })
+  cut.push(fence.slice(0, -4))
+  assert.equal(cut.end(true), fence.slice(0, -4))
+  assert.equal(cut.call, undefined)
+  // A name the step doesn't offer, a name not at the head of the body, or a body that reads as a call (to another tool): text.
+  for (const body of [
+    '{"name": "create_deck", "arguments": {]}',
+    '{"arguments": {]}, "name": "add_cards"}',
+    '{"name": "other", "arguments": {}}'
+  ]) {
+    const reader = toolCallReader(tools, { named: true })
+    const text = "```tool_call\n" + body + "\n```"
+    assert.equal(reader.push(text) + reader.end(), text, body)
+    assert.equal(reader.call, undefined)
+    assert.equal(reader.unread, undefined)
+  }
+  // A body that reads is the call as written, nothing unread.
+  const read = toolCallReader(tools, { named: true })
+  read.push(
+    '```tool_call\n{"name": "add_cards", "arguments": {"cards": []}}\n```'
+  )
+  assert.deepEqual(
+    [read.call, read.unread],
+    [{ name: "add_cards", arguments: { cards: [] } }, undefined]
+  )
+})
+
 test("no call: all the text is shown", () => {
   assert.deepEqual(read(["It's ", "sunny ", "today."]), {
     shown: "It's sunny today.",

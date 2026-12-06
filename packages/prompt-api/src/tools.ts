@@ -551,7 +551,8 @@ function partialFenceStart(text: string) {
  * nothing more was coming), else text.
  */
 export function toolCallReader(
-  tools?: ReadonlyArray<Pick<Tool, "name" | "inputSchema">>
+  tools?: ReadonlyArray<Pick<Tool, "name" | "inputSchema">>,
+  { named = false }: { named?: boolean } = {}
 ) {
   const names = tools?.map((tool) => tool.name)
   const parameterNames: ParameterNames = (name) => {
@@ -566,6 +567,24 @@ export function toolCallReader(
   let trailing = ""
   // The call as read isn't the model's text: `end` added a fence's closing brackets, or keys copying its schema went.
   let repaired = false
+  // With `named`, the fence of a call that names its tool but couldn't be read: its arguments are still to write.
+  let unread: string | undefined
+
+  /**
+   * With `named`, a JSON fence body that doesn't parse but opens with the name
+   * of one of `tools`: `{"name": "<tool>", …`. A call to that tool, its
+   * arguments still to write (`unread`).
+   */
+  const namedOnly = (
+    body: string,
+    fence: string
+  ): ParsedToolCall | undefined => {
+    if (!named || !names) return undefined
+    const name = /^\{\s*"name"\s*:\s*"([^"\\]+)"\s*,/.exec(body.trim())?.[1]
+    if (!name || !names.includes(name)) return undefined
+    unread = fence
+    return { name, arguments: {} }
+  }
 
   /** A call to one of `tools` (any, when not given), without keys that copy its schema's own keywords. */
   const known = (
@@ -622,9 +641,9 @@ export function toolCallReader(
       const close = fenceClose(buffer, start.end, start.start.length)
       if (close === -1) return shown
       const fence = buffer.slice(0, close + start.end.length)
-      call = known(
-        parseToolCall(fence.slice(start.start.length, close), parameterNames)
-      )
+      const body = fence.slice(start.start.length, close)
+      const parsed = parseToolCall(body, parameterNames)
+      call = parsed ? known(parsed) : namedOnly(body, fence)
       buffer = buffer.slice(fence.length)
       start = undefined
       if (call) trailing = buffer
@@ -649,6 +668,15 @@ export function toolCallReader(
     get repaired() {
       return repaired
     },
+    /**
+     * With `named`, the fence of a call that names one of `tools` but whose
+     * body couldn't be read (Gemini Nano: a stray `]`, keys from another
+     * tool): the call's arguments are still to write, and where they can't
+     * be, the fence is text.
+     */
+    get unread() {
+      return unread
+    },
     push(piece: string): string {
       buffer += piece
       return read()
@@ -665,8 +693,13 @@ export function toolCallReader(
         const whole = known(parseToolCall(body, parameterNames, false))
         const closed =
           whole || cut ? undefined : known(parseToolCall(body, parameterNames))
-        if (whole || closed) {
-          call = whole ?? closed
+        // Not where the reply was cut: the call may not have been finished.
+        const onlyNamed =
+          whole || cut || parseToolCall(body, parameterNames)
+            ? undefined
+            : namedOnly(body, buffer)
+        if (whole || closed || onlyNamed) {
+          call = whole ?? closed ?? onlyNamed
           repaired ||= !!closed
           buffer = ""
           return ""
