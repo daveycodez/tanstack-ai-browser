@@ -36,10 +36,16 @@ import { runSuite } from "./suite.js"
 import type { EvalAdapter } from "./suite.js"
 
 type Log = (line: string) => void
-type Factory = (params: URLSearchParams, log: Log) => Promise<{ adapter: EvalAdapter; label: string }>
+type Factory = (
+  params: URLSearchParams,
+  log: Log
+) => Promise<{ adapter: EvalAdapter; label: string }>
 
 /** Loads the model first (downloading it the first time), so a step's time limit counts only its reply. */
-const loaded = async <T extends { create(options?: object): Promise<unknown> }>(adapter: T, log: Log) => {
+const loaded = async <T extends { create(options?: object): Promise<unknown> }>(
+  adapter: T,
+  log: Log
+) => {
   let shown = -1
   await adapter.create({
     onDownloadProgress: (progress: number) => {
@@ -54,12 +60,17 @@ const ADAPTERS: Record<string, Factory> = {
   "prompt-api": async (_params, log) => {
     const adapter = promptApiText()
     const availability = await adapter.availability()
-    if (availability === "unavailable") throw new Error("The Prompt API's model is unavailable in this browser.")
+    if (availability === "unavailable")
+      throw new Error("The Prompt API's model is unavailable in this browser.")
     // The browser starts its model's download only from a user gesture: a click on the page.
     if (availability !== "available") {
       log("CLICK the page to download the model")
       await new Promise<void>((resolve, reject) =>
-        addEventListener("click", () => void adapter.create().then(() => resolve(), reject), { once: true })
+        addEventListener(
+          "click",
+          () => void adapter.create().then(() => resolve(), reject),
+          { once: true }
+        )
       )
     }
     const variant = await adapter.variant()
@@ -79,30 +90,54 @@ const ADAPTERS: Record<string, Factory> = {
   mlkit: async (params, log) => {
     const adapter = await loaded(
       mlkitText({
-        ...(params.get("stage") === "preview" && { releaseStage: "preview" as const }),
-        ...(params.get("preference") === "fast" && { preference: "fast" as const })
+        ...(params.get("stage") === "preview" && {
+          releaseStage: "preview" as const
+        }),
+        ...(params.get("preference") === "fast" && {
+          preference: "fast" as const
+        })
       }),
       log
     )
     const variant = await adapter.variant()
-    return { adapter, label: variant ? `${variant.displayName} (${variant.baseModelName}, ML Kit)` : "Gemini Nano (ML Kit)" }
+    return {
+      adapter,
+      label: variant
+        ? `${variant.displayName} (${variant.baseModelName}, ML Kit)`
+        : "Gemini Nano (ML Kit)"
+    }
   },
   webgllm: async (params, log) => {
     const model = params.get("model") ?? "LiquidAI/LFM3-1.7B-GGUF"
-    return { adapter: await loaded(webgllmText(model, { contextLength: 8192 }), log), label: `${model} (webgllm)` }
+    return {
+      adapter: await loaded(webgllmText(model, { contextLength: 8192 }), log),
+      label: `${model} (webgllm)`
+    }
   },
   "transformers-js": async (params, log) => {
     const model = params.get("model") ?? "onnx-community/LFM3-1.7B-ONNX"
-    return { adapter: await loaded(transformersJsText(model), log), label: `${model} (Transformers.js)` }
+    return {
+      adapter: await loaded(transformersJsText(model), log),
+      label: `${model} (Transformers.js)`
+    }
   },
   "web-llm": async (params, log) => {
     const model = params.get("model") ?? "Qwen3-0.6B-q4f16_1-MLC"
-    return { adapter: await loaded(webLlmText(model), log), label: `${model} (WebLLM)` }
+    return {
+      adapter: await loaded(webLlmText(model), log),
+      label: `${model} (WebLLM)`
+    }
   },
   wllama: async (params, log) => {
     const model = params.get("model") ?? "LiquidAI/LFM3-1.7B-GGUF"
     const gpu = params.get("gpu") !== "false"
-    return { adapter: await loaded(wllamaText(model, { contextLength: 8192, gpu }), log), label: `${model} (wllama, ${gpu ? "WebGPU" : "CPU"})` }
+    return {
+      adapter: await loaded(
+        wllamaText(model, { contextLength: 8192, gpu }),
+        log
+      ),
+      label: `${model} (wllama, ${gpu ? "WebGPU" : "CPU"})`
+    }
   }
 }
 
@@ -111,19 +146,35 @@ export async function runEval(params: URLSearchParams, log: Log) {
   try {
     const name = params.get("adapter") ?? "prompt-api"
     const make = ADAPTERS[name]
-    if (!make) throw new Error(`No adapter "${name}": one of ${Object.keys(ADAPTERS).join(", ")}`)
+    if (!make)
+      throw new Error(
+        `No adapter "${name}": one of ${Object.keys(ADAPTERS).join(", ")}`
+      )
     log(`UA ${navigator.userAgent}`)
     const { adapter, label } = await make(params, log)
     const thinking = params.get("thinking")
     const system = params.get("system")?.trim()
-    log(`ADAPTER ${name} MODEL ${label}${thinking ? ` THINKING ${thinking}` : ""}`)
+    log(
+      `ADAPTER ${name} MODEL ${label}${thinking ? ` THINKING ${thinking}` : ""}`
+    )
     if (system) log(`SYSTEM ${JSON.stringify(system)}`)
     await runSuite(adapter, {
       runs: Number(params.get("runs") ?? 4),
-      ...(params.get("tools") === "lofi-agent" && { tools: "lofi-agent" as const }),
+      ...(params.get("tools") === "lofi-agent" && {
+        tools: "lofi-agent" as const
+      }),
       ...(params.get("cases") && { cases: params.get("cases")!.split(",") }),
-      request: { ...(thinking && { reasoning: { level: thinking, summary: false } }), ...(system && { systemPrompts: [system] }) },
-      label: [label, thinking && `thinking ${thinking}`, system && "system prompt"].filter(Boolean).join(", "),
+      request: {
+        ...(thinking && { reasoning: { level: thinking, summary: false } }),
+        ...(system && { systemPrompts: [system] })
+      },
+      label: [
+        label,
+        thinking && `thinking ${thinking}`,
+        system && "system prompt"
+      ]
+        .filter(Boolean)
+        .join(", "),
       log
     })
     log("ALL DONE")
