@@ -864,3 +864,31 @@ test("notes=1 logs every step's notes in the CASE line's order, an opening's and
     'NOTES weather-here-after-hi run 1: ["Greet.","Look up."]'
   )
 })
+
+test("a step whose stream throws keeps its notes, its error and the opening turn before it", async () => {
+  const notes = (delta) => ({ type: "REASONING_MESSAGE_CONTENT", delta })
+  const { lines } = await run(
+    {
+      model: "fake",
+      async *chatStream({ messages }) {
+        if (messages.at(-1)?.content === "hi") {
+          yield notes("Greet.")
+          yield text("Hello!")
+          return
+        }
+        yield notes("Look up.")
+        throw new Error("stream broke")
+      }
+    },
+    ["weather-here-after-hi"],
+    { notes: true, tools: "lofi-agent" }
+  )
+  assert.match(
+    lines.find((l) => l.startsWith("CASE")),
+    /FAIL .*opening text:Hello! \|\| error:stream broke/
+  )
+  assert.equal(
+    lines.find((l) => l.startsWith("NOTES")),
+    'NOTES weather-here-after-hi run 1: ["Greet.","Look up."]'
+  )
+})

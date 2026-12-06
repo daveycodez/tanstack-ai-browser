@@ -824,7 +824,12 @@ export async function runSuite(
       return await Promise.race([reply, limit])
     } catch (error) {
       if (abortController.signal.aborted) return timedOut()
-      throw error
+      // A stream that throws is the step's failure, like a RUN_ERROR: the turns before it and its notes stay.
+      return {
+        kind: "error",
+        text: String((error as Error)?.message ?? error),
+        ...(notes && { notes })
+      }
     } finally {
       clearTimeout(timer)
       if (abortController.signal.aborted) {
