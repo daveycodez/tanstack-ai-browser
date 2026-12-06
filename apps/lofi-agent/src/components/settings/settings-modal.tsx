@@ -23,6 +23,7 @@ import { useState } from "react"
 
 import { threadsCollection } from "#/lib/db"
 import { DEFAULT_SYSTEM_PROMPT, systemPromptSetting } from "#/lib/settings"
+import { calculatorToolSetting } from "#/lib/calculator"
 import { locationToolSetting } from "#/lib/location"
 import { timeToolsSetting } from "#/lib/time"
 import { weatherToolSetting } from "#/lib/weather"
@@ -75,6 +76,9 @@ function SettingsForm({
   const [timeTools, setTimeTools] = useState(timeToolsSetting.get)
   const [locationTool, setLocationTool] = useState(locationToolSetting.get)
   const [weatherTool, setWeatherTool] = useState(weatherToolSetting.get)
+  const [calculatorTool, setCalculatorTool] = useState(
+    calculatorToolSetting.get
+  )
   const [imageModel, setImageModel] = useState(imageModelSetting.get)
   const picked = imageModelEntry(imageModel)
   return (
@@ -152,6 +156,20 @@ function SettingsForm({
             </Switch.Control>
           </Switch.Content>
         </Switch>
+        <Switch isSelected={calculatorTool} onChange={setCalculatorTool}>
+          <Switch.Content className="w-full justify-between gap-4">
+            <div className="flex min-w-0 flex-col gap-0.5">
+              <Label>Calculator</Label>
+              <Description>
+                Lets models work out sums exactly, instead of from memory.
+                Works offline.
+              </Description>
+            </div>
+            <Switch.Control className="shrink-0">
+              <Switch.Thumb />
+            </Switch.Control>
+          </Switch.Content>
+        </Switch>
         <Select
           variant="secondary"
           value={imageModel}
@@ -201,6 +219,7 @@ function SettingsForm({
             timeToolsSetting.set(timeTools)
             locationToolSetting.set(locationTool)
             weatherToolSetting.set(weatherTool)
+            calculatorToolSetting.set(calculatorTool)
             imageModelSetting.set(imageModel)
             onDone()
           }}

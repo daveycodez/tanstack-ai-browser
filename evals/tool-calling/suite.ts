@@ -18,6 +18,7 @@ import exa from "./exa.json"
 import lofiAgentTools from "./tools-lofi-agent.json"
 import mcpTools from "./tools.json"
 import { capToolResult } from "../../apps/lofi-agent/src/chat/tool-result-cap.ts"
+import { calculate } from "../../apps/lofi-agent/src/lib/calculator-server.ts"
 
 type Call = { id: string; name: string; input: unknown }
 
@@ -41,7 +42,6 @@ const FIXED: Record<string, string> = {
     day_of_week: "Sunday",
     is_dst: false
   }),
-  calculate: "391",
   // Lofi Agent's own tools, as they answer.
   // The location tool answers in a sentence (apps/lofi-agent/src/lib/location.ts, describeLocation), the weather tool in JSON.
   get_my_location:
@@ -283,13 +283,29 @@ const invalid = (
   return undefined
 }
 
-/** A tool call's result: Exa's recorded answers, a conversion of the time it's given, the others' fixed ones. */
+/** `calculate`'s result for its own expression, as Lofi Agent's calculator answers (mcp-server-calculator's tool). */
+const calculated = (input: unknown) => {
+  try {
+    return calculate(
+      String((input as { expression?: unknown } | null)?.expression ?? "")
+    )
+  } catch (error) {
+    return `Error: ${(error as Error).message}`
+  }
+}
+
+/**
+ * A tool call's result: Exa's recorded answers, a conversion of the time
+ * it's given, a sum's own value, the others' fixed ones.
+ */
 const toolResult = (name: string, input: unknown) =>
   name.endsWith("_exa")
     ? exaTool(name, input)
     : name === "convert_time"
       ? convertTime(input)
-      : (FIXED[name] ?? `Error: no tool named ${name}`)
+      : name === "calculate"
+        ? calculated(input)
+        : (FIXED[name] ?? `Error: no tool named ${name}`)
 
 const GREETING: Array<ModelMessage> = [
   { role: "user", content: "Hi" },

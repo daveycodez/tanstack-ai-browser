@@ -212,14 +212,18 @@ test("a call the app couldn't run gets an error, not the fixed result, and doesn
       results.push(result.content)
       return [text(answer)]
     })
-  // Lofi Agent offers no calculator.
-  const sum = await run(
-    calling("calculate", { expression: "17 * 23" }, "391"),
-    ["math-after-greeting"],
+  // Lofi Agent offers one time tool, not the Time server's three.
+  const converted = await run(
+    calling(
+      "convert_time",
+      { time: "16:52", target_timezone: "Asia/Tokyo" },
+      "It is 09:52."
+    ),
+    ["time"],
     { tools: "lofi-agent" }
   )
-  assert.equal(sum.summary.passed, 0)
-  assert.match(results[0], /^Error: no tool named calculate/)
+  assert.equal(converted.summary.passed, 0)
+  assert.match(results[0], /^Error: no tool named convert_time/)
   // convert_time requires `time`.
   const tokyo = await run(
     calling("convert_time", { target_timezone: "Asia/Tokyo" }, "It is 09:52."),
@@ -328,6 +332,45 @@ test("arguments are checked as the schema says: a length in characters, and only
     (await run(searching(extra), ["world-series"])).summary.passed,
     0
   )
+})
+
+test("calculate answers for its own expression, on either list", async () => {
+  for (const tools of ["mcp", "lofi-agent"]) {
+    const results = []
+    const { summary } = await run(
+      adapterOf(({ messages }) => {
+        const given = messages.filter((m) => m.role === "tool")
+        results.push(...given.slice(results.length).map((m) => m.content))
+        return given.length === 0
+          ? [call("a", "calculate", { expression: "17 * 23" })]
+          : given.length === 1
+            ? [call("b", "calculate", { expression: "23 × 17" })]
+            : [text("It's 391.")]
+      }),
+      ["math-after-greeting"],
+      { tools }
+    )
+    assert.equal(summary.passed, 1, tools)
+    assert.deepEqual(results, ["391", "391"])
+  }
+  // Another sum's value isn't 391, and a broken one is an error.
+  const results = []
+  await run(
+    adapterOf(({ messages }) => {
+      const given = messages.filter((m) => m.role === "tool")
+      results.push(...given.slice(results.length).map((m) => m.content))
+      return given.length === 0
+        ? [call("a", "calculate", { expression: "17 + 23" })]
+        : given.length === 1
+          ? [call("b", "calculate", { expression: "17 *" })]
+          : [text("40")]
+    }),
+    ["math-after-greeting"]
+  )
+  assert.deepEqual(results, [
+    "40",
+    "Error: Invalid expression: it ends too soon"
+  ])
 })
 
 test("a case's first-step options go to its first step only", async () => {
