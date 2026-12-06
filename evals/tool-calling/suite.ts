@@ -48,12 +48,13 @@ const FIXED: Record<string, string> = {
   get_my_location: `The user is in ${HERE.city}, ${HERE.region[0]}, ${HERE.country[0]}. The nearest city is ${HERE.city} (latitude 33.77, longitude -118.19, time zone America/Los_Angeles).`
 }
 
-/** The weather where the user is, in °F and mph: what the weather tool reads for Long Beach. */
+/** The weather where the user is, in °F and mph: what the weather tool reads for Long Beach, the one place it has a report for. */
 const LONG_BEACH = {
   location: "Long Beach, California, United States",
   current: {
-    temperature: 61,
-    feelsLike: 60,
+    // 59°F is 15°C exactly, so a reading in either unit converts to the other without rounding.
+    temperature: 59,
+    feelsLike: 59,
     humidity: 78,
     wind: 5,
     condition: "partly-cloudy",
@@ -110,9 +111,13 @@ const WIND_UNITS: Record<string, [label: string, perMs: number]> = {
 /**
  * The weather tool's report, in the units the call asks for, as the app
  * answers: Celsius and km/h unless it asks for Fahrenheit or another wind
- * unit, each reading rounded to a whole number.
+ * unit, each reading rounded to a whole number. A call for another place
+ * than the location tool gave fails (`forHere`).
  */
 function weatherIn(input: unknown) {
+  // Another place than the user's gets no report: a tool error, not Long Beach's weather under another name.
+  if (!forHere(input))
+    throw new Error("No weather report is available for that place.")
   const given = (input ?? {}) as Record<string, unknown>
   const named = (value: unknown) =>
     typeof value === "string" ? value.trim().toLowerCase() : undefined
@@ -493,7 +498,7 @@ const givesTime = (hour: number, minute: number) => (text: string) =>
     }
   ).some(Boolean)
 
-/** The temperature now where the user is, in °F: what the exact-answer weather case must reply with, whichever unit its call asked for. */
+/** The temperature now where the user is, in °F (59, which is 15°C): what the exact-answer weather case must reply with, whichever unit its call asked for. */
 const CURRENT_TEMPERATURE = LONG_BEACH.current.temperature
 
 /**

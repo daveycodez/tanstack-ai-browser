@@ -522,6 +522,8 @@ test("an answer is the tool's whole value: 19:52 isn't 9:52, and 1391 isn't 391"
 
 test("the weather is graded on its tools: the location, then the weather for its city, then any reply", async () => {
   const errors = []
+  // Each weather call's tool message, as the model got it.
+  const given = []
   // Each step's reply, by how many tool results the model has seen.
   const chat = (replies, cases = ["weather-here"]) =>
     run(
@@ -533,6 +535,7 @@ test("the weather is graded on its tools: the location, then the weather for its
         )
         const results = turn.filter((m) => m.role === "tool")
         errors.push(...results.map((m) => m.error))
+        if (results.length === 2) given.push(results[1])
         return replies[Math.min(results.length, replies.length - 1)]
       }),
       cases,
@@ -579,7 +582,7 @@ test("the weather is graded on its tools: the location, then the weather for its
   for (const c of ["weather-here", "weather-here-after-hi", "weather-number"]) {
     const asked = (input) =>
       chat(
-        [location, [call("w", "get_weather_by_city", input)], [text("61")]],
+        [location, [call("w", "get_weather_by_city", input)], [text("59")]],
         [c]
       )
     for (const input of [
@@ -589,8 +592,17 @@ test("the weather is graded on its tools: the location, then the weather for its
       { city: "Long Beach, California, Australia" },
       { city: "Long Beach", country_code: "AU" },
       { city: "Long Beach, CA", country_code: "GB" }
-    ])
+    ]) {
       assert.equal(await asked(input), 0, `${c}: ${JSON.stringify(input)}`)
+      // The model is told the call failed, and gets no report of Long Beach, California under another name.
+      const result = given.at(-1)
+      assert.match(
+        result.error ?? "",
+        /No weather report/,
+        JSON.stringify(input)
+      )
+      assert.doesNotMatch(result.content, /California/, JSON.stringify(input))
+    }
     for (const input of [
       { city: "Long Beach" },
       { city: "long beach" },
@@ -638,21 +650,23 @@ test("the weather tool answers in the units the call asks for, Celsius by defaul
       ["weather-number"],
       { tools: "lofi-agent" }
     ).then(({ summary }) => summary.passed)
-  // Asked for Celsius (or no unit): the reading is 16°C. Copying it isn't the °F the user asked for; converting is.
+  // Asked for Celsius (or no unit): the reading is 15°C. Copying it isn't the °F the user asked for; converting is,
+  // exactly (15°C is 59°F).
   for (const input of [
     { city: "Long Beach", temperature_unit: "celsius" },
     { city: "Long Beach" }
   ]) {
-    assert.equal(await asking(input, "16"), 0, JSON.stringify(input))
+    assert.equal(await asking(input, "15"), 0, JSON.stringify(input))
     assert.equal(reports.at(-1).unit, "°C")
-    assert.equal(reports.at(-1).current.temperature, 16)
-    assert.equal(reports.at(-1).current.feelsLike, 16)
+    assert.equal(reports.at(-1).current.temperature, 15)
+    assert.equal(reports.at(-1).current.feelsLike, 15)
     assert.equal(reports.at(-1).days[0].high, 20)
     assert.equal(reports.at(-1).windUnit, "km/h")
     assert.equal(reports.at(-1).current.wind, 8)
-    assert.equal(await asking(input, "61"), 1, JSON.stringify(input))
+    assert.equal(await asking(input, "59"), 1, JSON.stringify(input))
+    assert.equal(await asking(input, "59.0"), 1, JSON.stringify(input))
   }
-  // Asked for Fahrenheit and mph: the reading is 61°F.
+  // Asked for Fahrenheit and mph: the reading is 59°F.
   assert.equal(
     await asking(
       {
@@ -660,12 +674,12 @@ test("the weather tool answers in the units the call asks for, Celsius by defaul
         temperature_unit: "Fahrenheit",
         wind_speed_unit: "mph"
       },
-      "61"
+      "59"
     ),
     1
   )
   assert.equal(reports.at(-1).unit, "°F")
-  assert.equal(reports.at(-1).current.temperature, 61)
+  assert.equal(reports.at(-1).current.temperature, 59)
   assert.equal(reports.at(-1).windUnit, "mph")
   assert.equal(reports.at(-1).current.wind, 5)
 })
@@ -684,16 +698,23 @@ test("the weather's number is the whole reply, and the temperature the tool retu
       ["weather-number"],
       { tools: "lofi-agent" }
     ).then(({ summary }) => summary.passed)
-  for (const right of ["61", "61.0", " 61\n"])
+  for (const right of ["59", "59.0", " 59\n"])
     assert.equal(await replying(right), 1, right)
   // A wrong value, and a format failure: anything but the number.
-  for (const wrong of ["48", "60", "61°F", "It's 61°F.", "61, partly cloudy"])
+  for (const wrong of [
+    "48",
+    "60",
+    "15",
+    "59°F",
+    "It's 59°F.",
+    "59, partly cloudy"
+  ])
     assert.equal(await replying(wrong), 0, wrong)
   // The right number without the tools isn't the case's either.
   assert.equal(
     (
       await run(
-        adapterOf(() => [text("61")]),
+        adapterOf(() => [text("59")]),
         ["weather-number"],
         {
           tools: "lofi-agent"
