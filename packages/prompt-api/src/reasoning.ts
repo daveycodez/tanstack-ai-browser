@@ -169,6 +169,10 @@ export const REFERENCE_CONSTRAINT = {
  * 8 of 8, and "what earlier in the conversation… or nothing" answered
  * "nothing" there once in 8 and, at "can you add one?", named the card in 5
  * of 8, against 8 of 8 with this one.
+ *
+ * Only a whole mention counts, not one inside another word ("Opt" in "a good
+ * option" would hand the notes a card nobody named), and it's handed on as
+ * the conversation spells it.
  */
 export function referenceOf(json: string, said: string): string {
   let answer: unknown
@@ -179,9 +183,13 @@ export function referenceOf(json: string, said: string): string {
   }
   if (typeof answer !== "string") return ""
   const reference = answer.trim()
-  return reference && said.toLowerCase().includes(reference.toLowerCase())
-    ? reference
-    : ""
+  if (!reference) return ""
+  const escaped = reference.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")
+  const mention = new RegExp(
+    `(?<![\\p{L}\\p{N}_])${escaped}(?![\\p{L}\\p{N}_])`,
+    "iu"
+  ).exec(said)
+  return mention ? mention[0] : ""
 }
 
 /**

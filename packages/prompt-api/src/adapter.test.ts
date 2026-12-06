@@ -50,6 +50,8 @@ const control = {
   /** Thrown by create(), or by the prompt. */
   createFailure: undefined as unknown,
   promptFailure: undefined as unknown,
+  /** Thrown by streamed prompts under responseConstraint, one per prompt, before `answers`. */
+  answerFailures: [] as Array<unknown>,
   /** Called before each streamed piece. */
   beforePiece: noop as (index: number) => void,
   /** Pieces written before the stream stopped. */
@@ -119,16 +121,21 @@ class FakeSession extends EventTarget {
       : input
     const drafting =
       typeof last === "string" && last.startsWith("Instructions:\n")
+    const failure = options.responseConstraint
+      ? control.answerFailures.shift()
+      : undefined
     const pieces = options.responseConstraint
-      ? (control.answers.shift() ?? [control.answer])
+      ? failure
+        ? []
+        : (control.answers.shift() ?? [control.answer])
       : ((drafting ? control.drafts.shift() : undefined) ?? control.pieces)
     return new ReadableStream<string | { type: string; value: unknown }>({
       pull(controller) {
         // An aborted signal first, as prompt() rejects: then the browser's own failure.
         if (signal?.aborted && index === 0)
           return controller.error(signal.reason)
-        if (control.promptFailure)
-          return controller.error(control.promptFailure)
+        if (control.promptFailure ?? failure)
+          return controller.error(control.promptFailure ?? failure)
         control.beforePiece(index)
         if (signal?.aborted) return controller.error(signal.reason)
         if (index >= pieces.length) return controller.close()
@@ -164,6 +171,7 @@ beforeEach(() => {
     drafts: [],
     createFailure: undefined,
     promptFailure: undefined,
+    answerFailures: [],
     beforePiece: noop,
     written: 0,
     destroyed: 0,
@@ -2379,7 +2387,7 @@ const keptReply = (
 const refersTo = (reference: string) =>
   JSON.stringify({ what_in_the_conversation_the_message_refers_to: reference })
 
-test("a message that follows a conversation is first asked what it refers to: of a clone, with the message as it is, held to the schema; the answer goes under the message in the notes' prompt, and so in the reply's", async () => {
+test("a message that follows a conversation is first asked what it refers to: of a clone, with the message as it is, held to the schema; the answer goes under the message in the notes' prompt, and so in the reply's, as the conversation spells it", async () => {
   const adapter = promptApiText("text")
   control.drafts = [NOTES, ["Paris, tomorrow."]]
   const first = await step(adapter, [asked], high)
@@ -2410,11 +2418,11 @@ test("a message that follows a conversation is first asked what it refers to: of
   assert.ok(control.ended.includes(control.clones[2]))
   assert.equal(
     (draft.input as Array<{ content: string }>)[0].content,
-    `${notesPrompt(tomorrow).content}\n\nIt refers to:\nparis`
+    `${notesPrompt(tomorrow).content}\n\nIt refers to:\nParis`
   )
   assert.deepEqual(
     reply.input,
-    keptReply(tomorrow, "Paris, tomorrow.", "paris")
+    keptReply(tomorrow, "Paris, tomorrow.", "Paris")
   )
   // The answer isn't reasoning, and isn't text.
   assert.equal(reasoningIn(chunks), "Paris, tomorrow.")
@@ -2484,6 +2492,97 @@ test("the answer may be text of the conversation's tool calls and results too", 
       notesPrompt(tomorrow, reference)
     )
   }
+})
+
+test("only a whole mention is a reference, handed on as the conversation spells it: not one inside another word", async () => {
+  const conversation = [
+    { role: "user", content: "what should I play?" },
+    { role: "assistant", content: "Thoughtseize is a good option." }
+  ]
+  const again = { role: "user", content: "can you add one?" }
+  for (const [answer, reference] of [
+    ["Opt", ""],
+    ["seize", ""],
+    ["thoughtseize", "Thoughtseize"],
+    ["a good option", "a good option"]
+  ]) {
+    control.prompts = []
+    control.answers = [[refersTo(answer)]]
+    control.drafts = [["Add it."]]
+    await run({
+      ...high,
+      threadId: answer,
+      messages: [...conversation, again]
+    })
+    assert.deepEqual(
+      control.prompts[1].input,
+      [notesPrompt(again, reference)],
+      answer
+    )
+  }
+})
+
+test("an ask that reaches maxOutputTokens ends the step at length: no notes are drafted, and no call is made", async () => {
+  control.answers = [[refersTo("Paris")]]
+  control.drafts = [
+    [
+      '```tool_call\n{"name": "get_weather", "arguments": {"city": "Paris"}}\n```'
+    ]
+  ]
+  const chunks = await run({
+    ...high,
+    tools: [weather],
+    messages: [
+      asked,
+      { role: "assistant", content: "Hello there" },
+      { role: "user", content: "And tomorrow?" }
+    ],
+    modelOptions: { maxOutputTokens: 1 }
+  })
+  assert.equal(control.prompts.length, 1, "the ask alone")
+  assert.ok(!chunks.some((c) => c.type.startsWith("TOOL_CALL")))
+  assert.equal(chunks.at(-1)?.type, "RUN_FINISHED")
+  assert.equal(chunks.at(-1)?.finishReason, "length")
+})
+
+test("an ask of what a message refers to that fails leaves the step without a reference; the caller's abort still ends it", async () => {
+  const tomorrow = { role: "user", content: "And tomorrow?" }
+  const messages = [
+    asked,
+    { role: "assistant", content: "Hello there" },
+    tomorrow
+  ]
+  control.answerFailures = [
+    new DOMException("No responseConstraint here.", "NotSupportedError")
+  ]
+  control.drafts = [["Tomorrow now."]]
+  const chunks = await run({ ...high, messages })
+  assert.ok(!chunks.some((c) => c.type === "RUN_ERROR"))
+  assert.deepEqual(control.prompts[1].input, [notesPrompt(tomorrow)])
+  assert.deepEqual(
+    control.prompts[2].input,
+    keptReply(tomorrow, "Tomorrow now.")
+  )
+  assert.equal(textIn(chunks), "Hello there")
+  assert.equal(chunks.at(-1)?.finishReason, "stop")
+  assert.ok(control.ended.includes(control.clones[0]), "the ask's clone ends")
+
+  control.prompts = []
+  const controller = new AbortController()
+  // Aborted as the ask begins to answer.
+  control.answers = [[refersTo("Paris")]]
+  control.beforePiece = () => controller.abort(new Error("stop"))
+  const stopped = await run({
+    ...high,
+    threadId: "stopped",
+    messages,
+    abortController: controller
+  })
+  assert.equal(control.prompts.length, 1, "nothing after the ask")
+  assert.equal(
+    (stopped.at(-1)?.error as { code?: string } | undefined)?.code,
+    "aborted"
+  )
 })
 
 test("what the ask of what a message refers to wrote counts toward maxOutputTokens and the step's completion tokens", async () => {

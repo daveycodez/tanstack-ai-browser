@@ -1206,12 +1206,16 @@ export class PromptApiTextAdapter extends BaseTextAdapter<
         plain = message ? [...before, message] : withWorkingNotes(before, "")
         // A message that follows a conversation: what it refers to there is asked first, of a clone prompted
         // as a step without notes is, and goes under the message in the notes' prompt (`draftPrompt`).
+        // The ask is optional: where it fails (a browser without `responseConstraint`, say), the step goes on
+        // without a reference; where it reaches the output cap, the step ends there, at "length".
         let reference = ""
         let referring = 0
+        let exhausted = false
         if (message && options.messages.length > 1) {
-          const asker = await this.clone(session, life)
+          let asker: LanguageModelSession | undefined
           asks.times++
           try {
+            asker = await this.clone(session, life)
             const asked = await this.constrained(
               asker,
               plain,
@@ -1224,6 +1228,7 @@ export class PromptApiTextAdapter extends BaseTextAdapter<
             )
             referred = asked.text
             referring = asked.pieces
+            exhausted = asked.stopped === "length"
             if (!asked.stopped)
               reference = referenceOf(
                 asked.text,
@@ -1237,8 +1242,11 @@ export class PromptApiTextAdapter extends BaseTextAdapter<
                   ])
                   .join("\n")
               )
+          } catch (error) {
+            // The caller's abort and `destroy()` end the step; anything else leaves it without a reference.
+            if (signal.aborted) throw error
           } finally {
-            destroySession(asker)
+            if (asker) destroySession(asker)
           }
         }
         const prompt = message
@@ -1247,17 +1255,20 @@ export class PromptApiTextAdapter extends BaseTextAdapter<
         const draftInput = [...before, ...earlierNotes(earlier), prompt]
         const draftReader =
           tools.length > 0 && !native ? toolCallReader(tools) : undefined
-        const ended = yield* this.reasoned(
-          this.draft(
-            session,
-            draftInput,
-            life,
-            step.thinking.budget,
-            max === undefined ? undefined : max - referring,
-            draftReader
-          ),
-          signal
-        )
+        // An ask that used up the cap leaves nothing for the notes or the reply: no draft is begun.
+        const ended: Drafted = exhausted
+          ? { notes: "", pieces: 0, capped: true, calls: [] }
+          : yield* this.reasoned(
+              this.draft(
+                session,
+                draftInput,
+                life,
+                step.thinking.budget,
+                max === undefined ? undefined : max - referring,
+                draftReader
+              ),
+              signal
+            )
         draft = {
           input: draftInput,
           ...ended,
