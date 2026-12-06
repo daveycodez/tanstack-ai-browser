@@ -406,6 +406,22 @@ function thinkingOf(
   return { budget: reasoning.budgetTokens }
 }
 
+/**
+ * Text as it streams, without the whitespace it ends with: each piece's
+ * trailing whitespace is held back and goes out with the next text, so what
+ * the model writes last, if only whitespace, is never streamed. Gemini Nano
+ * (Chrome 158) ends most replies and notes with "\n\n\n\n".
+ */
+const untrailed = () => {
+  let held = ""
+  return (piece: string) => {
+    const text = held + piece
+    const shown = text.trimEnd()
+    held = text.slice(shown.length)
+    return shown
+  }
+}
+
 /** A piece of a reply as text: a string, or `text` content. */
 const pieceText = (piece: string | LanguageModelContent) =>
   typeof piece === "string"
@@ -968,7 +984,9 @@ export class PromptApiTextAdapter extends BaseTextAdapter<
     const cap = tokenCap(max)
     const budgeted = tokenCap(budget)
     const calls: Array<StepCall> = []
+    // The notes as the model wrote them, for the reply to read; streamed without the whitespace they end with.
     let notes = ""
+    const untrail = untrailed()
     let pieces = 0
     let capped = false
     // The budget stopped the notes: the model didn't end them.
@@ -984,7 +1002,8 @@ export class PromptApiTextAdapter extends BaseTextAdapter<
           const piece = pieceText(raw)
           const shown = reader ? reader.push(piece) : piece
           notes += shown
-          if (shown) yield shown
+          const out = untrail(shown)
+          if (out) yield out
         }
         capped = cap.reached()
         spent = budgeted.reached()
@@ -1007,7 +1026,8 @@ export class PromptApiTextAdapter extends BaseTextAdapter<
       // Not repaired where the cap or the budget stopped it.
       const rest = reader.end(capped || spent)
       notes += rest
-      if (rest) yield rest
+      const out = untrail(rest)
+      if (out) yield out
       if (reader.call) calls.push({ id: nextId("call"), ...reader.call })
     }
     return { notes, pieces, capped, calls }
@@ -1276,11 +1296,13 @@ export class PromptApiTextAdapter extends BaseTextAdapter<
       // The browser's own calls, as they come.
       const nativeCalls: Array<LanguageModelToolCall> = []
       let text = ""
+      const shown = untrailed()
       // Every event from here is checked against the signal first: once `destroy()` (or the caller) has
       // stopped the step, even with its events left unread, it emits nothing but its run error.
       const textEvents = function* (
-        delta: string
+        piece: string
       ): Generator<AdapterYieldChunk> {
+        const delta = shown(piece)
         if (!delta) return
         signal.throwIfAborted()
         if (!text)

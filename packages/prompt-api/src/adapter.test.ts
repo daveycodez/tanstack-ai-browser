@@ -276,7 +276,7 @@ test("tools go in the system prompt; a fenced call ends the step with TOOL_CALL 
     "TOOL_CALL_END",
     "RUN_FINISHED"
   ])
-  assert.equal(textIn(chunks), "Checking. ")
+  assert.equal(textIn(chunks), "Checking.")
   const end = chunks.find((c) => c.type === "TOOL_CALL_END")
   assert.equal(end?.toolCallName, "get_weather")
   assert.deepEqual(end?.input, { city: "Paris" })
@@ -437,7 +437,7 @@ test("with the browser's own tool use, the session declares the tools and the sy
       "TOOL_CALL_END",
       "RUN_FINISHED"
     ])
-    assert.equal(textIn(chunks), "Checking. ")
+    assert.equal(textIn(chunks), "Checking.")
     const end = chunks.find((c) => c.type === "TOOL_CALL_END")
     assert.equal(end?.toolCallName, "get_weather")
     assert.deepEqual(end?.input, { city: "Paris" })
@@ -1289,7 +1289,7 @@ test("destroy() during a reply or a structured answer stops it: a run error, its
   const chunks: Array<Chunk> = []
   for await (const chunk of adapter.chatStream(chatOptions()))
     chunks.push(chunk as Chunk)
-  assert.equal(textIn(chunks), "Hello ", "nothing forwarded after destroy()")
+  assert.equal(textIn(chunks), "Hello", "nothing forwarded after destroy()")
   assert.equal(control.written, 2)
   assert.equal(chunks.at(-1)?.type, "RUN_ERROR")
   assert.equal(await adapter.contextUsage("thread"), undefined)
@@ -1710,7 +1710,7 @@ test("with reasoning high, a call the draft writes doesn't end a step that must 
       tools: [cityWeather, clock],
       toolChoice
     })
-    assert.equal(reasoningIn(chunks), "Needs the weather. ")
+    assert.equal(reasoningIn(chunks), "Needs the weather.")
     const calls = chunks.filter((c) => c.type === "TOOL_CALL_END")
     assert.equal(calls.length, 1, "one call: the reply's")
     assert.equal(calls[0].toolCallName, "get_weather")
@@ -2437,8 +2437,8 @@ test("reasoning high: the thread's session reads what came before the message, a
     chunks
       .filter((c) => c.type === "REASONING_MESSAGE_CONTENT")
       .map((c) => c.delta),
-    NOTES,
-    "as they're written"
+    ["Needs", " the", " weather."],
+    "as they're written, a space going out with the word after it"
   )
   assert.equal(textIn(chunks), "Hello there")
   const reasoningIds = new Set(
@@ -2578,6 +2578,22 @@ test("reasoning off, or none: one prompt, of the reply's clone, and no draft", a
   }
 })
 
+test("the blank lines a reply or its notes end with aren't streamed; those between words are", async () => {
+  // Gemini Nano (Chrome 158) ends most of what it writes with "\n\n\n\n".
+  control.drafts = [["Needs", " the weather.\n\n", "\n\n"]]
+  control.pieces = ["Sunny", ".\n\n", "Warm.\n", "\n\n\n"]
+  const chunks = await run({ ...high })
+  assert.equal(reasoningIn(chunks), "Needs the weather.")
+  assert.equal(textIn(chunks), "Sunny.\n\nWarm.")
+  const contents = chunks.filter((c) => c.type === "TEXT_MESSAGE_CONTENT")
+  assert.equal(contents.at(-1)?.content, "Sunny.\n\nWarm.")
+  // The model's own notes, as it wrote them, are what its reply reads.
+  assert.match(
+    JSON.stringify(control.prompts.at(-1)?.input),
+    /weather\.\\n\\n\\n\\n/
+  )
+})
+
 test("a level the model doesn't have is the nearest it has: any thinking is high", async () => {
   control.drafts = [NOTES]
   assert.equal(
@@ -2707,7 +2723,7 @@ test("a tool call the draft writes is the step's call: the notes end before it, 
     ]
   ]
   const chunks = await run({ ...high, tools: [weather] })
-  assert.equal(reasoningIn(chunks), "I should check the weather.\n")
+  assert.equal(reasoningIn(chunks), "I should check the weather.")
   assert.equal(textIn(chunks), "")
   const types = typesOf(chunks)
   assert.deepEqual(types.slice(types.indexOf("REASONING_END") + 1), [
@@ -3277,7 +3293,7 @@ test("a call in a fence the draft leaves open is the step's too; a call to a too
     ]
   ]
   const open = await run({ ...high, tools: [weather] })
-  assert.equal(reasoningIn(open), "Checking. ")
+  assert.equal(reasoningIn(open), "Checking.")
   assert.equal(
     open.find((c) => c.type === "TOOL_CALL_END")?.toolCallName,
     "get_weather"
@@ -3309,7 +3325,7 @@ test("with the browser's own tool use, a call the draft makes is the step's, wit
       ]
     ]
     const chunks = await run({ ...high, tools: [weather] })
-    assert.equal(reasoningIn(chunks), "Let me check. ")
+    assert.equal(reasoningIn(chunks), "Let me check.")
     const call = chunks.find((c) => c.type === "TOOL_CALL_END")
     assert.equal(call?.toolCallId, "d1")
     assert.equal(call?.toolCallName, "get_weather")
@@ -3337,7 +3353,7 @@ test("maxOutputTokens covers the notes and the reply together", async () => {
     threadId: "cut",
     modelOptions: { maxOutputTokens: 2 }
   })
-  assert.equal(reasoningIn(cut), "Needs the ")
+  assert.equal(reasoningIn(cut), "Needs the")
   assert.equal(textIn(cut), "")
   assert.equal(cut.at(-1)?.finishReason, "length")
   assert.equal(control.prompts.length, 1, "no reply prompt")
@@ -3349,7 +3365,7 @@ test("budgetTokens stops the notes at that many streamed pieces, and the reply f
   const chunks = await run({
     reasoning: { level: "high", summary: true, budgetTokens: 2 }
   })
-  assert.equal(reasoningIn(chunks), "Needs the ")
+  assert.equal(reasoningIn(chunks), "Needs the")
   assert.equal(textIn(chunks), "Hello there")
   assert.equal(chunks.at(-1)?.finishReason, "stop")
   assert.deepEqual(control.prompts[1].input, keptReply(asked, "Needs the "))
@@ -3365,7 +3381,7 @@ test("budgetTokens stops the notes at that many streamed pieces, and the reply f
     threadId: "both",
     modelOptions: { maxOutputTokens: 5 }
   })
-  assert.equal(reasoningIn(both), "Needs the ")
+  assert.equal(reasoningIn(both), "Needs the")
   assert.equal(both.filter((c) => c.type === "TEXT_MESSAGE_CONTENT").length, 3)
   assert.equal(both.at(-1)?.finishReason, "length")
 
@@ -3541,8 +3557,8 @@ test("structured output with reasoning high: a clone drafts the notes, streamed 
     chunks
       .filter((c) => c.type === "REASONING_MESSAGE_CONTENT")
       .map((c) => c.delta),
-    NOTES,
-    "as they're written"
+    ["Needs", " the", " weather."],
+    "as they're written, a space going out with the word after it"
   )
   assert.equal(textIn(chunks), '{"city":"Tokyo"}')
   const complete = chunks.find((c) => c.type === "CUSTOM")
@@ -3871,7 +3887,7 @@ test("maxOutputTokens covers the notes and the structured answer together; notes
     threadId: "capped",
     modelOptions: { maxOutputTokens: 2 }
   })
-  assert.equal(reasoningIn(capped), "Needs the ")
+  assert.equal(reasoningIn(capped), "Needs the")
   assert.deepEqual(errorCode(capped.at(-1)), ["length", "length"])
   assert.match(
     String(capped.at(-1)?.message),
