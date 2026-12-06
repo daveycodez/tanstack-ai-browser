@@ -235,6 +235,21 @@ export const keptReply = (message: string | undefined) =>
 export const REPLY_PROMPT = "Now reply."
 
 /**
+ * The ask for a session made from a conversation that ends in a tool's results, where there's no message to prompt
+ * it with: from iOS/macOS 27 (`edits`), as AFM 3 Core answered it; before, nothing, as AFM 2 Core answered that.
+ * Six cases (weather, cart, email, reminder, event, a lookup to chain), 3 runs each, with an app's system prompt and
+ * without: good replies of 36 each on AFM 3 Core (an iPhone 16 Pro Max, iOS 27), AFM 3 Core Advanced (a Mac,
+ * macOS 27.2) and AFM 2 Core (an iPad, iOS 26):
+ *
+ * - this: 23, 33 and 19, with the email sent again once (the Mac);
+ * - nothing: 13, 29 and 30 (on the Mac without a system prompt, "It seems there's no additional input provided");
+ * - "(Now reply.)": 17, 29 and 27, with the email sent again 6 times in 6 on the Mac;
+ * - "(Reply to the user.)": 30, 33 and 22, but it sent emails no one asked for 13 times.
+ */
+export const resultsReplyPrompt = (edits: boolean) =>
+  edits ? "(The tool's results are above.)" : ""
+
+/**
  * A tool's output with the notes about it after it, as the waiting response
  * gets the last result of a step that thinks. From iOS/macOS 27 (`edits`) the
  * label says the notes are a plan: under a bare "Notes:", AFM 3 Core Advanced

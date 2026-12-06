@@ -8,7 +8,10 @@
  * - At the user's message, the draft's prompt is the message with the
  *   instruction above it (`draftPrompt`), and the reply's is that prompt, the
  *   notes as the model's own turn, and the message again (`keptNotesReply`).
- *   The thread's session holds the conversation before the message.
+ *   The thread's session holds the conversation before the message. A
+ *   message that follows a conversation is asked first, on its own, what it
+ *   refers to there (`REFERENCE_CONSTRAINT`), and the answer goes under the
+ *   message in the draft's prompt.
  * - After a tool's results, the draft is asked for after them
  *   (`draftInstruction`), and the reply's prompt ends with the notes
  *   (`withWorkingNotes`).
@@ -88,6 +91,7 @@ export function draftInstruction(
   }
 }
 
+const REFERS_TO = "what_in_the_conversation_the_message_refers_to"
 const MESSAGE_INSTRUCTION =
   "Write notes for yourself, not to the user, before replying to the user's message below: what they're asking, naming from the conversation anything it refers to without naming, what your instructions say to do about it, and what you will do: does that take a tool or just a reply? Don't call tools or write the reply yet."
 const AFTER_TOOL_INSTRUCTION =
@@ -98,18 +102,102 @@ const AFTER_TOOL_INSTRUCTION =
  * instruction above it under "Instructions:" and the message under
  * "Message:", in one user message (the afm adapter's `draftPrompt`). A
  * message with images or audio keeps them, after the labels.
+ *
+ * `reference`, where the message follows a conversation, is what the model
+ * said the message refers to in it (`REFERENCE_CONSTRAINT`), under "It refers
+ * to:" after the message. The notes' own ask to name it isn't enough: after
+ * Gemini Nano (Chrome 158) had looked a card up, its notes on "can you add
+ * one?" said to ask which card, and the reply added that card in 2 of 5
+ * replays; handed "Thoughtseize" here, in 5 of 5. (Handed it as a turn of
+ * the model's own before this prompt, in 1 of 5.)
  */
 export function draftPrompt(
-  message: LanguageModelMessage
+  message: LanguageModelMessage,
+  reference = ""
 ): LanguageModelMessage {
   const above = `Instructions:\n${MESSAGE_INSTRUCTION}\n\nMessage:\n`
+  const below = reference ? `\n\nIt refers to:\n${reference}` : ""
   return {
     role: "user",
     content:
       typeof message.content === "string"
-        ? above + message.content
-        : [{ type: "text", value: above }, ...message.content]
+        ? above + message.content + below
+        : [
+            { type: "text", value: above },
+            ...message.content,
+            ...(below ? [{ type: "text" as const, value: below }] : [])
+          ]
   }
+}
+
+/**
+ * What a message that follows a conversation refers to in it: asked of the
+ * model before the notes, of a clone of the thread's session prompted with
+ * the message as it is, its answer held to this schema (the Prompt API's
+ * `responseConstraint`, kept out of the prompt). The field's name is the ask,
+ * as the afm adapter's notes' schema has it.
+ *
+ * Asked alone, the question gets the answer the notes don't reach: Gemini
+ * Nano (Chrome 158), at "can you add one?" after it had looked Thoughtseize
+ * up, answered "Thoughtseize" in 15 of 16, where its notes, asked to name
+ * "from the conversation anything it refers to", said the user hadn't named
+ * a card. Through the adapter, in that three-turn chat ("Hi", "what does
+ * thoughtseize do?", "can you add one?"), 30 chats each run side by side:
+ * the one right add in 21 with the ask, against 13 without. Notes held to a schema themselves did worse than these: with the
+ * tool to call as a field (one of the tools' names, or "just a reply"), they
+ * named a tool for "Hi" in 11 of 30, and with a yes/no field before it, the
+ * wrong first tool for the weather where the user is in 5 of 15.
+ */
+export const REFERENCE_CONSTRAINT = {
+  type: "object",
+  properties: { [REFERS_TO]: { type: "string" } },
+  required: [REFERS_TO],
+  additionalProperties: false
+}
+
+/**
+ * The answer to `REFERENCE_CONSTRAINT` in its JSON, where it's text the
+ * conversation before the message holds (`said`: its messages' text, its
+ * calls' arguments and its tools' results), whatever its case: nothing
+ * otherwise. The field must be filled, and where the message refers to
+ * nothing earlier Gemini Nano (Chrome 158) fills it with something else: a
+ * tool's name, the message's topic. After "hi", asked about "whats the
+ * weather like where i am?", it answered `get_my_location` in 3 of 3 chats,
+ * and under "It refers to:" that answer once became a call of
+ * `get_current_time` with "get_my_location" for its timezone. Field names
+ * that allow nothing did no better: "…_or_nothing" got `get_my_location` in
+ * 8 of 8, and "what earlier in the conversation… or nothing" answered
+ * "nothing" there once in 8 and, at "can you add one?", named the card in 5
+ * of 8, against 8 of 8 with this one.
+ *
+ * Only a whole mention counts, not one inside another word ("Opt" in "a good
+ * option" would hand the notes a card nobody named), and it's handed on as
+ * the conversation spells it: as answered where the conversation spells it
+ * that way, else the one spelling the conversation has. Where it has two or
+ * more ("config.json" and "CONFIG.json"), none is handed on: the case may be
+ * what tells them apart.
+ */
+export function referenceOf(json: string, said: string): string {
+  let answer: unknown
+  try {
+    answer = (JSON.parse(json) as Record<string, unknown>)[REFERS_TO]
+  } catch {
+    return ""
+  }
+  if (typeof answer !== "string") return ""
+  const reference = answer.trim()
+  if (!reference) return ""
+  const escaped = reference.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")
+  const spellings = new Set(
+    Array.from(
+      said.matchAll(
+        new RegExp(`(?<![\\p{L}\\p{N}_])${escaped}(?![\\p{L}\\p{N}_])`, "giu")
+      ),
+      (mention) => mention[0]
+    )
+  )
+  if (spellings.has(reference)) return reference
+  return spellings.size === 1 ? [...spellings][0] : ""
 }
 
 /**

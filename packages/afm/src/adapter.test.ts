@@ -13,6 +13,7 @@ import {
   draftPrompt,
   keptReply,
   REPLY_PROMPT,
+  resultsReplyPrompt,
   thinkingIn,
   thinkingSchema,
   thoughtsPrompt
@@ -421,7 +422,7 @@ test("each step's RUN_FINISHED carries its own pass's tokens, as an OpenAI-style
   assert.equal(answer.completionTokens, 51)
 })
 
-test("parallel calls are one step; results for only some of them start a new session from the messages", async () => {
+test("parallel calls are one step; results for only some of them start a new session from the messages, asked to reply", async () => {
   const calls = [
     { id: "a", name: "get_weather", arguments: '{"city": "Tokyo"}' },
     { id: "b", name: "get_weather", arguments: '{"city": "London"}' }
@@ -455,7 +456,54 @@ test("parallel calls are one step; results for only some of them start a new ses
     { role: "assistant", text: "", toolCalls: calls },
     { role: "tool", toolCallId: "a", name: "get_weather", text: "20" }
   ])
-  assert.equal(native.named("respond")[1].prompt, "")
+  assert.equal(native.named("respond")[1].prompt, resultsReplyPrompt(false))
+})
+
+test("a new adapter asks a conversation that ends in a tool's result for its reply: from iOS/macOS 27 with words, before with nothing", async () => {
+  assert.equal(resultsReplyPrompt(true), "(The tool's results are above.)")
+  assert.equal(resultsReplyPrompt(false), "")
+  native.replies = [[{ type: "done", text: "Sunny in Paris." }]]
+  const messages = [
+    user("Weather in Paris?"),
+    {
+      role: "assistant",
+      content: null,
+      toolCalls: [
+        {
+          id: "call-1",
+          type: "function",
+          function: { name: "get_weather", arguments: '{"city": "Paris"}' }
+        }
+      ]
+    },
+    { role: "tool", toolCallId: "call-1", content: '{"temperature": 21}' }
+  ]
+  await run(afmText({ native }), { tools: [weather], messages })
+  assert.equal(native.named("submitToolResult").length, 0)
+  assert.deepEqual(native.named("createSession")[0].messages, [
+    { role: "user", text: "Weather in Paris?" },
+    {
+      role: "assistant",
+      text: "",
+      toolCalls: [
+        { id: "call-1", name: "get_weather", arguments: '{"city": "Paris"}' }
+      ]
+    },
+    {
+      role: "tool",
+      toolCallId: "call-1",
+      name: "get_weather",
+      text: '{"temperature": 21}'
+    }
+  ])
+  assert.equal(native.named("respond")[0].prompt, "")
+  const editing = new EditingNative()
+  editing.replies = [[{ type: "done", text: "Sunny in Paris." }]]
+  await run(afmText({ native: editing }), { tools: [weather], messages })
+  assert.equal(
+    editing.named("respond")[0].prompt,
+    "(The tool's results are above.)"
+  )
 })
 
 test("a thread's next message prompts its kept session with only that message", async () => {
@@ -666,6 +714,165 @@ test("with prompt cache retention none, the step with the tool's result resumes 
   )
   assert.ok(
     native.named("deleteSession").some((o) => o.sessionId === session.sessionId)
+  )
+})
+
+test("destroyThread() reaches a step at its RUN_STARTED: the step ends its session, and the thread's next step starts anew", async () => {
+  native.replies = [
+    [{ type: "done", text: "Hello there" }],
+    [{ type: "done", text: "Again." }],
+    [{ type: "done", text: "Once more." }]
+  ]
+  const adapter = afmText({ native })
+  await run(adapter, { threadId: "f" })
+  const next = [
+    ...asked,
+    { role: "assistant", content: "Hello there" },
+    user("And tomorrow?")
+  ]
+  const stream = adapter
+    .chatStream(chatOptions({ threadId: "f", messages: next }))
+    [Symbol.asyncIterator]()
+  const started = await stream.next()
+  assert.equal((started.value as Chunk).type, "RUN_STARTED")
+  await adapter.destroyThread("f")
+  const rest: Array<Chunk> = []
+  for (let c = await stream.next(); !c.done; c = await stream.next())
+    rest.push(c.value as Chunk)
+  assert.equal(textIn(rest), "Again.")
+  const made = native.named("createSession").map((o) => o.sessionId)
+  assert.equal(made.length, 2)
+  for (const id of made)
+    assert.ok(
+      native.named("deleteSession").some((o) => o.sessionId === id),
+      `${id} ended`
+    )
+  await run(adapter, { threadId: "f", messages: next })
+  assert.equal(
+    native.named("createSession").length,
+    3,
+    "the next step starts a new session"
+  )
+})
+
+test("a step let go at its RUN_STARTED leaves the thread's newer session alone: it goes on in one of its own", async () => {
+  native.replies = [
+    [{ type: "done", text: "Newer." }],
+    [{ type: "done", text: "Older." }],
+    [{ type: "done", text: "Follow-up." }]
+  ]
+  const adapter = afmText({ native })
+  const old = adapter
+    .chatStream(chatOptions({ threadId: "g" }))
+    [Symbol.asyncIterator]()
+  assert.equal(((await old.next()).value as Chunk).type, "RUN_STARTED")
+  await adapter.destroyThread("g")
+  // A newer request on the thread, done while the old step waits.
+  await run(adapter, { threadId: "g" })
+  const [newer] = native.named("createSession").map((o) => o.sessionId)
+  const rest: Array<Chunk> = []
+  for (let c = await old.next(); !c.done; c = await old.next())
+    rest.push(c.value as Chunk)
+  assert.equal(textIn(rest), "Older.")
+  const sessions = native.named("createSession").map((o) => o.sessionId)
+  assert.equal(sessions.length, 2, "the old step made its own session")
+  assert.ok(
+    native.named("deleteSession").some((o) => o.sessionId === sessions[1]),
+    "the old step's session ended with it"
+  )
+  assert.ok(
+    !native.named("deleteSession").some((o) => o.sessionId === newer),
+    "the newer session stays"
+  )
+  const follow = await run(adapter, {
+    threadId: "g",
+    messages: [
+      ...asked,
+      { role: "assistant", content: "Newer." },
+      user("And tomorrow?")
+    ]
+  })
+  assert.equal(textIn(follow), "Follow-up.")
+  assert.equal(
+    native.named("createSession").length,
+    2,
+    "it went on in the newer session"
+  )
+})
+
+test("destroyThread() reaches a step while the adapter starts listening: its new session isn't kept", async () => {
+  // Let go while the listener is registered: the step's new session isn't kept, and ends with the step.
+  const slow = new FakeNative()
+  slow.replies = [
+    [{ type: "done", text: "Hello there" }],
+    [{ type: "done", text: "Again." }]
+  ]
+  const listen = slow.addListener.bind(slow)
+  let ready!: () => void
+  const gate = new Promise<void>((resolve) => (ready = resolve))
+  slow.addListener = async (name, listener) => {
+    await gate
+    return listen(name, listener)
+  }
+  const adapter = afmText({ native: slow })
+  const first = run(adapter, { threadId: "d" })
+  await new Promise((resolve) => setTimeout(resolve, 0))
+  await adapter.destroyThread("d")
+  ready()
+  await first
+  const [d] = slow.named("createSession")
+  assert.ok(
+    slow.named("deleteSession").some((o) => o.sessionId === d.sessionId),
+    "d's session ended with its step"
+  )
+  await run(adapter, {
+    threadId: "d",
+    messages: [
+      ...asked,
+      { role: "assistant", content: "Hello there" },
+      user("And tomorrow?")
+    ]
+  })
+  assert.equal(
+    slow.named("createSession").length,
+    2,
+    "d's next step starts a new session"
+  )
+})
+
+test("destroyThread() reaches a step with retention none just before it returns its tool call: not paused, and it ends with the step", async () => {
+  native.replies = [pausedCall]
+  const other = afmText({ native })
+  const stream = other
+    .chatStream(
+      chatOptions({
+        threadId: "e",
+        tools: [weather],
+        promptCache: { retention: "none" }
+      })
+    )
+    [Symbol.asyncIterator]()
+  let chunk = await stream.next()
+  while (!chunk.done && (chunk.value as Chunk).type !== "TOOL_CALL_START")
+    chunk = await stream.next()
+  await other.destroyThread("e")
+  for (chunk = await stream.next(); !chunk.done; chunk = await stream.next());
+  const [e] = native.named("createSession")
+  assert.ok(
+    native.named("deleteSession").some((o) => o.sessionId === e.sessionId),
+    "e's session ended with its step"
+  )
+  native.replies = [[{ type: "done", text: "Sunny." }]]
+  await run(other, {
+    threadId: "e",
+    tools: [weather],
+    promptCache: { retention: "none" },
+    messages: afterCall()
+  })
+  assert.equal(
+    native.named("createSession").length,
+    2,
+    "the results go to a new session"
   )
 })
 
@@ -1221,6 +1428,111 @@ test("reasoning high: the thread's session drafts working notes with tool callin
   assert.equal(usage.completionTokens, 8)
   assert.deepEqual(usage.completionTokensDetails, { reasoningTokens: 5 })
   assert.equal(native.named("deleteSession").length, 0, "kept for the thread")
+})
+
+test("every thread keeps its session, however many: none is ended for another, and each goes on in its own", async () => {
+  const threads = Array.from({ length: 12 }, (_, i) => `t${i}`)
+  native.replies = [
+    ...threads.map(() => [{ type: "done" as const, text: "Hello there" }]),
+    [{ type: "done" as const, text: "Rain." }]
+  ]
+  const adapter = afmText({ native })
+  for (const threadId of threads) await run(adapter, { threadId })
+  assert.equal(native.named("createSession").length, threads.length)
+  assert.equal(native.named("deleteSession").length, 0, "none ended")
+  // The first thread's next message goes on in the session it kept.
+  const chunks = await run(adapter, {
+    threadId: "t0",
+    messages: [
+      ...asked,
+      { role: "assistant", content: "Hello there" },
+      user("And tomorrow?")
+    ]
+  })
+  assert.equal(textIn(chunks), "Rain.")
+  assert.equal(native.named("createSession").length, threads.length)
+})
+
+test("destroyThread() ends one thread's session: the others stay, a step under way keeps its session until it ends, and the thread's next step starts anew", async () => {
+  native.replies = [
+    [{ type: "done" as const, text: "Hello there" }],
+    [{ type: "done" as const, text: "Hello there" }],
+    [{ type: "done" as const, text: "Again." }],
+    [{ type: "done" as const, text: "Rain." }]
+  ]
+  const adapter = afmText({ native })
+  await run(adapter, { threadId: "a" })
+  await run(adapter, { threadId: "b" })
+  const [a, b] = native.named("createSession").map((s) => s.sessionId)
+  await adapter.destroyThread("a")
+  assert.deepEqual(native.named("deleteSession"), [{ sessionId: a }])
+  await adapter.destroyThread("nothing")
+  assert.equal(native.named("deleteSession").length, 1)
+  // Thread a's next step starts a new session from its messages.
+  const next = [
+    ...asked,
+    { role: "assistant", content: "Hello there" },
+    user("And tomorrow?")
+  ]
+  await run(adapter, { threadId: "a", messages: next })
+  assert.equal(native.named("createSession").length, 3)
+
+  // Thread b, let go while its step streams: the step ends on its session, which then ends.
+  const stream = adapter
+    .chatStream(chatOptions({ threadId: "b", messages: next }))
+    [Symbol.asyncIterator]()
+  let chunk = await stream.next()
+  while (!chunk.done && (chunk.value as Chunk).type !== "TEXT_MESSAGE_CONTENT")
+    chunk = await stream.next()
+  await adapter.destroyThread("b")
+  assert.ok(
+    !native.named("deleteSession").some((d) => d.sessionId === b),
+    "b's session is still in use"
+  )
+  const rest: Array<Chunk> = [chunk.value as Chunk]
+  for (chunk = await stream.next(); !chunk.done; chunk = await stream.next())
+    rest.push(chunk.value as Chunk)
+  assert.equal(textIn(rest), "Rain.")
+  assert.ok(
+    native.named("deleteSession").some((d) => d.sessionId === b),
+    "b's session ended with its step"
+  )
+  assert.equal(
+    native.named("createSession").length,
+    3,
+    "b went on in its session"
+  )
+
+  // Thread c, let go while its session is still being made: it isn't kept, and ends with its step.
+  native.replies.push(
+    [{ type: "done" as const, text: "Hello there" }],
+    [{ type: "done" as const, text: "Again." }]
+  )
+  const create = native.createSession.bind(native)
+  let made!: () => void
+  const gate = new Promise<void>((resolve) => (made = resolve))
+  native.createSession = async (options) => {
+    await create(options)
+    await gate
+  }
+  const first = run(adapter, { threadId: "c" })
+  while (native.named("createSession").length < 4)
+    await new Promise((resolve) => setTimeout(resolve, 0))
+  await adapter.destroyThread("c")
+  native.createSession = create
+  made()
+  await first
+  const c = native.named("createSession")[3].sessionId
+  assert.ok(
+    native.named("deleteSession").some((d) => d.sessionId === c),
+    "c's session ended with its step"
+  )
+  await run(adapter, { threadId: "c", messages: next })
+  assert.equal(
+    native.named("createSession").length,
+    5,
+    "c's next step starts a new session"
+  )
 })
 
 test("the thread's next message goes on in the same session, with or without reasoning", async () => {

@@ -12,8 +12,10 @@ import {
   draftInstruction,
   draftPrompt,
   keptNotesReply,
-  withWorkingNotes
+  withWorkingNotes,
+  REFERENCE_CONSTRAINT
 } from "./reasoning.js"
+import { RUNAWAY_WHITESPACE } from "./runaway.js"
 import { PromptApiVariant } from "./variant.js"
 
 type Chunk = { type: string; [key: string]: unknown }
@@ -49,6 +51,8 @@ const control = {
   /** Thrown by create(), or by the prompt. */
   createFailure: undefined as unknown,
   promptFailure: undefined as unknown,
+  /** Thrown by streamed prompts under responseConstraint, one per prompt, before `answers`. */
+  answerFailures: [] as Array<unknown>,
   /** Called before each streamed piece. */
   beforePiece: noop as (index: number) => void,
   /** Pieces written before the stream stopped. */
@@ -118,16 +122,21 @@ class FakeSession extends EventTarget {
       : input
     const drafting =
       typeof last === "string" && last.startsWith("Instructions:\n")
+    const failure = options.responseConstraint
+      ? control.answerFailures.shift()
+      : undefined
     const pieces = options.responseConstraint
-      ? (control.answers.shift() ?? [control.answer])
+      ? failure
+        ? []
+        : (control.answers.shift() ?? [control.answer])
       : ((drafting ? control.drafts.shift() : undefined) ?? control.pieces)
     return new ReadableStream<string | { type: string; value: unknown }>({
       pull(controller) {
         // An aborted signal first, as prompt() rejects: then the browser's own failure.
         if (signal?.aborted && index === 0)
           return controller.error(signal.reason)
-        if (control.promptFailure)
-          return controller.error(control.promptFailure)
+        if (control.promptFailure ?? failure)
+          return controller.error(control.promptFailure ?? failure)
         control.beforePiece(index)
         if (signal?.aborted) return controller.error(signal.reason)
         if (index >= pieces.length) return controller.close()
@@ -163,6 +172,7 @@ beforeEach(() => {
     drafts: [],
     createFailure: undefined,
     promptFailure: undefined,
+    answerFailures: [],
     beforePiece: noop,
     written: 0,
     destroyed: 0,
@@ -263,7 +273,7 @@ test("tools go in the system prompt; a fenced call ends the step with TOOL_CALL 
   // The session reads how a call is written and that its result comes back, with no result fence to copy, then the caller's prompt.
   assert.match(
     system,
-    /```tool_call\n\{"name": "tool_name", "arguments": \{\}\}\n```\n\nCall one tool at a time, in a ```tool_call fence: each tool’s result comes back in the next message\.\n\nBe brief\.$/
+    /```tool_call\n\{"name": "tool_name", "arguments": \{\}\}\n```\n\nCall one tool at a time, in a ```tool_call fence that starts the reply: each tool’s result comes back in the next message\.\n\nBe brief\.$/
   )
   assert.doesNotMatch(system, /tool_result/)
   assert.deepEqual(typesOf(chunks), [
@@ -1298,8 +1308,142 @@ test("contextUsage and contextWindow are the thread's session's own; undefined w
   assert.equal(await adapter.contextUsage(), 120, "the thread used last")
   assert.equal(await adapter.contextWindow("a"), 9216)
   assert.equal(await adapter.contextUsage("c"), undefined)
+  // Thread a again: it's the thread used last, though its session was kept before b's.
+  await step(
+    adapter,
+    [
+      { role: "user", content: "Hi" },
+      { role: "assistant", content: control.pieces.join("") },
+      { role: "user", content: "Again" }
+    ],
+    { threadId: "a" }
+  )
+  Object.assign(control.clones[control.clones.length - 1] ?? {}, {
+    contextUsage: 410
+  })
+  assert.equal(await adapter.contextUsage(), 410, "thread a, used last")
+  assert.equal(await adapter.contextWindow(), 9216)
   await adapter.destroy()
   assert.equal(await adapter.contextUsage("a"), undefined)
+  assert.equal(await adapter.contextUsage(), undefined)
+})
+
+test("destroyThread() closes one thread's session: the others stay, a step under way keeps its session until it ends, and the thread's next step starts anew", async () => {
+  const adapter = promptApiText("text")
+  await step(adapter, [{ role: "user", content: "Hi" }], { threadId: "a" })
+  await step(adapter, [{ role: "user", content: "Hi" }], { threadId: "b" })
+  const a = control.clones[0]
+  const b = control.clones[1]
+  assert.ok(a && b)
+  await adapter.destroyThread("a")
+  assert.ok(control.ended.includes(a), "a's session closed")
+  assert.ok(!control.ended.includes(b), "b's session stays")
+  assert.equal(await adapter.contextUsage("a"), undefined)
+  assert.equal(await adapter.contextUsage(), 120, "b, the thread used last")
+  await adapter.destroyThread("nothing")
+
+  // Thread a's next step makes a session from its messages.
+  const made = control.creates.length
+  await step(
+    adapter,
+    [
+      { role: "user", content: "Hi" },
+      { role: "assistant", content: "Hello" },
+      { role: "user", content: "Again" }
+    ],
+    { threadId: "a" }
+  )
+  assert.equal(control.creates.length, made + 1)
+
+  // Thread a is now the thread used last; released, no thread is.
+  await adapter.destroyThread("a")
+  assert.equal(await adapter.contextUsage(), undefined)
+
+  // Released mid-step: the step finishes on its session, which then closes.
+  const held = control.clones.length
+  const stream = adapter.chatStream(
+    chatOptions({
+      threadId: "b",
+      messages: [
+        { role: "user", content: "Hi" },
+        { role: "assistant", content: control.pieces.join("") },
+        { role: "user", content: "More" }
+      ]
+    })
+  )
+  const iterator = stream[Symbol.asyncIterator]()
+  for (
+    let next = await iterator.next();
+    !next.done && (next.value as Chunk).type !== "TEXT_MESSAGE_CONTENT";
+    next = await iterator.next()
+  );
+  await adapter.destroyThread("b")
+  assert.ok(!control.ended.includes(b), "b's session is still in use")
+  for (
+    let next = await iterator.next();
+    !next.done;
+    next = await iterator.next()
+  );
+  assert.ok(control.ended.includes(b), "b's session closed once the step ended")
+  assert.ok(control.clones.length > held)
+
+  // Released once the reply is out: the reply's clone, the thread's session by then, closes with the step.
+  const first = control.clones.length
+  await step(adapter, [{ role: "user", content: "Hi" }], { threadId: "c" })
+  const before = control.clones.length
+  const reply = adapter
+    .chatStream(
+      chatOptions({
+        threadId: "c",
+        messages: [
+          { role: "user", content: "Hi" },
+          { role: "assistant", content: control.pieces.join("") },
+          { role: "user", content: "More" }
+        ]
+      })
+    )
+    [Symbol.asyncIterator]()
+  for (
+    let next = await reply.next();
+    !next.done && (next.value as Chunk).type !== "TEXT_MESSAGE_END";
+    next = await reply.next()
+  );
+  await adapter.destroyThread("c")
+  for (let next = await reply.next(); !next.done; next = await reply.next());
+  assert.ok(control.clones.length > before, "the reply had its clone")
+  for (const session of control.clones.slice(first))
+    assert.ok(
+      control.ended.includes(session),
+      "every session of thread c closed"
+    )
+
+  // Released at RUN_STARTED: the step keeps no session, and the thread's next step starts anew.
+  const fromD = control.clones.length
+  await step(adapter, [{ role: "user", content: "Hi" }], { threadId: "d" })
+  const follow = [
+    { role: "user", content: "Hi" },
+    { role: "assistant", content: control.pieces.join("") },
+    { role: "user", content: "More" }
+  ]
+  const atStart = adapter
+    .chatStream(chatOptions({ threadId: "d", messages: follow }))
+    [Symbol.asyncIterator]()
+  assert.equal(((await atStart.next()).value as Chunk).type, "RUN_STARTED")
+  await adapter.destroyThread("d")
+  for (let n = await atStart.next(); !n.done; n = await atStart.next());
+  for (const session of control.clones.slice(fromD))
+    assert.ok(
+      control.ended.includes(session),
+      "every session of thread d closed"
+    )
+  const creates = control.creates.length
+  await step(adapter, follow, { threadId: "d" })
+  assert.equal(
+    control.creates.length,
+    creates + 1,
+    "d's next step starts a new session"
+  )
+  await adapter.destroy()
 })
 
 test("destroy() during a reply or a structured answer stops it: a run error, its clone ends, and every session ends once", async () => {
@@ -1522,21 +1666,29 @@ test("destroy() while a reply's events are left unread: no tool call follows, on
   }
 })
 
-test("past four threads the least recently used session closes, and destroy() closes the rest", async () => {
+test("every thread keeps its session, however many: none closes until destroy() closes them all", async () => {
   const adapter = promptApiText("text")
-  for (const thread of ["a", "b", "c", "d", "e"])
+  const threads = Array.from({ length: 12 }, (_, i) => `t${i}`)
+  for (const thread of threads)
     await step(adapter, [{ role: "user", content: "Hi" }], { threadId: thread })
   // Each thread's session is its reply's clone, the session it was cloned from ended.
   const closed = () =>
     control.ended.filter((session) => control.clones.includes(session))
-  assert.deepEqual(closed(), [control.clones[0]], "thread a's")
+  assert.deepEqual(closed(), [], "no thread's session closed")
+  // The first thread's next message goes to the session it kept: nothing new is made.
+  const made = control.creates.length
+  await step(
+    adapter,
+    [
+      { role: "user", content: "Hi" },
+      { role: "assistant", content: control.pieces.join("") },
+      { role: "user", content: "Again" }
+    ],
+    { threadId: "t0" }
+  )
+  assert.equal(control.creates.length, made, "t0's session was still open")
   await adapter.destroy()
   assert.deepEqual(new Set(closed()), new Set(control.clones))
-  assert.equal(
-    control.ended.length,
-    10,
-    "the five sessions made and their five clones, once each"
-  )
 })
 
 test("a call is emitted as it parses: chat() checks its arguments", async () => {
@@ -2365,10 +2517,309 @@ const instruction = (messages: Array<unknown>) =>
 const notesMessage = (notes: string) => withWorkingNotes([], notes)[0]
 const asked = { role: "user", content: "Weather in Paris?" }
 /** At a user message: the draft's prompt (the message under the instruction), and the reply's after notes. */
-const notesPrompt = (message: { role: string; content: string }) =>
-  draftPrompt(message as never)
-const keptReply = (message: { role: string; content: string }, notes: string) =>
-  keptNotesReply(notesPrompt(message), notes, message as never)
+const notesPrompt = (
+  message: { role: string; content: string },
+  reference = ""
+) => draftPrompt(message as never, reference)
+const keptReply = (
+  message: { role: string; content: string },
+  notes: string,
+  reference = ""
+) => keptNotesReply(notesPrompt(message, reference), notes, message as never)
+/** An answer to the ask of what a message refers to. */
+const refersTo = (reference: string) =>
+  JSON.stringify({ what_in_the_conversation_the_message_refers_to: reference })
+
+test("a message that follows a conversation is first asked what it refers to: of a clone, with the message as it is, held to the schema; the answer goes under the message in the notes' prompt, and so in the reply's, as the conversation spells it", async () => {
+  const adapter = promptApiText("text")
+  control.drafts = [NOTES, ["Paris, tomorrow."]]
+  const first = await step(adapter, [asked], high)
+  assert.equal(reasoningIn(first), "Needs the weather.")
+  assert.equal(
+    control.prompts.length,
+    2,
+    "a first message refers to nothing: not asked"
+  )
+  assert.deepEqual(control.prompts[0].input, [notesPrompt(asked)])
+
+  control.answers = [[refersTo("paris")]]
+  const tomorrow = { role: "user", content: "And tomorrow?" }
+  const chunks = await step(
+    adapter,
+    [asked, { role: "assistant", content: "Hello there" }, tomorrow],
+    high
+  )
+  const [ask, draft, reply] = control.prompts.slice(2)
+  assert.deepEqual(ask.input, [tomorrow])
+  assert.deepEqual(ask.options.responseConstraint, REFERENCE_CONSTRAINT)
+  assert.equal(ask.options.omitResponseConstraintInput, true)
+  assert.equal(
+    ask.session,
+    control.clones[2],
+    "a clone, which ends with the ask"
+  )
+  assert.ok(control.ended.includes(control.clones[2]))
+  assert.equal(
+    (draft.input as Array<{ content: string }>)[0].content,
+    `${notesPrompt(tomorrow).content}\n\nIt refers to:\nParis`
+  )
+  assert.deepEqual(
+    reply.input,
+    keptReply(tomorrow, "Paris, tomorrow.", "Paris")
+  )
+  // The answer isn't reasoning, and isn't text.
+  assert.equal(reasoningIn(chunks), "Paris, tomorrow.")
+  assert.equal(textIn(chunks), "Hello there")
+})
+
+test("an answer that isn't one (no JSON, another key, nothing, text the conversation doesn't hold, a runaway of whitespace) leaves the notes' prompt as it is", async () => {
+  const tomorrow = { role: "user", content: "And tomorrow?" }
+  for (const answer of [
+    ["the weather"],
+    ['{"city":"Paris"}'],
+    [refersTo("  ")],
+    // A tool's name, a topic: not in the conversation before the message.
+    [refersTo("get_weather")],
+    [refersTo("the weather in Paris")],
+    [
+      '{"what_in_the_conversation_the_message_refers_to": "Paris',
+      ...Array(600).fill("\n")
+    ]
+  ]) {
+    control.prompts = []
+    control.drafts = [["Tomorrow now."]]
+    control.answers = [answer]
+    await run({
+      ...high,
+      threadId: JSON.stringify(answer).slice(0, 40),
+      messages: [asked, { role: "assistant", content: "Hello there" }, tomorrow]
+    })
+    assert.deepEqual(control.prompts[1].input, [notesPrompt(tomorrow)])
+    assert.deepEqual(
+      control.prompts[2].input,
+      keptReply(tomorrow, "Tomorrow now.")
+    )
+  }
+})
+
+test("the answer may be text of the conversation's tool calls and results too", async () => {
+  const conversation = [
+    asked,
+    {
+      role: "assistant",
+      content: "",
+      toolCalls: [
+        {
+          id: "c1",
+          type: "function",
+          function: { name: "get_weather", arguments: '{"city":"Lyon"}' }
+        }
+      ]
+    },
+    { role: "tool", toolCallId: "c1", content: '{"forecast":"drizzle"}' },
+    { role: "assistant", content: "Sunny." }
+  ]
+  const tomorrow = { role: "user", content: "And tomorrow?" }
+  for (const reference of ["Lyon", "drizzle"]) {
+    control.prompts = []
+    control.answers = [[refersTo(reference)]]
+    control.drafts = [["Tomorrow now."]]
+    await run({
+      ...high,
+      tools: [weather],
+      threadId: reference,
+      messages: [...conversation, tomorrow]
+    })
+    assert.deepEqual(
+      (control.prompts[1].input as Array<unknown>).at(-1),
+      notesPrompt(tomorrow, reference)
+    )
+  }
+})
+
+test("only a whole mention is a reference, handed on as the conversation spells it: not one inside another word", async () => {
+  const conversation = [
+    { role: "user", content: "what should I play?" },
+    { role: "assistant", content: "Thoughtseize is a good option." }
+  ]
+  const again = { role: "user", content: "can you add one?" }
+  for (const [answer, reference] of [
+    ["Opt", ""],
+    ["seize", ""],
+    ["thoughtseize", "Thoughtseize"],
+    ["a good option", "a good option"]
+  ]) {
+    control.prompts = []
+    control.answers = [[refersTo(answer)]]
+    control.drafts = [["Add it."]]
+    await run({
+      ...high,
+      threadId: answer,
+      messages: [...conversation, again]
+    })
+    assert.deepEqual(
+      control.prompts[1].input,
+      [notesPrompt(again, reference)],
+      answer
+    )
+  }
+})
+
+const followUp = [
+  asked,
+  { role: "assistant", content: "Hello there" },
+  { role: "user", content: "And tomorrow?" }
+]
+const callFence =
+  '```tool_call\n{"name": "get_weather", "arguments": {"city": "Paris"}}\n```'
+
+/** A follow-up whose ask writes `answer` under a cap of 1, with a draft that would call a tool: the step's chunks. */
+async function cappedAsk(answer: Array<string>) {
+  control.answers = [answer]
+  control.drafts = [[callFence]]
+  const chunks = await run({
+    ...high,
+    tools: [weather],
+    messages: followUp,
+    modelOptions: { maxOutputTokens: 1 }
+  })
+  assert.equal(control.prompts.length, 1, "the ask alone")
+  assert.ok(!chunks.some((c) => c.type.startsWith("TOOL_CALL")))
+  assert.equal(chunks.at(-1)?.type, "RUN_FINISHED")
+  assert.equal(chunks.at(-1)?.finishReason, "length")
+  return chunks
+}
+
+test("an ask that reaches maxOutputTokens ends the step at length: no notes are drafted, no call is made, and the unsent draft's prompt isn't in the usage", async () => {
+  const chunks = await cappedAsk([refersTo("Paris")])
+  assert.ok(usageOf(chunks.at(-1)), "a usage")
+  assert.ok(
+    !control.measures.some((m) =>
+      JSON.stringify(m.input).includes("Instructions:")
+    ),
+    "no draft prompt measured"
+  )
+})
+
+test("an ask's piece counts toward maxOutputTokens where it starts a runaway of whitespace", async () => {
+  await cappedAsk(["{" + "\n".repeat(RUNAWAY_WHITESPACE + 1)])
+})
+
+test("an ask's pieces count toward maxOutputTokens where it fails after them: what's left is all the notes and the reply get", async () => {
+  // A cap of 2: the ask's one piece before it fails leaves one for the notes, and none for the reply.
+  control.answers = [
+    ['{"what_in_the_conversation', '_the_message_refers_to": ""}']
+  ]
+  control.beforePiece = (index) => {
+    if (control.prompts.length === 1 && index === 1) throw new Error("lost")
+  }
+  control.drafts = [["Tomorrow ", "now."]]
+  const failed = await run({
+    ...high,
+    messages: followUp,
+    modelOptions: { maxOutputTokens: 2 }
+  })
+  // The ask and the draft, which stopped at its first piece; no reply was asked for.
+  assert.equal(control.prompts.length, 2)
+  assert.equal(reasoningIn(failed), "Tomorrow")
+  assert.equal(textIn(failed), "")
+  assert.equal(failed.at(-1)?.finishReason, "length")
+})
+
+test("a reference is handed on in the answer's own case where the conversation has it; where only other cases are, it goes only if they're one spelling", async () => {
+  const conversation = [
+    { role: "user", content: "which file?" },
+    {
+      role: "assistant",
+      content: "Archived config.json. The active file is CONFIG.json."
+    }
+  ]
+  const again = { role: "user", content: "open it" }
+  for (const [answer, reference] of [
+    ["CONFIG.json", "CONFIG.json"],
+    ["config.json", "config.json"],
+    ["Config.json", ""],
+    ["archived", "Archived"]
+  ]) {
+    control.prompts = []
+    control.answers = [[refersTo(answer)]]
+    control.drafts = [["Open it."]]
+    await run({
+      ...high,
+      threadId: answer,
+      messages: [...conversation, again]
+    })
+    assert.deepEqual(
+      control.prompts[1].input,
+      [notesPrompt(again, reference)],
+      answer
+    )
+  }
+})
+
+test("an ask of what a message refers to that fails leaves the step without a reference; the caller's abort still ends it", async () => {
+  const tomorrow = { role: "user", content: "And tomorrow?" }
+  const messages = [
+    asked,
+    { role: "assistant", content: "Hello there" },
+    tomorrow
+  ]
+  control.answerFailures = [
+    new DOMException("No responseConstraint here.", "NotSupportedError")
+  ]
+  control.drafts = [["Tomorrow now."]]
+  const chunks = await run({ ...high, messages })
+  assert.ok(!chunks.some((c) => c.type === "RUN_ERROR"))
+  assert.deepEqual(control.prompts[1].input, [notesPrompt(tomorrow)])
+  assert.deepEqual(
+    control.prompts[2].input,
+    keptReply(tomorrow, "Tomorrow now.")
+  )
+  assert.equal(textIn(chunks), "Hello there")
+  assert.equal(chunks.at(-1)?.finishReason, "stop")
+  assert.ok(control.ended.includes(control.clones[0]), "the ask's clone ends")
+
+  control.prompts = []
+  const controller = new AbortController()
+  // Aborted as the ask begins to answer.
+  control.answers = [[refersTo("Paris")]]
+  control.beforePiece = () => controller.abort(new Error("stop"))
+  const stopped = await run({
+    ...high,
+    threadId: "stopped",
+    messages,
+    abortController: controller
+  })
+  assert.equal(control.prompts.length, 1, "nothing after the ask")
+  assert.equal(
+    (stopped.at(-1)?.error as { code?: string } | undefined)?.code,
+    "aborted"
+  )
+})
+
+test("what the ask of what a message refers to wrote counts toward maxOutputTokens and the step's completion tokens", async () => {
+  const tomorrow = { role: "user", content: "And tomorrow?" }
+  const answer = refersTo("Paris")
+  control.answers = [[answer]]
+  control.drafts = [["Tomorrow now."]]
+  control.pieces = ["Rain ", "tomorrow ", "in ", "Paris."]
+  const chunks = await run({
+    ...high,
+    messages: [asked, { role: "assistant", content: "Hello there" }, tomorrow],
+    // The ask's piece, the notes' and two of the reply's.
+    modelOptions: { maxOutputTokens: 4 }
+  })
+  assert.equal(textIn(chunks), "Rain tomorrow")
+  assert.equal(chunks.at(-1)?.finishReason, "length")
+  const usage = usageOf(chunks.at(-1))
+  assert.equal(
+    usage?.completionTokens,
+    measured(answer + "Rain tomorrow ") -
+      measured("") +
+      measured("Tomorrow now.") -
+      measured("")
+  )
+})
 
 test("at a user message the instruction is above the message, in one prompt, and the reply's prompt keeps the notes as the model's turn, then the message again", () => {
   const above =
@@ -2512,9 +2963,11 @@ test("every step thinks on the thread's kept session, which reads only what's ne
     }
   ])
   const tomorrow = { role: "user", content: "And tomorrow?" }
-  assert.deepEqual(control.prompts[2].input, [notesPrompt(tomorrow)])
+  // A message that follows a conversation is first asked what it refers to (answered with nothing here).
+  assert.deepEqual(control.prompts[2].input, [tomorrow])
+  assert.deepEqual(control.prompts[3].input, [notesPrompt(tomorrow)])
   assert.deepEqual(
-    control.prompts[3].input,
+    control.prompts[4].input,
     keptReply(tomorrow, "Tomorrow now.")
   )
   assert.deepEqual(
@@ -2531,10 +2984,10 @@ test("every step thinks on the thread's kept session, which reads only what's ne
   assert.equal(control.creates.length, 1, "the same session without reasoning")
   // Without reasoning the reply's clone reads the messages itself, and goes on as the thread's session.
   assert.equal(control.appends.length, 1, "nothing more is appended")
-  assert.equal(control.prompts[4].session, control.clones[4])
-  assert.equal(control.parents.get(control.clones[4]), control.sessions[0])
+  assert.equal(control.prompts[5].session, control.clones[5])
+  assert.equal(control.parents.get(control.clones[5]), control.sessions[0])
   assert.deepEqual(
-    control.prompts[4].input,
+    control.prompts[5].input,
     [
       tomorrow,
       { role: "assistant", content: "Hello there" },
@@ -2543,7 +2996,7 @@ test("every step thinks on the thread's kept session, which reads only what's ne
     "what it hasn't read"
   )
   assert.deepEqual(control.ended, [
-    ...control.clones.slice(0, 4),
+    ...control.clones.slice(0, 5),
     control.sessions[0]
   ])
 })
@@ -2575,6 +3028,11 @@ test("where the browser has no append, the clones read the step's messages thems
     )
     assert.deepEqual(
       control.prompts[2].input,
+      second,
+      "asked what the message refers to: the conversation, then the message as it is"
+    )
+    assert.deepEqual(
+      control.prompts[3].input,
       [
         asked,
         { role: "assistant", content: "Hello there" },
@@ -2718,7 +3176,8 @@ test("notes, a tool call, then notes about its result, on the one session", asyn
     ],
     { ...high, tools: [weather] }
   )
-  const later = control.prompts[5].input as Array<{
+  // After the ask of what the message refers to (prompts[5]).
+  const later = control.prompts[6].input as Array<{
     role: string
     content: string
   }>
@@ -2730,7 +3189,7 @@ test("notes, a tool call, then notes about its result, on the one session", asyn
   )
   assert.match(later[0].content, /what they're asking/)
   assert.deepEqual(
-    control.prompts[6].input,
+    control.prompts[7].input,
     keptReply(tomorrow, "A new question.")
   )
 })
@@ -2919,6 +3378,449 @@ test("a call that names its tool but can't be read is asked for again of the ste
   assert.ok(!failed.some((c) => c.type === "TOOL_CALL_END"), "no call")
   assert.equal(textIn(failed), "Adding. " + fence)
   assert.equal(failed.at(-1)?.finishReason, "stop")
+})
+
+test("without notes, a call that lacks a property its schema requires is asked for again, held to that tool's schema: it never comes back as {}", async () => {
+  // Gemini Nano (Chrome), its thinking off, at "what does thoughtseize do?".
+  const lookup = {
+    name: "lookup_mtg_cards_by_name",
+    description: "",
+    inputSchema: {
+      type: "object",
+      properties: { card_names: { type: "array", items: { type: "string" } } },
+      required: ["card_names"],
+      additionalProperties: false
+    }
+  }
+  const asked = [{ role: "user", content: "what does thoughtseize do?" }]
+  control.pieces = [
+    '```tool_call\n{"name": "lookup_mtg_cards_by_name", "arguments": {}}\n```'
+  ]
+  control.answer = JSON.stringify({
+    name: "lookup_mtg_cards_by_name",
+    arguments: { card_names: ["Thoughtseize"] }
+  })
+  const chunks = await run({ tools: [lookup], messages: asked })
+  const end = chunks.find((c) => c.type === "TOOL_CALL_END")
+  assert.equal(end?.toolCallName, "lookup_mtg_cards_by_name")
+  assert.deepEqual(end?.input, { card_names: ["Thoughtseize"] })
+  assert.equal(chunks.at(-1)?.finishReason, "tool_calls")
+  const ask = control.prompts.at(-1)
+  assert.deepEqual(ask?.options.responseConstraint, callTo(lookup))
+  assert.equal(ask?.options.omitResponseConstraintInput, true)
+  // Prompted as the step was: its message, no notes.
+  assert.deepEqual(ask?.input, asked)
+  assert.equal(control.creates.length, 1, "no session of its own")
+
+  // A call with the required property is the model's as written: nothing is asked again.
+  Object.assign(control, {
+    prompts: [],
+    pieces: [
+      '```tool_call\n{"name": "lookup_mtg_cards_by_name", "arguments": {"card_names": ["Duress"]}}\n```'
+    ]
+  })
+  const written = await run({ tools: [lookup], messages: asked, threadId: "w" })
+  assert.deepEqual(written.find((c) => c.type === "TOOL_CALL_END")?.input, {
+    card_names: ["Duress"]
+  })
+  assert.equal(control.prompts.length, 1)
+})
+
+const editDeck = {
+  name: "edit_deck",
+  description: "",
+  inputSchema: {
+    type: "object",
+    properties: {
+      deck: { type: "string" },
+      count: { type: "integer" },
+      note: { type: "string" }
+    },
+    required: ["deck", "count"],
+    additionalProperties: false
+  }
+}
+const draftOnly =
+  '```tool_call\n{"name": "edit_deck", "arguments": {"deck": "Draft"}}\n```'
+const useDraft = [{ role: "user", content: "Use Draft. Add one." }]
+
+test("a call that lacks required properties is asked again under its whole schema, its own values pinned; it keeps them, and goes as written unless the result passes the schema", async () => {
+  control.pieces = [draftOnly]
+  // The answer names another deck: only the missing count is taken.
+  control.answer = JSON.stringify({
+    name: "edit_deck",
+    arguments: { deck: "Published", count: 1 }
+  })
+  const chunks = await run({ tools: [editDeck], messages: useDraft })
+  assert.deepEqual(chunks.find((c) => c.type === "TOOL_CALL_END")?.input, {
+    deck: "Draft",
+    count: 1
+  })
+  assert.deepEqual(
+    control.prompts.at(-1)?.options.responseConstraint,
+    callTo({
+      name: "edit_deck",
+      inputSchema: {
+        ...editDeck.inputSchema,
+        allOf: [
+          { properties: { deck: { const: "Draft" } }, required: ["deck"] }
+        ]
+      }
+    })
+  )
+
+  // A filled count the schema refuses, or none: the call goes as written.
+  for (const args of [{ deck: "Draft", count: "one" }, { note: "x" }]) {
+    Object.assign(control, {
+      prompts: [],
+      answer: JSON.stringify({ name: "edit_deck", arguments: args })
+    })
+    const unfilled = await run({
+      tools: [editDeck],
+      messages: useDraft,
+      threadId: JSON.stringify(args)
+    })
+    assert.deepEqual(
+      unfilled.find((c) => c.type === "TOOL_CALL_END")?.input,
+      { deck: "Draft" },
+      JSON.stringify(args)
+    )
+  }
+})
+
+test("a call chat() repairs or refuses as written isn't asked again: a value of the wrong type, a value its schema refuses, an issue inside a property, a key no tool declares, or arguments that aren't an object", async () => {
+  const asks = () =>
+    control.prompts.filter((p) => p.options?.responseConstraint).length
+  // chat()'s own repair makes "1" the integer 1, and the tool runs with it; asked again, the model wrote 4.
+  control.pieces = [
+    '```tool_call\n{"name": "edit_deck", "arguments": {"deck": "Draft", "count": "1"}}\n```'
+  ]
+  control.answer = JSON.stringify({
+    name: "edit_deck",
+    arguments: { deck: "Draft", count: 4 }
+  })
+  const chunks = await run({ tools: [editDeck], messages: useDraft })
+  assert.deepEqual(chunks.find((c) => c.type === "TOOL_CALL_END")?.input, {
+    deck: "Draft",
+    count: "1"
+  })
+  assert.equal(asks(), 0)
+  let ran: unknown
+  control.pieces = [
+    '```tool_call\n{"name": "edit_deck", "arguments": {"deck": "Draft", "count": "1"}}\n```',
+    "Done."
+  ]
+  await chat({
+    adapter: promptApiText("text"),
+    threadId: "repaired",
+    messages: [{ role: "user", content: "Use Draft. Add one." }],
+    tools: [{ ...editDeck, execute: async (input: unknown) => (ran = input) }],
+    stream: false
+  })
+  assert.deepEqual(ran, { deck: "Draft", count: 1 })
+
+  // One card's quantity is wrong: both cards stay as written, for chat() to refuse.
+  const add = {
+    name: "add_cards_to_deck",
+    description: "",
+    inputSchema: {
+      type: "object",
+      properties: {
+        cards: {
+          type: "array",
+          items: {
+            type: "object",
+            properties: {
+              card_name: { type: "string" },
+              quantity: { type: "integer", minimum: 1 }
+            },
+            required: ["card_name", "quantity"]
+          }
+        }
+      },
+      required: ["cards"]
+    }
+  }
+  const cards = [
+    { card_name: "Thoughtseize", quantity: 0 },
+    { card_name: "Opt", quantity: 1 }
+  ]
+  Object.assign(control, {
+    prompts: [],
+    pieces: [
+      "```tool_call\n" +
+        JSON.stringify({ name: "add_cards_to_deck", arguments: { cards } }) +
+        "\n```"
+    ],
+    answer: JSON.stringify({
+      name: "add_cards_to_deck",
+      arguments: { cards: [{ card_name: "Lightning Bolt", quantity: 1 }] }
+    })
+  })
+  const nested = await run({
+    tools: [add],
+    messages: [{ role: "user", content: "Add Thoughtseize and Opt." }],
+    threadId: "nested"
+  })
+  assert.deepEqual(nested.find((c) => c.type === "TOOL_CALL_END")?.input, {
+    cards
+  })
+  assert.equal(asks(), 0)
+
+  // Too few cards: the one the call named stays, for chat() to refuse. Asked again, the tool ran with others.
+  const pair = {
+    ...add,
+    inputSchema: {
+      ...add.inputSchema,
+      properties: {
+        cards: { ...add.inputSchema.properties.cards, minItems: 2 }
+      }
+    }
+  }
+  const one = [{ card_name: "Thoughtseize", quantity: 1 }]
+  Object.assign(control, {
+    prompts: [],
+    pieces: [
+      "```tool_call\n" +
+        JSON.stringify({
+          name: "add_cards_to_deck",
+          arguments: { cards: one }
+        }) +
+        "\n```"
+    ],
+    answer: JSON.stringify({
+      name: "add_cards_to_deck",
+      arguments: {
+        cards: [
+          { card_name: "Lightning Bolt", quantity: 1 },
+          { card_name: "Shock", quantity: 1 }
+        ]
+      }
+    })
+  })
+  const few = await run({
+    tools: [pair],
+    messages: [{ role: "user", content: "Add Thoughtseize." }],
+    threadId: "few"
+  })
+  assert.deepEqual(few.find((c) => c.type === "TOOL_CALL_END")?.input, {
+    cards: one
+  })
+  assert.equal(asks(), 0)
+
+  // A null for an optional action: chat()'s repair takes it out, and the tool runs without one.
+  const act = {
+    name: "edit_deck",
+    description: "",
+    inputSchema: {
+      type: "object",
+      properties: {
+        deck: { type: "string" },
+        action: { enum: ["add", "remove"] }
+      },
+      required: ["deck"]
+    }
+  }
+  Object.assign(control, {
+    prompts: [],
+    pieces: [
+      '```tool_call\n{"name": "edit_deck", "arguments": {"deck": "Draft", "action": null}}\n```',
+      "Done."
+    ],
+    answer: JSON.stringify({
+      name: "edit_deck",
+      arguments: { deck: "Draft", action: "remove" }
+    })
+  })
+  let acted: unknown
+  await chat({
+    adapter: promptApiText("text"),
+    threadId: "nulled",
+    messages: [{ role: "user", content: "Use Draft." }],
+    tools: [{ ...act, execute: async (input: unknown) => (acted = input) }],
+    stream: false
+  })
+  assert.deepEqual(acted, { deck: "Draft" })
+  assert.equal(asks(), 0)
+
+  // A misspelled key no tool declares: it stays, for chat() to refuse. Dropped, the card went to the mainboard.
+  const toBoard = {
+    name: "add_cards_to_deck",
+    description: "",
+    inputSchema: {
+      type: "object",
+      properties: {
+        cards: {
+          type: "array",
+          items: {
+            type: "object",
+            properties: { card_name: { type: "string" } },
+            required: ["card_name"]
+          }
+        },
+        board: { type: "string", enum: ["mainboard", "sideboard"] }
+      },
+      required: ["cards"],
+      additionalProperties: false
+    }
+  }
+  const misspelled = {
+    cards: [{ card_name: "Thoughtseize" }],
+    baord: "sideboard"
+  }
+  // Arguments that aren't an object: as written too. Asked again, the model wrote other cards.
+  const bare = [{ card_name: "Thoughtseize", quantity: 1 }]
+  for (const args of [misspelled, bare]) {
+    Object.assign(control, {
+      prompts: [],
+      pieces: [
+        "```tool_call\n" +
+          JSON.stringify({ name: "add_cards_to_deck", arguments: args }) +
+          "\n```"
+      ],
+      answer: JSON.stringify({
+        name: "add_cards_to_deck",
+        arguments: { cards: [{ card_name: "Lightning Bolt" }] }
+      })
+    })
+    const written = await run({
+      tools: [toBoard],
+      messages: [
+        { role: "user", content: "Add the Thoughtseize to my sideboard." }
+      ],
+      threadId: JSON.stringify(args)
+    })
+    assert.deepEqual(
+      written.find((c) => c.type === "TOOL_CALL_END")?.input,
+      args,
+      JSON.stringify(args)
+    )
+    assert.equal(asks(), 0, JSON.stringify(args))
+  }
+})
+
+test("without notes, a call with keys its schema doesn't allow that another tool declares is asked again, its sound properties pinned: another tool's from and to go, its cards stay as written", async () => {
+  // Gemini Nano (Chrome), its thinking off, at "add them all" after a list of similar cards.
+  const add = {
+    name: "add_cards_to_deck",
+    description: "",
+    inputSchema: {
+      type: "object",
+      properties: {
+        cards: {
+          type: "array",
+          items: {
+            type: "object",
+            properties: {
+              card_name: { type: "string" },
+              quantity: { type: "integer" },
+              board: {
+                type: "string",
+                enum: ["mainboard", "sideboard", "maybeboard"]
+              }
+            },
+            required: ["card_name", "quantity", "board"],
+            additionalProperties: false
+          }
+        }
+      },
+      required: ["cards"],
+      additionalProperties: false
+    }
+  }
+  // The tool whose from and to the call borrowed.
+  const move = {
+    name: "move_cards_to_board",
+    description: "",
+    inputSchema: {
+      type: "object",
+      properties: {
+        card_names: { type: "array", items: { type: "string" } },
+        from: { type: "string" },
+        to: { type: "string" }
+      },
+      required: ["card_names", "from", "to"]
+    }
+  }
+  const cards = ["Duress", "Inquisition of Kozilek", "Divest"].map(
+    (card_name) => ({ card_name, quantity: 1, board: "mainboard" })
+  )
+  const fenced = (args: unknown) =>
+    "```tool_call\n" +
+    JSON.stringify({ name: "add_cards_to_deck", arguments: args }) +
+    "\n```"
+  const addAll = [{ role: "user", content: "add them all" }]
+  control.pieces = [fenced({ cards, from: "deck", to: "mainboard" })]
+  // An answer with other cards: the call's own stay.
+  control.answer = JSON.stringify({
+    name: "add_cards_to_deck",
+    arguments: { cards: cards.slice(0, 1) }
+  })
+  const chunks = await run({ tools: [add, move], messages: addAll })
+  assert.deepEqual(chunks.find((c) => c.type === "TOOL_CALL_END")?.input, {
+    cards
+  })
+  assert.deepEqual(
+    control.prompts.at(-1)?.options.responseConstraint,
+    callTo({
+      name: "add_cards_to_deck",
+      inputSchema: {
+        ...add.inputSchema,
+        allOf: [
+          { properties: { cards: { const: cards } }, required: ["cards"] }
+        ]
+      }
+    })
+  )
+
+  // An answer that keeps a key the schema refuses: the call goes as written, for chat() to report.
+  Object.assign(control, {
+    prompts: [],
+    answer: JSON.stringify({
+      name: "add_cards_to_deck",
+      arguments: { cards, to: "mainboard" }
+    })
+  })
+  const kept = await run({
+    tools: [add, move],
+    messages: addAll,
+    threadId: "kept"
+  })
+  assert.deepEqual(kept.find((c) => c.type === "TOOL_CALL_END")?.input, {
+    cards,
+    from: "deck",
+    to: "mainboard"
+  })
+
+  // A call its schema passes is the model's as written: nothing is asked again.
+  Object.assign(control, { prompts: [], pieces: [fenced({ cards })] })
+  const passed = await run({
+    tools: [add, move],
+    messages: addAll,
+    threadId: "ok"
+  })
+  assert.deepEqual(passed.find((c) => c.type === "TOOL_CALL_END")?.input, {
+    cards
+  })
+  assert.equal(control.prompts.length, 1)
+})
+
+test("an argument ask that fails after a piece leaves the call as written, and its piece counts in the step's completion tokens", async () => {
+  control.pieces = [draftOnly]
+  const piece = '{"name": "edit_deck", '
+  control.answers = [[piece, '"arguments": {"count": 1}}']]
+  control.beforePiece = (index) => {
+    if (control.prompts.length === 2 && index === 1) throw new Error("lost")
+  }
+  const chunks = await run({ tools: [editDeck], messages: useDraft })
+  assert.equal(control.prompts.length, 2, "the reply and the ask")
+  assert.deepEqual(chunks.find((c) => c.type === "TOOL_CALL_END")?.input, {
+    deck: "Draft"
+  })
+  assert.equal(
+    usageOf(chunks.at(-1))?.completionTokens,
+    measured(draftOnly + piece) - measured("")
+  )
 })
 
 test("a malformed fence after an explanation stays text: only a standalone fence's named call is recovered", async () => {
@@ -3464,7 +4366,8 @@ test("the notes' tokens are the reply's reasoning tokens; what the kept session 
     { cachedTokens: 300 },
     "what the thread's session held isn't read again"
   )
-  // The session reads what came before the new message (the first message and its reply, which were clones'), and the prompts the rest.
+  // The session reads what came before the new message (the first message and its reply, which were clones'), and the prompts
+  // the rest: the reply's, the notes', and the message again where it was asked what it refers to.
   const tomorrow = second[2] as { role: string; content: string }
   assert.equal(
     next?.promptTokens,
@@ -3473,7 +4376,8 @@ test("the notes' tokens are the reply's reasoning tokens; what the kept session 
         ...second.slice(0, 2),
         ...keptReply(tomorrow, "Tomorrow now.")
       ]) +
-      measured([notesPrompt(tomorrow)])
+      measured([notesPrompt(tomorrow)]) +
+      measured([tomorrow])
   )
 })
 

@@ -62,6 +62,7 @@ import {
   draftPrompt,
   keptReply,
   REPLY_PROMPT,
+  resultsReplyPrompt,
   thinkingIn,
   thinkingSchema,
   thoughtsPrompt
@@ -178,6 +179,8 @@ type Thread = {
   /** Tool calls reported to `chat()` that wait for results. */
   waiting: Set<string>
   busy: boolean
+  /** Let go by `destroyThread()` while a step was using it: the session ends with the step. */
+  released?: boolean
   /**
    * A thinking turn, until its reply is done: how many prompts the session's
    * conversation has for it (each time it thought, the notes' and the ask for
@@ -199,8 +202,6 @@ type Thread = {
    */
   handed: Map<string, string>
 }
-
-const KEPT_SESSIONS = 4
 
 /** A native side that changes no session's conversation (see `AfmTextAdapter.able`). */
 const NONE = { edits: false, restores: false, retexts: false, removes: false }
@@ -234,6 +235,23 @@ const toolCallingModeOf = (options: TextOptions<AfmTextModelOptions>) =>
   options.toolChoice === "required" || typeof options.toolChoice === "object"
     ? ("required" as const)
     : undefined
+
+/** What a step without notes prompts its session with: its message, or after a tool's results `resultsReplyPrompt`. */
+/** A step under way in a thread, from before its RUN_STARTED (see the adapter's `active`). */
+type Active = { released: boolean; thread?: Thread }
+
+/** The thread a step's session is kept for: its `promptCache.key`, else its `threadId`. */
+const keyOf = (options: TextOptions<AfmTextModelOptions>) =>
+  options.promptCache?.key ?? options.threadId
+
+const askOf = (
+  options: TextOptions<AfmTextModelOptions>,
+  prompt: string | undefined,
+  edits: boolean
+) =>
+  !prompt && options.messages.at(-1)?.role === "tool"
+    ? resultsReplyPrompt(edits)
+    : (prompt ?? "")
 
 /** The session's instructions: the caller's system prompts, as given (when to call tools is the caller's to say). */
 const instructionsOf = (options: TextOptions<AfmTextModelOptions>) =>
@@ -473,6 +491,12 @@ export class AfmTextAdapter extends BaseTextAdapter<
    * cache retention "none"), by thread: the next step resumes them.
    */
   private readonly paused = new Map<string, Thread>()
+  /**
+   * Steps under way, by thread key, from before their RUN_STARTED to their
+   * end: `destroyThread()` marks each, and its thread once it has one. A
+   * marked step's session isn't kept or paused, and ends with the step.
+   */
+  private readonly active = new Map<string, Set<Active>>()
   private listening: ReturnType<AfmNative["addListener"]> | undefined
 
   constructor(config: AfmConfig, model: AfmChatModel) {
@@ -640,6 +664,31 @@ export class AfmTextAdapter extends BaseTextAdapter<
   }
 
   /**
+   * Ends one thread's session (`chat()`'s `threadId`, or its
+   * `promptCache.key`), as `destroy()` ends them all: for an app whose adapter
+   * outlives a chat, when the chat is deleted. A step under way in it goes on,
+   * and its session ends when the step does. The thread's next step starts a
+   * new session from its messages.
+   */
+  async destroyThread(threadId: string): Promise<void> {
+    const found = new Set(
+      [this.threads.get(threadId), this.paused.get(threadId)].filter(
+        (thread): thread is Thread => thread !== undefined
+      )
+    )
+    this.threads.delete(threadId)
+    this.paused.delete(threadId)
+    for (const step of this.active.get(threadId) ?? []) {
+      step.released = true
+      if (step.thread) step.thread.released = true
+    }
+    for (const thread of found) {
+      if (thread.busy) thread.released = true
+      else this.close(thread)
+    }
+  }
+
+  /**
    * How many times `destroy()` has run. A step that began before the last one
    * is over: a session it was still making ends as soon as it's made, and no
    * response is asked of any session of its own (`alive`). Nothing would hear
@@ -680,16 +729,15 @@ export class AfmTextAdapter extends BaseTextAdapter<
       .catch(() => undefined)
   }
 
-  /** Keeps a thread's session, ending the least recently used past the limit. */
+  /**
+   * Keeps a thread's session, as many as the threads: none is ended for
+   * another. macOS 27.2 and iOS 27 (an iPhone 16 Pro Max) held 64 at once,
+   * all waiting on tool calls together, each still holding its own
+   * conversation. A session the system refuses fails its step with the
+   * system's error.
+   */
   private keep(key: string, thread: Thread) {
-    this.threads.delete(key)
     this.threads.set(key, thread)
-    for (const [id, old] of this.threads) {
-      if (this.threads.size <= KEPT_SESSIONS) break
-      if (old.busy) continue
-      this.close(old)
-      this.threads.delete(id)
-    }
   }
 
   /** A new native session for a thread, holding `messages`. */
@@ -766,9 +814,12 @@ export class AfmTextAdapter extends BaseTextAdapter<
    * response waits on, a new prompt to its session, or (for a conversation the
    * session doesn't hold) a new session and the last message as its prompt.
    */
-  private async begin(options: TextOptions<AfmTextModelOptions>) {
+  private async begin(
+    options: TextOptions<AfmTextModelOptions>,
+    active: Active
+  ) {
+    const key = keyOf(options)
     await this.listen()
-    const key = options.promptCache?.key ?? options.threadId
     const retain = options.promptCache?.retention !== "none"
     const tools = offeredTools(options)
     const { temperature, maximumResponseTokens } = options.modelOptions ?? {}
@@ -785,9 +836,11 @@ export class AfmTextAdapter extends BaseTextAdapter<
       this.guardrailsOf(options) ?? "inherited"
     ])
     const keys = options.messages.map(messageKey)
-    // A kept session, or one whose response waits for tool results.
-    const held =
-      (retain ? this.threads.get(key) : undefined) ?? this.paused.get(key)
+    // A kept session, or one whose response waits for tool results. None for a step let go since it began: what
+    // the thread holds now is a newer step's, and this one goes on in a session of its own.
+    const held = active.released
+      ? undefined
+      : ((retain ? this.threads.get(key) : undefined) ?? this.paused.get(key))
     const holds =
       !!held &&
       !held.busy &&
@@ -851,7 +904,8 @@ export class AfmTextAdapter extends BaseTextAdapter<
       settings,
       toNativeMessages(before)
     )
-    const kept = retain && !this.threads.get(key)?.busy
+    // Let go by destroyThread() since the step began: not kept.
+    const kept = retain && !active.released && !this.threads.get(key)?.busy
     if (kept) this.keep(key, thread)
     return {
       key,
@@ -873,26 +927,31 @@ export class AfmTextAdapter extends BaseTextAdapter<
     const timestamp = () => Date.now()
     // Before the first event: a `destroy()` while the caller holds that event ends this step too (`alive`).
     const since = this.destroyed
-    yield {
-      type: EventType.RUN_STARTED,
-      runId,
-      threadId,
-      model,
-      timestamp: timestamp(),
-      ...(options.parentRunId && { parentRunId: options.parentRunId })
-    }
-
     let step: Awaited<ReturnType<typeof this.begin>> | undefined
+    // Tracked from here, before its RUN_STARTED, until it ends (closed at RUN_STARTED too): see `active`.
+    const key = keyOf(options)
+    const active: Active = { released: false }
+    this.active.set(key, (this.active.get(key) ?? new Set()).add(active))
     let paused = false
     // A session the step ended itself (see the notes that use the cap up).
     let discarded = false
     try {
+      yield {
+        type: EventType.RUN_STARTED,
+        runId,
+        threadId,
+        model,
+        timestamp: timestamp(),
+        ...(options.parentRunId && { parentRunId: options.parentRunId })
+      }
       // A stopped request starts no native work (and one stopped meanwhile ends here).
       signal?.throwIfAborted()
       this.alive(since)
-      step = await this.begin(options)
+      step = await this.begin(options, active)
+      active.thread = step.thread
+      if (active.released) step.thread.released = true
       signal?.throwIfAborted()
-      const { thread, keys, key } = step
+      const { thread, keys } = step
       // A thinking step's draft: its tokens, and a tool call it ended with, read first below.
       let draftUsage: NativeUsage | undefined
       let first: NativeEvent | undefined
@@ -1134,7 +1193,11 @@ export class AfmTextAdapter extends BaseTextAdapter<
           })
         }
       } else if (!thinking) {
-        await respond(step.prompt ?? "", max, toolCallingModeOf(options))
+        await respond(
+          askOf(options, step.prompt, await this.editsTranscript()),
+          max,
+          toolCallingModeOf(options)
+        )
       } else {
         message = step.prompt || undefined
         thread.thought = { prompts: 0, message }
@@ -1198,7 +1261,11 @@ export class AfmTextAdapter extends BaseTextAdapter<
                 : options.messages
             )
           )
-          await respond(step.prompt ?? "", left, toolCallingModeOf(options))
+          await respond(
+            askOf(options, step.prompt, await this.editsTranscript()),
+            left,
+            toolCallingModeOf(options)
+          )
         }
       }
       if (drafted?.type === "toolCalls") {
@@ -1311,7 +1378,7 @@ export class AfmTextAdapter extends BaseTextAdapter<
           thread.seen = keys
           paused = true
           // A session no thread keeps is still found by the step with the results.
-          if (!step.kept) this.paused.set(step.key, thread)
+          if (!step.kept && !thread.released) this.paused.set(step.key, thread)
           // The tokens of the pass that made the calls (the next step's pass reads their results), with a draft's before it.
           const usage = thinkingUsageOf(draftUsage, event.usage)
           yield {
@@ -1412,10 +1479,15 @@ export class AfmTextAdapter extends BaseTextAdapter<
       })
       yield runError(error, aborted, runId, model)
     } finally {
+      const steps = this.active.get(key)
+      steps?.delete(active)
+      if (steps?.size === 0) this.active.delete(key)
       if (step) {
         step.thread.busy = false
-        // A session no thread keeps ends with its step, unless its response waits for tools.
-        if (!step.kept && !paused && !discarded) this.close(step.thread)
+        // A session no thread keeps ends with its step, unless its response waits for tools; one let go
+        // by destroyThread() ends with it, waiting or not.
+        if (step.thread.released || (!step.kept && !paused && !discarded))
+          this.close(step.thread)
       }
     }
   }

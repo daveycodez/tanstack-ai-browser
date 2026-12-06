@@ -6,6 +6,7 @@
  * back as JSON lines in that fence, results in a ```tool_result fence. The adapter reads calls out of the streamed text; `chat()` checks
  * them against the tools.
  */
+import { validateJsonSchema } from "@tanstack/ai"
 import type { ModelMessage, Tool } from "@tanstack/ai"
 
 /** A tool call read from the model's text. */
@@ -77,6 +78,134 @@ export function declaredArguments(
     args: kept,
     dropped: Object.keys(kept).length !== Object.keys(args).length
   }
+}
+
+/** A key as a JSON Pointer token, URI-encoded, as the schema check writes an issue's location. */
+const pointerToken = (key: string) =>
+  encodeURI(key.replaceAll("~", "~0").replaceAll("/", "~1"))
+
+/**
+ * Where a call's arguments fail its tool's schema (`validateJsonSchema`, the
+ * check `chat()` makes) only for a property it requires that's missing, or a
+ * key it doesn't allow that another of the step's tools (`others`) declares,
+ * at the arguments' top level: the properties the check finds nothing wrong
+ * with. Such a call would only be refused: the rest is asked for again, held to the schema with these pinned
+ * (`pinnedTool`, adapter.ts). Gemini Nano (Chrome), its thinking off, wrote
+ * `lookup_mtg_cards_by_name` with `{}` for "what does thoughtseize do?",
+ * though the schema required `card_names`, and wrote an `add_cards_to_deck`
+ * call with the right `cards` and another tool's `from` and `to`, which its
+ * schema doesn't allow.
+ *
+ * Undefined where they pass, and where `chat()` should have the call as
+ * written, for its own input repair and its check, which sends the model what
+ * it can't repair. Arguments that aren't an object keep nothing to pin: asked
+ * again for an array of cards where the tool wanted `{ cards }`, the model
+ * wrote other cards. A key no tool declares is unexplained (`baord` for
+ * `board`): dropped, the call would go to the default board. The repair is
+ * deterministic: "1" for an integer becomes 1 (asked again, the
+ * model wrote 4 for that count), and a `null` for an optional property goes
+ * (asked again, the model wrote an `action` the call left out). An issue with
+ * a property's value (one card's `quantity`, or too few cards) would leave
+ * the whole property to the ask, which replaced the cards the call named.
+ */
+export function soundArguments(
+  tool: Pick<Tool, "inputSchema">,
+  args: unknown,
+  others: ReadonlyArray<Pick<Tool, "inputSchema">> = []
+): Record<string, unknown> | undefined {
+  const checked = validateJsonSchema(
+    (tool.inputSchema ?? { type: "object", properties: {} }) as never,
+    args
+  )
+  if (!checked.issues) return undefined
+  if (!isObject(args)) return undefined
+  const at = checked.issues.map((issue) => issue.message)
+  // A key another tool declares: the model mixed two tools' arguments.
+  const borrowed = new Set(
+    Object.keys(args).filter((key) =>
+      others.some((other) =>
+        Object.hasOwn(
+          (other.inputSchema as Schema | undefined)?.properties ?? {},
+          key
+        )
+      )
+    )
+  )
+  const askable = (message: string) =>
+    message.startsWith("#: Instance does not have required property ") ||
+    [...borrowed].some(
+      (key) =>
+        message === `#/${pointerToken(key)}: False boolean schema.` ||
+        message ===
+          `#: Property ${JSON.stringify(key)} does not match additional properties schema.`
+    )
+  if (!at.every(askable)) return undefined
+  return Object.fromEntries(
+    Object.entries(args).filter(([key]) => {
+      const location = `#/${pointerToken(key)}`
+      return !at.some(
+        (message) =>
+          message.startsWith(`${location}:`) ||
+          message.startsWith(`${location}/`)
+      )
+    })
+  )
+}
+
+/**
+ * The tool as asked to fill in a call it already began: its schema whole,
+ * every rule and reference as it was, with the values the call has pinned
+ * (an `allOf` entry holding each to a `const` of its value). The model writes
+ * the rest and can't change these: asked for the whole call again, it
+ * rewrote a supplied `deck` as well as the missing `count`.
+ * Narrowed to the missing properties alone, the schema broke a reference to
+ * a supplied property's schema, took the wrong branch of a condition on a
+ * supplied value, and lost the tool's `patternProperties`. Gemini Nano
+ * (Chrome 158) kept a pinned string in 4 of 4 answers where unpinned it wrote
+ * another, and pinned arrays and objects as given.
+ */
+export function pinnedTool<T extends Pick<Tool, "inputSchema">>(
+  tool: T,
+  args: unknown
+): T {
+  if (!isObject(args) || Object.keys(args).length === 0) return tool
+  const schema = (tool.inputSchema ?? {
+    type: "object",
+    properties: {}
+  }) as Record<string, unknown>
+  const pins = {
+    properties: Object.fromEntries(
+      Object.entries(args).map(([key, value]) => [key, { const: value }])
+    ),
+    required: Object.keys(args)
+  }
+  return {
+    ...tool,
+    inputSchema: {
+      ...schema,
+      allOf: [...(Array.isArray(schema.allOf) ? schema.allOf : []), pins]
+    }
+  }
+}
+
+/**
+ * A call's arguments as the ask wrote them (`asked`, held to `pinnedTool`),
+ * the properties the call had sound (`kept`, `soundArguments`) as they were.
+ * Undefined unless the whole result passes the tool's schema, checked as
+ * `chat()` checks a tool's input (`validateJsonSchema`).
+ */
+export function filledArguments(
+  tool: Pick<Tool, "inputSchema">,
+  kept: Record<string, unknown>,
+  asked: unknown
+): Record<string, unknown> | undefined {
+  if (!isObject(asked)) return undefined
+  const filled = { ...asked, ...kept }
+  const checked = validateJsonSchema(
+    (tool.inputSchema ?? { type: "object", properties: {} }) as never,
+    filled
+  )
+  return checked.issues ? undefined : filled
 }
 
 /** Whether two JSON values are equal: objects whatever their keys' order, arrays in order. */
@@ -202,17 +331,20 @@ function toolInstructions(tools: ReadonlyArray<Tool>) {
       tool.inputSchema ?? { type: "object", properties: {} }
     )
   }))
-  // A tool a line, without indentation: the same list in about a fifth fewer characters.
+  // A tool a line, without indentation: the same list in about a fifth fewer characters. The call's first
+  // characters are the fence: told the reply "starts with the call", Gemini Nano (Chrome 158, its thinking off)
+  // still wrote words first before 24 of 25 calls, with a caller's prompt asking for warm short replies; told its
+  // very first characters are the fence and the user's reply comes after the result, before 6 of 28.
   return `# Tools
 ${definitions.map((definition) => JSON.stringify(definition)).join("\n")}
 
-When a reply calls a tool, it starts with the call: one JSON object in a \`tool_call\` fence. Use the tool’s name and supply the arguments its schema requires. For a tool with no parameters, use an empty object:
+When a reply calls a tool, its very first characters are the \`tool_call\` fence: nothing comes before the call, and the reply to the user comes only after the tool’s result. Use the tool’s name and supply the arguments its schema requires. For a tool with no parameters, use an empty object:
 
 \`\`\`tool_call
 {"name": "tool_name", "arguments": {}}
 \`\`\`
 
-Call one tool at a time, in a \`\`\`tool_call fence: each tool’s result comes back in the next message.`
+Call one tool at a time, in a \`\`\`tool_call fence that starts the reply: each tool’s result comes back in the next message.`
 }
 
 /**
