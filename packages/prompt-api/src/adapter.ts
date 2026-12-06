@@ -31,6 +31,7 @@ import type {
   StructuredOutputResult
 } from "@tanstack/ai/adapters"
 
+import { argumentsPrompt } from "./arguments.js"
 import { contentText, mediaIn, toLanguageModelMessages } from "./messages.js"
 import {
   baseOptions,
@@ -781,6 +782,50 @@ export class PromptApiTextAdapter extends BaseTextAdapter<
   }
 
   /**
+   * A call's arguments written again by a new session that holds nothing but
+   * the ask (see arguments.ts), held to the tool's schema. The call as the
+   * model wrote it where the tool has no schema, or where the pass fails or
+   * runs away; an abort is thrown on.
+   */
+  private async grounded(
+    call: StepCall,
+    tools: ReadonlyArray<Tool>,
+    messages: ReadonlyArray<ModelMessage>,
+    life: Life,
+    max: number | undefined
+  ): Promise<StepCall> {
+    const tool = tools.find((t) => t.name === call.name)
+    const schema = tool?.inputSchema
+    if (!tool || !schema) return call
+    const { signal } = life
+    let session: LanguageModelSession | undefined
+    try {
+      session = await createSession(
+        baseOptions(this.languages),
+        signal,
+        this.onDownloadProgress
+      )
+      life.sessions.add(session)
+      if (this.onContextOverflow)
+        session.addEventListener("contextoverflow", this.onContextOverflow)
+      const written = await this.constrained(
+        session,
+        [{ role: "user", content: argumentsPrompt(messages, tool, schema) }],
+        { responseConstraint: schema, omitResponseConstraintInput: true },
+        signal,
+        max
+      )
+      if (written.stopped) return call
+      return { ...call, arguments: JSON.parse(written.text) as unknown }
+    } catch (error) {
+      if (signal.aborted) throw error
+      return call
+    } finally {
+      if (session) destroySession(session)
+    }
+  }
+
+  /**
    * A step's working notes, drafted before its reply (see reasoning.ts): a
    * clone of the step's session reads `input` (the draft's instruction, after
    * the step's messages where the session doesn't hold them yet) and writes
@@ -1181,6 +1226,17 @@ export class PromptApiTextAdapter extends BaseTextAdapter<
             ? [{ id: nextId("call"), ...reader.call }]
             : [])
       ]
+      // With thinking, tools by prompt: the notes chose the tool, and its arguments are written again apart (arguments.ts).
+      // Not a forced call's: its arguments were already held to the schema in a reply that read the whole conversation.
+      if (step.thinking && reader && !forced)
+        for (const [index, call] of calls.entries())
+          calls[index] = await this.grounded(
+            call,
+            tools,
+            options.messages,
+            life,
+            max
+          )
       // The thread's session from here, for the step's token counts.
       let thread = session
       if (successor && finished) {
