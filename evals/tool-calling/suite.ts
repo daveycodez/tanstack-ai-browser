@@ -474,7 +474,9 @@ const HEADING =
  *   ("lows of 56 and 61"), and a sentence starts as its heading says.
  * - A heading's time is that of the lines under it ("Tomorrow:", then
  *   "61°F and cloudy" on the next line), until another heading that says a
- *   time, or a blank line after them. With no heading, it's now.
+ *   time, or a blank line after them. A heading for today or the tool's own
+ *   day ("Today:", "Monday:") says now, so the sections can come in either
+ *   order. With no heading, it's now.
  * `raw` is the answer before its formatting was taken out, line for line,
  * where a bold line can still be told; `today` is the tool's day of the week.
  */
@@ -491,14 +493,23 @@ function forNow(
       now,
       text: match[0]
     }))
+  const isToday = (day: { text: string }) =>
+    day.text.slice(0, 3).toLowerCase() === today.slice(0, 3)
+  const byPlace = (a: { start: number }, b: { start: number }) =>
+    a.start - b.start
   const said = [
     ...found(SAYS_NOW, true),
     ...found(SAYS_LATER, false),
     ...found(HIGH_OR_LOW, false),
-    ...found(WEEKDAY, false).filter(
-      (day) => day.text.slice(0, 3).toLowerCase() !== today.slice(0, 3)
-    )
-  ].sort((a, b) => a.start - b.start)
+    ...found(WEEKDAY, false).filter((day) => !isToday(day))
+  ].sort(byPlace)
+  // In a heading, today and the tool's own day say now too ("Today:", "Monday:"). In a sentence they don't:
+  // "the high today is 68" is a forecast's.
+  const titled = [
+    ...said,
+    ...found(/\btoday\b/gi, true),
+    ...found(WEEKDAY, true).filter(isToday)
+  ].sort(byPlace)
   const cuts = (pattern: RegExp) =>
     Array.from(answer.matchAll(pattern), (match) => match.index)
   const sentences = new Set(cuts(SENTENCE_END))
@@ -516,7 +527,6 @@ function forNow(
       if (!headed) heading = true
     } else {
       let carried = heading
-      let last: boolean | undefined
       for (const end of [
         ...ends.filter((cut) => cut >= from && cut < lineEnd),
         lineEnd
@@ -532,12 +542,16 @@ function forNow(
             words.find((word) => word.start >= number.end)
           now.set(number.start, nearest?.now ?? carried)
         }
-        last = words.at(-1)?.now ?? last
         carried = sentences.has(end) ? heading : (words.at(-1)?.now ?? carried)
         from = end
       }
       headed = headings[index] ?? false
-      if (headed) heading = last ?? heading
+      const lineStart = lineEnd - line.length
+      if (headed)
+        heading =
+          titled.findLast(
+            (word) => word.start >= lineStart && word.end <= lineEnd
+          )?.now ?? heading
     }
     from = lineEnd + 1
   })

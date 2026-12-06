@@ -568,6 +568,10 @@ test("an answer is the tool's whole value: 19:52 isn't 9:52, and 1391 isn't 391"
     "## Wednesday\nCloudy. 61°F.\n\nRight now it's 48°F.",
     "Tuesday, November 17:\n61°F and cloudy.\nNow: 48°F",
     "**Tomorrow**\n61°F\n**Now**\n48°F",
+    "Tomorrow:\n61°F\nToday:\n48°F",
+    "Today:\n48°F\nTomorrow:\n61°F",
+    "Today's high:\n61°F\nNow:\n48°F",
+    "Tuesday:\n61°F\nMonday:\n48°F",
     // Another day than the fixture's (a Monday) is another time.
     "As of Tuesday morning, it will be 61°F"
   ])
@@ -601,6 +605,12 @@ test("an answer is the tool's whole value: 19:52 isn't 9:52, and 1391 isn't 391"
     "Current conditions:\n61°F and cloudy.\nTomorrow:\n64°F.",
     "**Tomorrow:**\n64°F and sunny.\n\nIt's 61°F.",
     "## Monday, November 16\n61°F, partly cloudy\n## Tuesday\n64°F",
+    // A heading for today, or for the fixture's day, starts a section for now, in either order.
+    "Tomorrow:\n64°F\nToday:\n61°F",
+    "Today:\n61°F\nTomorrow:\n64°F",
+    "Tomorrow:\n64°F\nMonday:\n61°F",
+    "## Tuesday\n64°F\n## Monday, November 16\n61°F, partly cloudy",
+    "**Tomorrow**\n64°F\n\n**Today**\n61°F",
     // The fixture's own day is now, and a high or low that isn't a temperature's is no forecast.
     "As of Monday morning, it is 61°F in Long Beach",
     "Long Beach is 61°F under high clouds",
