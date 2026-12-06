@@ -51,11 +51,16 @@ import {
   draftPrompt,
   earlierNotes,
   keptNotesReply,
+  REFERENCE_CONSTRAINT,
+  referenceOf,
   withWorkingNotes
 } from "./reasoning.js"
 import { RUNAWAY_WHITESPACE, tokenCap, whitespaceRun } from "./runaway.js"
 import {
   DATA_KEYWORDS,
+  filledArguments,
+  pinnedTool,
+  soundArguments,
   NAMED_SCHEMAS,
   toolCallReader,
   toolSystemPrompt
@@ -794,7 +799,7 @@ export class PromptApiTextAdapter extends BaseTextAdapter<
    * message's tokens (the turn markers the session counts around any
    * message). What a kept session held is cached: it isn't read again. A
    * new session read what it holds (the system prompt) in this step. A
-   * step's `draft` adds its own prompt (the step's messages and the draft's
+   * step's `draft` adds its own prompt, where it was sent (the step's messages and the draft's
    * instruction, read by the session's clone) and the notes it wrote, which
    * are also reported as the reply's reasoning tokens. What was `asked`
    * for a call's arguments (`reasked`) adds its prompt, each time it was
@@ -810,7 +815,7 @@ export class PromptApiTextAdapter extends BaseTextAdapter<
     reply: string,
     // The prompt's own options: a schema Chrome writes into the input counts as input.
     promptOptions?: LanguageModelPromptOptions,
-    draft?: { input: LanguageModelInput; notes: string },
+    draft?: { input?: LanguageModelInput; notes: string },
     asked?: { input: LanguageModelInput; times: number; held: number }
   ): Promise<TokenUsage | undefined> {
     try {
@@ -819,7 +824,7 @@ export class PromptApiTextAdapter extends BaseTextAdapter<
           input ? session.measureContextUsage(input, promptOptions) : 0,
           session.measureContextUsage(reply),
           session.measureContextUsage(""),
-          draft ? session.measureContextUsage(draft.input) : 0,
+          draft?.input ? session.measureContextUsage(draft.input) : 0,
           draft ? session.measureContextUsage(draft.notes) : 0,
           asked?.times ? session.measureContextUsage(asked.input) : 0
         ])
@@ -862,14 +867,17 @@ export class PromptApiTextAdapter extends BaseTextAdapter<
   /**
    * A structured answer, streamed so it can be stopped: on a runaway of
    * whitespace (see runaway.ts), or at the token cap. Returns its text, and
-   * why it stopped early if it did.
+   * why it stopped early if it did. Every piece counts toward the cap, a
+   * runaway's too; `progress` holds the text and pieces so far as they
+   * arrive, for a caller that goes on after the answer fails.
    */
   private async constrained(
     session: LanguageModelSession,
     input: Parameters<LanguageModelSession["prompt"]>[0],
     constraint: LanguageModelPromptOptions,
     signal: AbortSignal | undefined,
-    max: number | undefined
+    max: number | undefined,
+    progress: { text: string; pieces: number } = { text: "", pieces: 0 }
   ): Promise<{ text: string; pieces: number; stopped?: "runaway" | "length" }> {
     const stop = new AbortController()
     const generation = signal
@@ -886,8 +894,11 @@ export class PromptApiTextAdapter extends BaseTextAdapter<
       })) {
         const piece = pieceText(raw)
         text += piece
+        const reached = cap.reached()
+        progress.text = text
+        progress.pieces = cap.pieces
         if (whitespace.push(piece) > RUNAWAY_WHITESPACE) stopped = "runaway"
-        else if (cap.reached()) stopped = "length"
+        else if (reached) stopped = "length"
         if (stopped) {
           stop.abort()
           break
@@ -908,9 +919,13 @@ export class PromptApiTextAdapter extends BaseTextAdapter<
    * reply wrote after working notes (Gemini Nano's notes read "can you add
    * one?" as "add any card", and the call followed them), and for a call
    * that named its tool but couldn't be read. The tool stays the one the
-   * model chose. Returns the call (as it was where the ask fails, runs away
-   * or reaches `max`), with what the ask wrote and the pieces it took; an
-   * abort is thrown on.
+   * model chose. For a call without notes that its schema refuses, the
+   * properties the schema's check finds nothing wrong with are `kept`: the
+   * ask is held to the tool's whole schema with those pinned (`pinnedTool`),
+   * the call keeps them, and it changes only where the result passes the
+   * schema (`filledArguments`). Returns the call (as it was where the ask
+   * fails, runs away or reaches `max`), with what the ask wrote and the
+   * pieces it took, a failed ask's too; an abort is thrown on.
    */
   private async reasked(
     call: StepCall,
@@ -918,23 +933,27 @@ export class PromptApiTextAdapter extends BaseTextAdapter<
     ask: () => Promise<LanguageModelSession>,
     plain: Array<LanguageModelMessage>,
     signal: AbortSignal,
-    max: number | undefined
+    max: number | undefined,
+    kept?: Record<string, unknown>
   ): Promise<{ call: StepCall; text: string; pieces: number }> {
     const tool = tools.find((t) => t.name === call.name)
     if (!tool) return { call, text: "", pieces: 0 }
     let asker: LanguageModelSession | undefined
-    let written: Awaited<ReturnType<typeof this.constrained>> | undefined
+    const progress = { text: "", pieces: 0 }
     try {
       asker = await ask()
-      written = await this.constrained(
+      const written = await this.constrained(
         asker,
         plain,
         {
-          responseConstraint: callConstraint([tool]),
+          responseConstraint: callConstraint([
+            kept ? pinnedTool(tool, kept) : tool
+          ]),
           omitResponseConstraintInput: true
         },
         signal,
-        max
+        max,
+        progress
       )
       if (!written.stopped) {
         const asked = JSON.parse(written.text) as {
@@ -942,15 +961,19 @@ export class PromptApiTextAdapter extends BaseTextAdapter<
           arguments?: unknown
         }
         // Not the call it was held to: the call as it was.
-        if (asked.name === tool.name && asked.arguments !== undefined)
-          call = { ...call, arguments: asked.arguments }
+        if (asked.name === tool.name && asked.arguments !== undefined) {
+          const args = kept
+            ? filledArguments(tool, kept, asked.arguments)
+            : asked.arguments
+          if (args !== undefined) call = { ...call, arguments: args }
+        }
       }
     } catch (error) {
       if (signal.aborted) throw error
     } finally {
       if (asker) destroySession(asker)
     }
-    return { call, text: written?.text ?? "", pieces: written?.pieces ?? 0 }
+    return { call, text: progress.text, pieces: progress.pieces }
   }
 
   /**
@@ -1158,8 +1181,8 @@ export class PromptApiTextAdapter extends BaseTextAdapter<
       // the last message of the reply's prompt. A tool call the draft made is
       // the step's, and nothing more is asked; unless the step must call: the
       // draft's call isn't held to the schemas, so the notes end before it and
-      // the call is the reply's.
-      let draft: ({ input: LanguageModelInput } & Drafted) | undefined
+      // the call is the reply's. No `input` where no draft was sent (the ask before it used up the cap).
+      let draft: ({ input?: LanguageModelInput } & Drafted) | undefined
       let input: Array<LanguageModelMessage> = step.input
       // What the session itself reads in this step, for its token counts.
       let read: Array<LanguageModelMessage> | undefined = step.input
@@ -1170,6 +1193,10 @@ export class PromptApiTextAdapter extends BaseTextAdapter<
       // What a step without notes would prompt the session with: a call's arguments can be asked for again
       // with it (`reasked`), of another clone, or of a new session where the step's own was asked itself.
       let plain: Array<LanguageModelMessage> | undefined
+      // What the asks read, for the step's usage: the prompt each time, and what a new session held.
+      const asks = { times: 0, held: 0 }
+      // What the model wrote when asked what the message refers to: written, though not text.
+      let referred = ""
       if (step.thinking) {
         // The thread's session reads the step's messages once (`append`) and
         // stays the thread's: the draft and the reply each go on from a clone
@@ -1197,24 +1224,79 @@ export class PromptApiTextAdapter extends BaseTextAdapter<
         // after its own messages. (Not their instructions: those were only ever a clone's.)
         const earlier =
           options.messages.at(-1)?.role === "tool" ? (kept?.notes ?? []) : []
+        plain = message ? [...before, message] : withWorkingNotes(before, "")
+        // A message that follows a conversation: what it refers to there is asked first, of a clone prompted
+        // as a step without notes is, and goes under the message in the notes' prompt (`draftPrompt`).
+        // The ask is optional: where it fails (a browser without `responseConstraint`, say), the step goes on
+        // without a reference. Its pieces count toward the output cap as they arrive, however it ends: where
+        // they reach it, the step ends there, at "length", and no draft is sent.
+        let reference = ""
+        const progress = { text: "", pieces: 0 }
+        if (message && options.messages.length > 1) {
+          let asker: LanguageModelSession | undefined
+          asks.times++
+          try {
+            asker = await this.clone(session, life)
+            const asked = await this.constrained(
+              asker,
+              plain,
+              {
+                responseConstraint: REFERENCE_CONSTRAINT,
+                omitResponseConstraintInput: true
+              },
+              signal,
+              max,
+              progress
+            )
+            if (!asked.stopped)
+              reference = referenceOf(
+                asked.text,
+                options.messages
+                  .slice(0, -1)
+                  .flatMap((m) => [
+                    contentText(m.content),
+                    ...(m.toolCalls ?? []).map(
+                      (call) => call.function.arguments
+                    )
+                  ])
+                  .join("\n")
+              )
+          } catch (error) {
+            // The caller's abort and `destroy()` end the step; anything else leaves it without a reference.
+            if (signal.aborted) throw error
+          } finally {
+            if (asker) destroySession(asker)
+          }
+        }
+        referred = progress.text
+        const referring = progress.pieces
+        const exhausted = max !== undefined && referring >= max
         const prompt = message
-          ? draftPrompt(message)
+          ? draftPrompt(message, reference)
           : draftInstruction(options.messages)
         const draftInput = [...before, ...earlierNotes(earlier), prompt]
         const draftReader =
           tools.length > 0 && !native ? toolCallReader(tools) : undefined
-        const ended = yield* this.reasoned(
-          this.draft(
-            session,
-            draftInput,
-            life,
-            step.thinking.budget,
-            max,
-            draftReader
-          ),
-          signal
-        )
-        draft = { input: draftInput, ...ended }
+        // An ask that used up the cap leaves nothing for the notes or the reply: no draft is begun.
+        const ended: Drafted = exhausted
+          ? { notes: "", pieces: 0, capped: true, calls: [] }
+          : yield* this.reasoned(
+              this.draft(
+                session,
+                draftInput,
+                life,
+                step.thinking.budget,
+                max === undefined ? undefined : max - referring,
+                draftReader
+              ),
+              signal
+            )
+        // A draft that was never sent has no prompt for the step's usage to count.
+        draft = {
+          ...(!exhausted && { input: draftInput }),
+          ...ended,
+          pieces: ended.pieces + referring
+        }
         const noted = draft.notes ? [...earlier, draft.notes] : earlier
         if (kept) kept.notes = noted
         input =
@@ -1228,7 +1310,6 @@ export class PromptApiTextAdapter extends BaseTextAdapter<
                 message ? [...before, message] : before,
                 draft.notes
               )
-        plain = message ? [...before, message] : withWorkingNotes(before, "")
         const replied = !draft.capped && (draft.calls.length === 0 || !!forced)
         // Nothing where the session read nothing and no reply was asked for (the draft made the call at the first message).
         const reads = appends
@@ -1275,8 +1356,6 @@ export class PromptApiTextAdapter extends BaseTextAdapter<
       const itself = !step.thinking && !kept
       if (itself) plain = input
       const { fresh } = step
-      // What the asks read, for the step's usage: the prompt each time, and what a new session held.
-      const asks = { times: 0, held: 0 }
       const ask = async () => {
         const asker = itself ? await fresh() : await this.clone(session, life)
         asks.times++
@@ -1416,15 +1495,22 @@ export class PromptApiTextAdapter extends BaseTextAdapter<
               : [])
         ]
         // Tools by prompt: the model chose the tool. A call written after working notes, and one that named its
-        // tool but couldn't be read, get their arguments from the step's session without notes (`reasked`). A call
-        // a reply without notes wrote is the model's as written. Not a forced call: it was held to the schema
-        // already. What the ask writes is the step's too: within the cap, and in its usage.
-        if (reader && !forced && plain && (step.thinking || unread)) {
+        // tool but couldn't be read, get their arguments from the step's session without notes (`reasked`). A
+        // call its schema refuses (it could only be refused) is asked again, the properties the schema's check
+        // finds nothing wrong with pinned as written. Any other call a reply without notes wrote is the model's
+        // as written. Not a forced call: it was held to the schema already. What the ask writes is the step's
+        // too: within the cap, and in its usage.
+        if (reader && !forced && plain) {
           let left =
             max === undefined
               ? undefined
               : max - (draft?.pieces ?? 0) - cap.pieces
           for (const [index, call] of calls.entries()) {
+            const whole = !!step.thinking || !!unread
+            const tool = tools.find((t) => t.name === call.name)
+            const kept =
+              whole || !tool ? undefined : soundArguments(tool, call.arguments)
+            if (!whole && !kept) continue
             if (left !== undefined && left <= 0) break
             const asked = await this.reasked(
               call,
@@ -1432,7 +1518,8 @@ export class PromptApiTextAdapter extends BaseTextAdapter<
               ask,
               plain,
               signal,
-              left
+              left,
+              kept
             )
             calls[index] = asked.call
             written += asked.text
@@ -1536,7 +1623,7 @@ export class PromptApiTextAdapter extends BaseTextAdapter<
         held,
         goesOn,
         read,
-        written,
+        referred + written,
         undefined,
         draft,
         plain && { input: plain, ...asks }

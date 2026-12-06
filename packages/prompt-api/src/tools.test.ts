@@ -2,7 +2,10 @@ import assert from "node:assert/strict"
 import { test } from "node:test"
 
 import {
+  filledArguments,
   parseToolCall,
+  pinnedTool,
+  soundArguments,
   toolCallFence,
   toolCallReader,
   toolResultFence,
@@ -19,6 +22,181 @@ const weather = {
     required: ["city"]
   }
 }
+
+test("a call its schema refuses keeps the properties the check finds nothing wrong with; one the schema passes is undefined", () => {
+  const lookup = {
+    inputSchema: {
+      type: "object",
+      properties: { card_names: { type: "array", items: { type: "string" } } },
+      required: ["card_names"],
+      additionalProperties: false
+    }
+  }
+  assert.deepEqual(soundArguments(lookup, {}), {})
+  assert.deepEqual(soundArguments(lookup, { names: ["Thoughtseize"] }), {})
+  for (const args of ["Thoughtseize", null, ["Thoughtseize"]])
+    assert.deepEqual(soundArguments(lookup, args), {}, JSON.stringify(args))
+  assert.equal(
+    soundArguments(lookup, { card_names: ["Thoughtseize"] }),
+    undefined
+  )
+  assert.equal(soundArguments(lookup, { card_names: [] }), undefined)
+  assert.deepEqual(soundArguments(lookup, { card_names: [3] }), {})
+  // Nothing required: {} passes.
+  assert.equal(
+    soundArguments({ inputSchema: { type: "object", properties: {} } }, {}),
+    undefined
+  )
+
+  // Gemini Nano's call to add_cards_to_deck, with move_cards_to_board's from and to: the cards stay.
+  const add = {
+    inputSchema: {
+      type: "object",
+      properties: {
+        cards: {
+          type: "array",
+          items: {
+            type: "object",
+            properties: {
+              card_name: { type: "string" },
+              quantity: { type: "integer" },
+              board: {
+                type: "string",
+                enum: ["mainboard", "sideboard", "maybeboard"]
+              }
+            },
+            required: ["card_name", "quantity", "board"],
+            additionalProperties: false
+          }
+        }
+      },
+      required: ["cards"],
+      additionalProperties: false
+    }
+  }
+  const cards = ["Duress", "Inquisition of Kozilek", "Divest"].map(
+    (card_name) => ({ card_name, quantity: 1, board: "mainboard" })
+  )
+  assert.deepEqual(
+    soundArguments(add, { cards, from: "deck", to: "mainboard" }),
+    { cards }
+  )
+  assert.equal(soundArguments(add, { cards }), undefined)
+  // A wrong value inside a property: that property goes too.
+  assert.deepEqual(
+    soundArguments(add, {
+      cards: [{ card_name: "Duress", quantity: 1, board: "deck" }],
+      to: "mainboard"
+    }),
+    {}
+  )
+  // Keys with characters a pointer escapes or a URI encodes are found by their issue's location.
+  const odd = {
+    inputSchema: {
+      type: "object",
+      properties: {
+        "a/b": { type: "integer" },
+        "c~d": { type: "integer" },
+        "e f": { type: "integer" },
+        e: { type: "integer" }
+      }
+    }
+  }
+  assert.deepEqual(
+    soundArguments(odd, { "a/b": "x", "c~d": "y", "e f": "z", e: 1 }),
+    { e: 1 }
+  )
+})
+
+test("a refused call is filled under its whole schema, its sound values pinned; the result passes the schema or is nothing", () => {
+  const edit = {
+    name: "edit_deck",
+    inputSchema: {
+      type: "object",
+      properties: {
+        deck: { type: "string" },
+        source: { type: "string", enum: ["main", "side"] },
+        // A missing property's schema is a supplied one's.
+        target: { $ref: "#/properties/source" }
+      },
+      // count's rule comes from patternProperties alone.
+      patternProperties: { "^count$": { type: "integer" } },
+      required: ["deck", "source", "target", "count"],
+      additionalProperties: false,
+      // A condition on a supplied value.
+      if: { properties: { deck: { const: "Draft" } } },
+      then: { properties: { count: { maximum: 4 } } },
+      else: { properties: { count: { maximum: 100 } } }
+    }
+  }
+  const given = { deck: "Draft", source: "main" }
+  assert.deepEqual(soundArguments(edit, given), given)
+  // A value the condition refuses goes; the condition's own deck stays.
+  assert.deepEqual(
+    soundArguments(edit, { ...given, target: "side", count: 50 }),
+    { ...given, target: "side" }
+  )
+
+  // The schema whole, with an entry holding the supplied values to themselves.
+  assert.deepEqual(pinnedTool(edit, given), {
+    name: "edit_deck",
+    inputSchema: {
+      ...edit.inputSchema,
+      allOf: [
+        {
+          properties: { deck: { const: "Draft" }, source: { const: "main" } },
+          required: ["deck", "source"]
+        }
+      ]
+    }
+  })
+  // A tool's own allOf stays, the pins after it; nothing supplied, nothing pinned.
+  const withAllOf = {
+    inputSchema: { type: "object", allOf: [{ required: ["a"] }] }
+  }
+  assert.deepEqual(
+    pinnedTool(withAllOf, { a: [1, { b: 2 }] }).inputSchema.allOf,
+    [
+      { required: ["a"] },
+      { properties: { a: { const: [1, { b: 2 }] } }, required: ["a"] }
+    ]
+  )
+  assert.equal(pinnedTool(edit, {}), edit)
+  assert.equal(pinnedTool(edit, "Draft"), edit)
+
+  // The kept values stay, whatever the answer says; the rest is the answer's.
+  assert.deepEqual(
+    filledArguments(edit, given, {
+      deck: "Published",
+      source: "side",
+      target: "side",
+      count: 3
+    }),
+    { deck: "Draft", source: "main", target: "side", count: 3 }
+  )
+  // The whole result is checked: the $ref, the condition's branch for "Draft", patternProperties.
+  for (const asked of [
+    { target: "elsewhere", count: 3 },
+    { target: "side", count: 50 },
+    { target: "side", count: "five" },
+    { target: "side" },
+    "3"
+  ])
+    assert.equal(
+      filledArguments(edit, given, asked),
+      undefined,
+      JSON.stringify(asked)
+    )
+  // Under "Published", the other branch: 50 passes.
+  assert.deepEqual(
+    filledArguments(
+      edit,
+      { deck: "Published", source: "main" },
+      { target: "side", count: 50 }
+    ),
+    { deck: "Published", source: "main", target: "side", count: 50 }
+  )
+})
 
 /** What a reader shows for these pieces, and the call it read. */
 function read(pieces: Array<string>) {
@@ -659,7 +837,7 @@ test("the system prompt is the tools and their format, then the caller's, with n
   assert.equal(blank, "")
   assert.match(
     prompt,
-    /When a reply calls a tool, it starts with the call: one JSON object in a `tool_call` fence\. Use the tool’s name and supply the arguments its schema requires\. For a tool with no parameters, use an empty object:\n\n```tool_call\n\{"name": "tool_name", "arguments": \{\}\}\n```/
+    /When a reply calls a tool, its very first characters are the `tool_call` fence: nothing comes before the call, and the reply to the user comes only after the tool’s result\. Use the tool’s name and supply the arguments its schema requires\. For a tool with no parameters, use an empty object:\n\n```tool_call\n\{"name": "tool_name", "arguments": \{\}\}\n```/
   )
   // The example is a call as the reader reads it: copied, it runs.
   const example = /```tool_call\n(.*)\n```/.exec(prompt)?.[1] ?? ""
@@ -670,7 +848,7 @@ test("the system prompt is the tools and their format, then the caller's, with n
   // Results get a sentence, the block's last words, and no example: shown a sample fence, Gemini Nano wrote one itself in place of the call.
   assert.ok(
     prompt.endsWith(
-      '{"name": "tool_name", "arguments": {}}\n```\n\nCall one tool at a time, in a ```tool_call fence: each tool’s result comes back in the next message.'
+      '{"name": "tool_name", "arguments": {}}\n```\n\nCall one tool at a time, in a ```tool_call fence that starts the reply: each tool’s result comes back in the next message.'
     )
   )
   assert.doesNotMatch(prompt, /tool_result/, "no result fence to copy")
