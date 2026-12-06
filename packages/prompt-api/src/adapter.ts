@@ -107,6 +107,16 @@ export type PromptApiConfig = {
    * messages after the system prompt to make room.
    */
   onContextOverflow?: (event: Event) => void
+  /**
+   * Whether a call by prompt gets its arguments written again by a session of
+   * their own (see the README's Tool calls): for every tool (`true`, the
+   * default), none (`false`), or the tools a function picks. That session
+   * reads the conversation's words and tool results, not the system prompt
+   * nor images or audio: turn it off for a tool whose arguments the system
+   * prompt settles (an app's own setting), and its calls stay as the model
+   * wrote them.
+   */
+  rewriteArguments?: boolean | ((tool: Tool) => boolean)
 }
 
 /** Per-call `modelOptions`: the session's sampling. */
@@ -247,20 +257,42 @@ function callConstraint(tools: ReadonlyArray<Tool>): object {
 /**
  * A tool's schema placed at `at` (a JSON pointer) in a larger one: its local
  * references (`"$ref": "#/$defs/Label"`) point there, as they pointed at the
- * tool schema's own root.
+ * tool schema's own root. Not inside a schema with its own `$id` (its
+ * references resolve against it, wherever it sits), nor in data (`const`,
+ * `enum`, `default`, `examples`) rather than schemas.
  */
 function rescoped(schema: unknown, at: string): unknown {
   if (Array.isArray(schema)) return schema.map((item) => rescoped(item, at))
-  if (!schema || typeof schema !== "object") return schema
+  if (!schema || typeof schema !== "object" || "$id" in schema) return schema
   return Object.fromEntries(
     Object.entries(schema).map(([key, value]) => [
       key,
       key === "$ref" && typeof value === "string" && value.startsWith("#")
         ? `#${at}${value.slice(1)}`
-        : rescoped(value, at)
+        : DATA_KEYWORDS.has(key)
+          ? value
+          : NAMED_SCHEMAS.has(key) && value && typeof value === "object"
+            ? Object.fromEntries(
+                Object.entries(value).map(([name, sub]) => [
+                  name,
+                  rescoped(sub, at)
+                ])
+              )
+            : rescoped(value, at)
     ])
   )
 }
+
+/** Keywords whose values are data, not schemas. */
+const DATA_KEYWORDS = new Set(["const", "enum", "default", "examples"])
+/** Keywords whose values map names to schemas: a name there (`"const"`, say) is no keyword. */
+const NAMED_SCHEMAS = new Set([
+  "properties",
+  "patternProperties",
+  "$defs",
+  "definitions",
+  "dependentSchemas"
+])
 
 /** The call in a reply held to `callConstraint(tools)`. */
 function forcedCall(written: string, tools: ReadonlyArray<Tool>): StepCall {
@@ -413,8 +445,10 @@ export class PromptApiTextAdapter extends BaseTextAdapter<
     this.onContextOverflow = config.onContextOverflow
     this.omitResponseConstraintInput = config.omitResponseConstraintInput
     this.maxOutputTokens = config.maxOutputTokens
+    this.rewriteArguments = config.rewriteArguments ?? true
   }
 
+  private readonly rewriteArguments: boolean | ((tool: Tool) => boolean)
   private readonly omitResponseConstraintInput: boolean | undefined
   private readonly maxOutputTokens: number | undefined
 
@@ -819,7 +853,12 @@ export class PromptApiTextAdapter extends BaseTextAdapter<
     const { messages } = options
     const tool = tools.find((t) => t.name === call.name)
     const schema = tool?.inputSchema
-    if (!tool || !schema || mediaIn(messages).length > 0) return call
+    const rewrite =
+      typeof this.rewriteArguments === "function"
+        ? !!tool && this.rewriteArguments(tool)
+        : this.rewriteArguments
+    if (!tool || !schema || !rewrite || mediaIn(messages).length > 0)
+      return call
     const { signal } = life
     let session: LanguageModelSession | undefined
     try {

@@ -571,24 +571,20 @@ export function toolCallReader(
   let unread: string | undefined
   // Text shown so far, other than whitespace.
   let said = false
+  // With `named`, a closed fence that names its tool but couldn't be read, with nothing before it: held back until
+  // the reply ends (a call, if nothing but whitespace came after it) or writes more (text, the fence and all).
+  let held: { name: string; fence: string } | undefined
 
   /**
-   * With `named`, a JSON fence body that doesn't parse but opens with the name
-   * of one of `tools`: `{"name": "<tool>", …`, in a fence that is all the
-   * reply has written (`alone`), nothing before it and nothing after it in
-   * the piece that closed it. A call to that tool, its arguments still to
-   * write (`unread`). A malformed fence in an explanation stays text.
+   * With `named`, the tool a JSON fence body names that doesn't parse but
+   * opens with the name of one of `tools`: `{"name": "<tool>", …`. Only a
+   * fence that is all the reply writes is that tool's call, its arguments
+   * still to write (`unread`): a malformed fence in an explanation is text.
    */
-  const namedOnly = (
-    body: string,
-    fence: string,
-    alone: boolean
-  ): ParsedToolCall | undefined => {
-    if (!named || !names || !alone) return undefined
+  const namedOnly = (body: string): string | undefined => {
+    if (!named || !names) return undefined
     const name = /^\{\s*"name"\s*:\s*"([^"\\]+)"\s*,/.exec(body.trim())?.[1]
-    if (!name || !names.includes(name)) return undefined
-    unread = fence
-    return { name, arguments: {} }
+    return name && names.includes(name) ? name : undefined
   }
 
   /** A call to one of `tools` (any, when not given), without keys that copy its schema's own keywords. */
@@ -607,6 +603,12 @@ export function toolCallReader(
   const read = (): string => {
     let shown = ""
     while (!call) {
+      if (held) {
+        // More than whitespace after the held fence: it was text.
+        if (!buffer.trim()) return shown
+        shown += held.fence
+        held = undefined
+      }
       if (!start) {
         const python = PYTHON_CALL.exec(buffer)
         const found = [
@@ -648,16 +650,12 @@ export function toolCallReader(
       const fence = buffer.slice(0, close + start.end.length)
       const body = fence.slice(start.start.length, close)
       const parsed = parseToolCall(body, parameterNames)
-      call = parsed
-        ? known(parsed)
-        : namedOnly(
-            body,
-            fence,
-            !said && !shown.trim() && !buffer.slice(fence.length).trim()
-          )
+      call = parsed ? known(parsed) : undefined
+      const name = parsed || said || shown.trim() ? undefined : namedOnly(body)
       buffer = buffer.slice(fence.length)
       start = undefined
       if (call) trailing = buffer
+      else if (name) held = { name, fence }
       else shown += fence
     }
     return shown
@@ -701,16 +699,33 @@ export function toolCallReader(
      */
     end(cut = false): string {
       if (call) return ""
+      if (held) {
+        // The reply ended after the fence (read already: only whitespace came after it). Not where it was cut.
+        const { name, fence } = held
+        held = undefined
+        if (!cut) {
+          call = { name, arguments: {} }
+          unread = fence
+          trailing = buffer
+          buffer = ""
+          return ""
+        }
+        const rest = fence + buffer
+        buffer = ""
+        return rest
+      }
       if (start && !start.python) {
         const body = buffer.slice(start.start.length)
         const whole = known(parseToolCall(body, parameterNames, false))
         const closed =
           whole || cut ? undefined : known(parseToolCall(body, parameterNames))
         // Not where the reply was cut: the call may not have been finished.
-        const onlyNamed =
-          whole || cut || parseToolCall(body, parameterNames)
+        const name =
+          whole || cut || said || parseToolCall(body, parameterNames)
             ? undefined
-            : namedOnly(body, buffer, !said)
+            : namedOnly(body)
+        if (name) unread = buffer
+        const onlyNamed = name ? { name, arguments: {} } : undefined
         if (whole || closed || onlyNamed) {
           call = whole ?? closed ?? onlyNamed
           repaired ||= !!closed

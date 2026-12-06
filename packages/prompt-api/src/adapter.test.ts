@@ -2914,6 +2914,16 @@ test("a malformed fence after an explanation stays text: only a standalone fence
   const chunks = await run({ tools: [label] })
   assert.ok(!chunks.some((c) => c.type === "TOOL_CALL_END"), "no call")
   assert.match(textIn(chunks), /```tool_call/)
+  // The explanation in the next piece: still text, however the stream is cut.
+  Object.assign(control, {
+    pieces: [
+      '```tool_call\n{"name": "set_label", "arguments": {"label": "x"]}\n```',
+      "\nThis is only an example."
+    ]
+  })
+  const split = await run({ tools: [label], threadId: "split" })
+  assert.ok(!split.some((c) => c.type === "TOOL_CALL_END"), "no call")
+  assert.match(textIn(split), /only an example/)
 })
 
 test("the pass doesn't read the caller's system prompt; with images or audio it doesn't run, and the call stays as written", async () => {
@@ -2947,6 +2957,27 @@ test("the pass doesn't read the caller's system prompt; with images or audio it 
     city: "Lyon"
   })
   assert.equal(control.creates.length, 1, "no pass")
+})
+
+test("rewriteArguments: off, or off for a tool, its calls stay as the model wrote them", async () => {
+  const west =
+    '```tool_call\n{"name": "get_weather", "arguments": {"city": "West"}}\n```'
+  for (const rewriteArguments of [
+    false,
+    (tool: { name: string }) => tool.name !== "get_weather"
+  ]) {
+    Object.assign(control, {
+      prompts: [],
+      creates: [],
+      pieces: [west],
+      answer: '{"city":"East"}'
+    })
+    const chunks = await run({ tools: [weather] }, { rewriteArguments })
+    assert.deepEqual(chunks.find((c) => c.type === "TOOL_CALL_END")?.input, {
+      city: "West"
+    })
+    assert.equal(control.creates.length, 1, "no pass")
+  }
 })
 
 test("a forced call's constraint keeps a tool schema's local $ref pointing at its $defs", async () => {
@@ -2990,6 +3021,50 @@ test("a forced call's constraint keeps a tool schema's local $ref pointing at it
     const refs = refsIn(constraint)
     assert.equal(refs.length, 1)
     assert.deepEqual(resolve(constraint, refs[0]), { type: "string" }, refs[0])
+  }
+})
+
+test("a forced call's constraint leaves a schema with its own $id, and data in const or enum, as they are", async () => {
+  const own = {
+    $id: "https://example.com/label",
+    type: "object",
+    properties: { label: { $ref: "#/$defs/Label" } },
+    $defs: { Label: { type: "string" } }
+  }
+  const literal = {
+    type: "object",
+    properties: {
+      kind: { const: { $ref: "#/literal" } },
+      const: { $ref: "#/$defs/Kind" }
+    },
+    $defs: { Kind: { enum: [{ $ref: "#/x" }] } }
+  }
+  for (const [inputSchema, expected] of [
+    [own, own],
+    [
+      literal,
+      {
+        ...literal,
+        properties: {
+          kind: { const: { $ref: "#/literal" } },
+          const: { $ref: "#/properties/arguments/$defs/Kind" }
+        }
+      }
+    ]
+  ] as const) {
+    Object.assign(control, {
+      prompts: [],
+      answers: [['{"name": "set_label", "arguments": {}}']]
+    })
+    await run({
+      tools: [{ name: "set_label", description: "", inputSchema }],
+      toolChoice: { type: "tool", name: "set_label" },
+      threadId: JSON.stringify(inputSchema)
+    })
+    const constraint = control.prompts[0].options.responseConstraint as {
+      properties: { arguments: unknown }
+    }
+    assert.deepEqual(constraint.properties.arguments, expected)
   }
 })
 

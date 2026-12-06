@@ -27,8 +27,7 @@ import { contentText } from "./messages.js"
  * tool results, in order, then the latest request. Any tool, any result. Not
  * the tool calls themselves, except to tell apart the results of one tool
  * called more than once in a message: each is named with its call's arguments
- * (and, where those are the same too, its place in the message), as the
- * conversation shows them to the model (`toolResultLine`).
+ * and its place among that tool's calls in the message.
  */
 export function argumentEvidence(messages: ReadonlyArray<ModelMessage>) {
   // Each call's result, named: the tool, and its arguments where the message calls that tool more than once.
@@ -41,22 +40,14 @@ export function argumentEvidence(messages: ReadonlyArray<ModelMessage>) {
       lines.push(`User: ${JSON.stringify(latest)}`)
     } else if (m.role === "assistant") {
       const calls = m.toolCalls ?? []
-      const count = (
-        key: (c: (typeof calls)[number]) => string,
-        c: (typeof calls)[number]
-      ) => calls.filter((other) => key(other) === key(c)).length
-      for (const [index, call] of calls.entries()) {
+      for (const call of calls) {
         const { name, arguments: args } = call.function
-        const place = calls
-          .slice(0, index + 1)
-          .filter(
-            (c) => c.function.name === name && c.function.arguments === args
-          ).length
+        const same = calls.filter((c) => c.function.name === name)
+        // Its place among the message's calls to that tool, which tells them apart even where their arguments read the same.
+        const place = same.indexOf(call) + 1
         names.set(
           call.id,
-          count((c) => c.function.name, call) === 1
-            ? name
-            : `${name} ${compact(args)}${count((c) => c.function.name + c.function.arguments, call) > 1 ? ` (call ${place})` : ""}`
+          same.length === 1 ? name : `${name} ${compact(args)} (call ${place})`
         )
       }
       const text = contentText(m.content).trim()

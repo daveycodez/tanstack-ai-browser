@@ -379,13 +379,18 @@ test("with named, a fence that names one of the tools but can't be read is a cal
     '```tool_call\n{"name": "add_cards", "arguments": { "cards": [{"name": "Thoughtseize", "quantity": 1, "board": "mainboard"}], "from": "deck", "to": "mainboard"}]}\n```'
   const tools = [{ name: "add_cards" }, { name: "move_cards" }]
   const named = toolCallReader(tools, { named: true })
+  // Held back until the reply ends: only then is it known to be all the reply wrote.
   assert.equal(named.push(fence), "")
+  assert.equal(named.push("\n"), "")
+  assert.equal(named.call, undefined)
+  assert.equal(named.end(), "")
   assert.deepEqual(named.call, { name: "add_cards", arguments: {} })
   assert.equal(named.unread, fence)
   // Only a fence that is all the reply has written: with text before it, or after it in the piece that closed it, it's text.
   for (const pieces of [
     ["Like this:\n", fence],
-    [fence + " That's an example."]
+    [fence + " That's an example."],
+    [fence, "\nThat's only an example."]
   ]) {
     const reader = toolCallReader(tools, { named: true })
     const shown =
@@ -393,6 +398,10 @@ test("with named, a fence that names one of the tools but can't be read is a cal
     assert.equal(shown, pieces.join(""))
     assert.equal(reader.call, undefined)
   }
+  // Cut by the adapter, the reply didn't end there: text.
+  const stopped = toolCallReader(tools, { named: true })
+  assert.equal(stopped.push(fence) + stopped.end(true), fence)
+  assert.equal(stopped.call, undefined)
   // Without named, as before: text.
   const plain = toolCallReader(tools)
   assert.equal(plain.push(fence) + plain.end(), fence)
