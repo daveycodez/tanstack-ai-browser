@@ -58,7 +58,9 @@ import {
 import { RUNAWAY_WHITESPACE, tokenCap, whitespaceRun } from "./runaway.js"
 import {
   DATA_KEYWORDS,
-  lacksRequired,
+  filledArguments,
+  fillingTool,
+  missingRequired,
   NAMED_SCHEMAS,
   toolCallReader,
   toolSystemPrompt
@@ -917,9 +919,13 @@ export class PromptApiTextAdapter extends BaseTextAdapter<
    * reply wrote after working notes (Gemini Nano's notes read "can you add
    * one?" as "add any card", and the call followed them), and for a call
    * that named its tool but couldn't be read. The tool stays the one the
-   * model chose. Returns the call (as it was where the ask fails, runs away
-   * or reaches `max`), with what the ask wrote and the pieces it took; an
-   * abort is thrown on.
+   * model chose. Where only `missing` properties are asked for (a call
+   * without notes that lacks what its schema requires), the ask is held to
+   * those alone (`fillingTool`), and the call keeps every property it had:
+   * it changes only where the filled arguments have all the schema
+   * requires (`filledArguments`). Returns the call (as it was where the ask
+   * fails, runs away or reaches `max`), with what the ask wrote and the
+   * pieces it took, a failed ask's too; an abort is thrown on.
    */
   private async reasked(
     call: StepCall,
@@ -927,23 +933,27 @@ export class PromptApiTextAdapter extends BaseTextAdapter<
     ask: () => Promise<LanguageModelSession>,
     plain: Array<LanguageModelMessage>,
     signal: AbortSignal,
-    max: number | undefined
+    max: number | undefined,
+    missing?: Array<string>
   ): Promise<{ call: StepCall; text: string; pieces: number }> {
     const tool = tools.find((t) => t.name === call.name)
     if (!tool) return { call, text: "", pieces: 0 }
     let asker: LanguageModelSession | undefined
-    let written: Awaited<ReturnType<typeof this.constrained>> | undefined
+    const progress = { text: "", pieces: 0 }
     try {
       asker = await ask()
-      written = await this.constrained(
+      const written = await this.constrained(
         asker,
         plain,
         {
-          responseConstraint: callConstraint([tool]),
+          responseConstraint: callConstraint([
+            missing ? fillingTool(tool, missing) : tool
+          ]),
           omitResponseConstraintInput: true
         },
         signal,
-        max
+        max,
+        progress
       )
       if (!written.stopped) {
         const asked = JSON.parse(written.text) as {
@@ -951,15 +961,19 @@ export class PromptApiTextAdapter extends BaseTextAdapter<
           arguments?: unknown
         }
         // Not the call it was held to: the call as it was.
-        if (asked.name === tool.name && asked.arguments !== undefined)
-          call = { ...call, arguments: asked.arguments }
+        if (asked.name === tool.name && asked.arguments !== undefined) {
+          const args = missing
+            ? filledArguments(tool, call.arguments, asked.arguments, missing)
+            : asked.arguments
+          if (args !== undefined) call = { ...call, arguments: args }
+        }
       }
     } catch (error) {
       if (signal.aborted) throw error
     } finally {
       if (asker) destroySession(asker)
     }
-    return { call, text: written?.text ?? "", pieces: written?.pieces ?? 0 }
+    return { call, text: progress.text, pieces: progress.pieces }
   }
 
   /**
@@ -1480,26 +1494,26 @@ export class PromptApiTextAdapter extends BaseTextAdapter<
               ? [readerCall]
               : [])
         ]
-        // Tools by prompt: the model chose the tool. A call written after working notes, one that named its
-        // tool but couldn't be read, and one whose arguments lack a property its schema requires (it could only
-        // be refused) get their arguments from the step's session without notes (`reasked`). Any other call a
-        // reply without notes wrote is the model's as written. Not a forced call: it was held to the schema
-        // already. What the ask writes is the step's too: within the cap, and in its usage.
+        // Tools by prompt: the model chose the tool. A call written after working notes, and one that named its
+        // tool but couldn't be read, get their arguments from the step's session without notes (`reasked`). A
+        // call that lacks properties its schema requires (it could only be refused) gets those alone, the rest
+        // kept as written. Any other call a reply without notes wrote is the model's as written. Not a forced
+        // call: it was held to the schema already. What the ask writes is the step's too: within the cap, and in
+        // its usage.
         if (reader && !forced && plain) {
           let left =
             max === undefined
               ? undefined
               : max - (draft?.pieces ?? 0) - cap.pieces
           for (const [index, call] of calls.entries()) {
-            if (
-              !step.thinking &&
-              !unread &&
-              !lacksRequired(
-                tools.find((t) => t.name === call.name),
-                call.arguments
-              )
-            )
-              continue
+            const whole = !!step.thinking || !!unread
+            const missing = whole
+              ? undefined
+              : missingRequired(
+                  tools.find((t) => t.name === call.name),
+                  call.arguments
+                )
+            if (!whole && !missing?.length) continue
             if (left !== undefined && left <= 0) break
             const asked = await this.reasked(
               call,
@@ -1507,7 +1521,8 @@ export class PromptApiTextAdapter extends BaseTextAdapter<
               ask,
               plain,
               signal,
-              left
+              left,
+              missing
             )
             calls[index] = asked.call
             written += asked.text

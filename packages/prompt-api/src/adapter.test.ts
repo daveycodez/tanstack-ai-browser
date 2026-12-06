@@ -3284,6 +3284,82 @@ test("without notes, a call that lacks a property its schema requires is asked f
   assert.equal(control.prompts.length, 1)
 })
 
+const editDeck = {
+  name: "edit_deck",
+  description: "",
+  inputSchema: {
+    type: "object",
+    properties: {
+      deck: { type: "string" },
+      count: { type: "integer" },
+      note: { type: "string" }
+    },
+    required: ["deck", "count"],
+    additionalProperties: false
+  }
+}
+const draftOnly =
+  '```tool_call\n{"name": "edit_deck", "arguments": {"deck": "Draft"}}\n```'
+const useDraft = [{ role: "user", content: "Use Draft. Add one." }]
+
+test("a call that lacks required properties is asked for those alone; every property it had stays as written", async () => {
+  control.pieces = [draftOnly]
+  // Asked for the count, the answer also names another deck: only the count is taken.
+  control.answer = JSON.stringify({
+    name: "edit_deck",
+    arguments: { deck: "Published", count: 1 }
+  })
+  const chunks = await run({ tools: [editDeck], messages: useDraft })
+  assert.deepEqual(chunks.find((c) => c.type === "TOOL_CALL_END")?.input, {
+    deck: "Draft",
+    count: 1
+  })
+  assert.deepEqual(
+    control.prompts.at(-1)?.options.responseConstraint,
+    callTo({
+      name: "edit_deck",
+      inputSchema: {
+        type: "object",
+        properties: { count: { type: "integer" } },
+        required: ["count"],
+        additionalProperties: false
+      }
+    })
+  )
+
+  // An answer that still leaves a required property out changes nothing: the call goes as written.
+  Object.assign(control, {
+    prompts: [],
+    answer: JSON.stringify({ name: "edit_deck", arguments: { note: "x" } })
+  })
+  const unfilled = await run({
+    tools: [editDeck],
+    messages: useDraft,
+    threadId: "unfilled"
+  })
+  assert.deepEqual(unfilled.find((c) => c.type === "TOOL_CALL_END")?.input, {
+    deck: "Draft"
+  })
+})
+
+test("an argument ask that fails after a piece leaves the call as written, and its piece counts in the step's completion tokens", async () => {
+  control.pieces = [draftOnly]
+  const piece = '{"name": "edit_deck", '
+  control.answers = [[piece, '"arguments": {"count": 1}}']]
+  control.beforePiece = (index) => {
+    if (control.prompts.length === 2 && index === 1) throw new Error("lost")
+  }
+  const chunks = await run({ tools: [editDeck], messages: useDraft })
+  assert.equal(control.prompts.length, 2, "the reply and the ask")
+  assert.deepEqual(chunks.find((c) => c.type === "TOOL_CALL_END")?.input, {
+    deck: "Draft"
+  })
+  assert.equal(
+    usageOf(chunks.at(-1))?.completionTokens,
+    measured(draftOnly + piece) - measured("")
+  )
+})
+
 test("a malformed fence after an explanation stays text: only a standalone fence's named call is recovered", async () => {
   const label = {
     name: "set_label",

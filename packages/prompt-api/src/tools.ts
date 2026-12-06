@@ -80,21 +80,94 @@ export function declaredArguments(
 }
 
 /**
- * Whether a call's arguments can't pass its tool's schema for want of a
- * property the schema requires (at the top level), or for not being an
- * object at all. Gemini Nano (Chrome), its thinking off, wrote
- * `lookup_mtg_cards_by_name` with `{}` for "what does thoughtseize do?",
- * though the schema required `card_names`. Such a call would only be refused:
- * its arguments are asked for again, held to the schema (adapter.ts).
+ * The properties a call's arguments lack that its tool's schema requires (at
+ * the top level): all of them where the arguments aren't an object. Gemini
+ * Nano (Chrome), its thinking off, wrote `lookup_mtg_cards_by_name` with `{}`
+ * for "what does thoughtseize do?", though the schema required `card_names`.
+ * Such a call would only be refused: the missing properties are asked for,
+ * held to the schema (`fillingTool`, adapter.ts).
  */
+export function missingRequired(
+  tool: Pick<Tool, "inputSchema"> | undefined,
+  args: unknown
+): Array<string> {
+  const schema = (tool?.inputSchema ?? {}) as Schema
+  const required = Array.isArray(schema.required) ? schema.required : []
+  return required.filter((key) => !isObject(args) || !Object.hasOwn(args, key))
+}
+
+/** Whether a call's arguments lack a property its tool's schema requires (`missingRequired`). */
 export function lacksRequired(
   tool: Pick<Tool, "inputSchema"> | undefined,
   args: unknown
 ): boolean {
-  const schema = (tool?.inputSchema ?? {}) as Schema
-  const required = Array.isArray(schema.required) ? schema.required : []
-  if (required.length === 0) return false
-  return !isObject(args) || required.some((key) => !Object.hasOwn(args, key))
+  return missingRequired(tool, args).length > 0
+}
+
+/** Schema keywords about a call's other properties, or how many it has: not for its missing ones alone. */
+const ABOUT_OTHER_PROPERTIES = new Set([
+  "patternProperties",
+  "dependentRequired",
+  "dependentSchemas",
+  "minProperties",
+  "maxProperties"
+])
+
+/**
+ * The tool as asked for only the properties a call lacks (`missing`): its
+ * schema with those properties alone, each as the tool declares it, all
+ * required and no others allowed. The rest of the schema (`$defs`, say)
+ * stays, for references in those properties. The model writes nothing the
+ * call already has: asked for a whole call again, it rewrote a supplied
+ * `deck` as well as the missing `count`.
+ */
+export function fillingTool<T extends Pick<Tool, "inputSchema">>(
+  tool: T,
+  missing: Array<string>
+): T {
+  // Keywords about the other properties, or how many there are, don't apply to the missing ones alone.
+  const schema = Object.fromEntries(
+    Object.entries(tool.inputSchema ?? {}).filter(
+      ([key]) => !ABOUT_OTHER_PROPERTIES.has(key)
+    )
+  )
+  const declared = isObject(schema.properties) ? schema.properties : {}
+  return {
+    ...tool,
+    inputSchema: {
+      ...schema,
+      type: "object",
+      properties: Object.fromEntries(
+        missing.map((key) => [key, declared[key] ?? {}])
+      ),
+      required: missing,
+      additionalProperties: false
+    }
+  }
+}
+
+/**
+ * A call's arguments with the `missing` properties filled from `asked` (what
+ * the model wrote when asked for them alone, `fillingTool`), every property
+ * the call had kept as it was. Undefined unless the result then has every
+ * property the schema requires.
+ */
+export function filledArguments(
+  tool: Pick<Tool, "inputSchema">,
+  args: unknown,
+  asked: unknown,
+  missing: Array<string>
+): Record<string, unknown> | undefined {
+  if (!isObject(asked)) return undefined
+  const filled = {
+    ...Object.fromEntries(
+      missing
+        .filter((key) => Object.hasOwn(asked, key))
+        .map((key) => [key, asked[key]])
+    ),
+    ...(isObject(args) ? args : {})
+  }
+  return lacksRequired(tool, filled) ? undefined : filled
 }
 
 /** Whether two JSON values are equal: objects whatever their keys' order, arrays in order. */

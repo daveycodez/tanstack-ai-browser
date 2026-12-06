@@ -2,7 +2,10 @@ import assert from "node:assert/strict"
 import { test } from "node:test"
 
 import {
+  filledArguments,
+  fillingTool,
   lacksRequired,
+  missingRequired,
   parseToolCall,
   toolCallFence,
   toolCallReader,
@@ -44,6 +47,65 @@ test("a call lacks what its schema requires where a required property is missing
     false
   )
   assert.equal(lacksRequired(undefined, {}), false)
+})
+
+test("missing required properties are filled alone: the schema asks for only those, and every property the call had stays", () => {
+  const edit = {
+    name: "edit_deck",
+    inputSchema: {
+      type: "object",
+      properties: {
+        deck: { type: "string" },
+        count: { type: "integer" },
+        board: { $ref: "#/$defs/board" }
+      },
+      required: ["deck", "count", "board"],
+      additionalProperties: false,
+      patternProperties: { "^x-": { type: "string" } },
+      $defs: { board: { type: "string", enum: ["main", "side"] } }
+    }
+  }
+  assert.deepEqual(missingRequired(edit, { deck: "Draft" }), ["count", "board"])
+  assert.deepEqual(missingRequired(edit, "Draft"), ["deck", "count", "board"])
+  assert.deepEqual(
+    missingRequired(edit, { deck: "D", count: 1, board: "main" }),
+    []
+  )
+
+  // Only the missing properties, as declared, all required; the $defs they reach stay.
+  assert.deepEqual(fillingTool(edit, ["count", "board"]), {
+    name: "edit_deck",
+    inputSchema: {
+      type: "object",
+      properties: {
+        count: { type: "integer" },
+        board: { $ref: "#/$defs/board" }
+      },
+      required: ["count", "board"],
+      additionalProperties: false,
+      $defs: { board: { type: "string", enum: ["main", "side"] } }
+    }
+  })
+
+  // The call's own deck stays, whatever the answer says; only what was missing is taken.
+  assert.deepEqual(
+    filledArguments(
+      edit,
+      { deck: "Draft" },
+      { deck: "Published", count: 1, board: "main" },
+      ["count", "board"]
+    ),
+    { deck: "Draft", count: 1, board: "main" }
+  )
+  // Still lacking a required property, or not an object: nothing.
+  assert.equal(
+    filledArguments(edit, { deck: "Draft" }, { count: 1 }, ["count", "board"]),
+    undefined
+  )
+  assert.equal(
+    filledArguments(edit, { deck: "Draft" }, "1", ["count", "board"]),
+    undefined
+  )
 })
 
 /** What a reader shows for these pieces, and the call it read. */
