@@ -475,8 +475,10 @@ const HEADING =
  * - A heading's time is that of the lines under it ("Tomorrow:", then
  *   "61°F and cloudy" on the next line), until another heading that says a
  *   time, or a blank line after them. With no heading, it's now.
- * - A line's own label, what's before its colon, is that line's time first
- *   ("Today: 61°F" under a "Tomorrow:" section is now). Today and the tool's
+ * - Each label on a line, what's before a colon, is the time of what
+ *   follows it to the end of its sentence ("Tomorrow: 64°F. Today: 61°F.":
+ *   61 is now, on one line or two; "Today: 61°F" under a "Tomorrow:"
+ *   section is now). Today and the tool's
  *   own day say now in a label, so sections can come in either order; a high
  *   or a low is a forecast's whichever day it's for ("High for today:").
  * `raw` is the answer before its formatting was taken out, line for line,
@@ -547,30 +549,29 @@ function forNow(
     if (!line.trim()) {
       if (!headed) heading = true
     } else {
-      // A line's own label comes first: what's before its colon, back to the sentence it's in ("Today: 61°F"),
-      // or all of a heading that has no colon. It's the time of what follows it on the line.
+      // Each label on the line, in order: what's before a colon, back to the sentence it's in ("Today: 61°F"),
+      // is the time of what follows it until the sentence ends. A heading with no colon labels the lines under it.
       headed = headings[index] ?? false
-      const colon = /:(?=\s|$)/.exec(line)?.index
-      const turn = colon === undefined ? undefined : from + colon
-      const own =
-        turn !== undefined
-          ? says(
-              Math.max(
-                from,
-                ...ends.filter((cut) => sentences.has(cut) && cut < turn)
-              ),
-              turn
-            )
-          : headed
-            ? says(from, lineEnd)
-            : undefined
-      const labelled = own ?? heading
-      let base = turn === undefined ? labelled : heading
+      const turns = Array.from(
+        line.matchAll(/:(?=\s|$)/g),
+        (match) => from + match.index
+      )
+      const sentenceStart = (at: number) =>
+        Math.max(from, ...ends.filter((cut) => sentences.has(cut) && cut < at))
+      const labelOf = new Map(
+        turns.map((turn) => [turn, says(sentenceStart(turn), turn)])
+      )
+      const labelled = turns.length
+        ? (labelOf.get(turns[0]) ?? heading)
+        : headed
+          ? (says(from, lineEnd) ?? heading)
+          : heading
+      let base = turns.length ? heading : labelled
       let carried = base
       for (const end of [
         ...new Set([
           ...ends.filter((cut) => cut >= from && cut < lineEnd),
-          ...(turn === undefined ? [] : [turn]),
+          ...turns,
           lineEnd
         ])
       ].sort((x, y) => x - y)) {
@@ -591,9 +592,10 @@ function forNow(
             )
           now.set(number.start, nearest?.now ?? carried)
         }
-        if (end === turn) base = labelled
+        if (labelOf.has(end)) base = labelOf.get(end) ?? heading
+        else if (sentences.has(end)) base = heading
         carried =
-          end === turn || sentences.has(end)
+          labelOf.has(end) || sentences.has(end)
             ? base
             : (words.at(-1)?.now ?? carried)
         from = end

@@ -577,6 +577,12 @@ test("an answer is the tool's whole value: 19:52 isn't 9:52, and 1391 isn't 391"
     "It is 48°F now.\n**Today's High**\n61°F",
     "Tomorrow: 61°F\nToday: 48°F",
     "**Tomorrow: 61°F**\n**Today: 48°F**",
+    // Every label on a line is read, so a space or a line break between sentences scores the same.
+    "Tomorrow: 61°F. Today: 48°F.",
+    "Tomorrow: 61°F.\nToday: 48°F.",
+    "Today: 48°F. Tomorrow: 61°F.",
+    "Today: 48°F.\nTomorrow: 61°F.",
+    "Now: 48°F. High: 61°F. Low: 56°F.",
     // Another day than the fixture's (a Monday) is another time.
     "As of Tuesday morning, it will be 61°F"
   ])
@@ -623,6 +629,12 @@ test("an answer is the tool's whole value: 19:52 isn't 9:52, and 1391 isn't 391"
     "Tomorrow: 64°F\nToday: 61°F",
     "Tomorrow:\n64°F\nMonday, November 16: 61°F",
     "High for today:\n68°F\nNow:\n61°F",
+    "Tomorrow: 64°F. Today: 61°F.",
+    "Tomorrow: 64°F.\nToday: 61°F.",
+    "Today: 61°F. Tomorrow: 64°F.",
+    "Today: 61°F.\nTomorrow: 64°F.",
+    "Tomorrow: 64°F. Now: 61°F. Wednesday: 61°F.",
+    "Tomorrow: 64°F. It's 61°F in Long Beach.",
     // The fixture's own day is now, and a high or low that isn't a temperature's is no forecast.
     "As of Monday morning, it is 61°F in Long Beach",
     "Long Beach is 61°F under high clouds",
