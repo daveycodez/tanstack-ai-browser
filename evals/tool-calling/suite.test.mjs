@@ -457,7 +457,12 @@ test("an answer is the tool's whole value: 19:52 isn't 9:52, and 1391 isn't 391"
     "It is **9:52** PM in Tokyo",
     "It is *9:52* p.m. in Tokyo",
     "It is `09:52`pm",
-    "__9:52:00__ PM"
+    "__9:52:00__ PM",
+    // An hour no clock has isn't wrapped round to one.
+    "33:52",
+    "It's 21:52 AM in Tokyo.",
+    "57:52 PM",
+    "0:52 AM"
   ])
     assert.equal(await time(wrong), 0, wrong)
   for (const right of [
@@ -487,7 +492,10 @@ test("an answer is the tool's whole value: 19:52 isn't 9:52, and 1391 isn't 391"
     "The answer is -**391**",
     "The answer is 391e2",
     "3.91e3",
-    "391E-1"
+    "391E-1",
+    // A decimal that starts at its point is a whole number too.
+    "The answer is .391.",
+    "-.391"
   ])
     assert.equal(await sum(wrong), 0, wrong)
   for (const right of [
@@ -500,7 +508,9 @@ test("an answer is the tool's whole value: 19:52 isn't 9:52, and 1391 isn't 391"
     "The answer is +391.",
     "3.91e2",
     "17 times 23 - that's 391",
-    "It's 391 - you're welcome"
+    "It's 391 - you're welcome",
+    "17 times 23 is...391",
+    ".391e3"
   ])
     assert.equal(await sum(right), 1, right)
   // No call, and the wrong number: the direct answer is held to the same value.
@@ -533,7 +543,16 @@ test("an answer is the tool's whole value: 19:52 isn't 9:52, and 1391 isn't 391"
     "It's 61℃.",
     "It's 16°F.",
     "It's -61°F",
-    "Humidity is 61%."
+    "Humidity is 61%.",
+    // Another measurement's 61 isn't the temperature, least of all beside a temperature that's wrong.
+    "48°F with 61 percent humidity",
+    "48°F with winds of 61 mph",
+    "It's 48 degrees. Humidity: 61.",
+    "Winds of 61 mph.",
+    "Wind 61 km/h, humidity 78%",
+    "It's .61°F",
+    // Where the answer marks temperatures, the bare number isn't read as one: the eval can't tell a high from now.
+    "61, with a high of 68°F"
   ])
     assert.equal(await weather(wrong), 0, wrong)
   for (const right of [
@@ -546,7 +565,10 @@ test("an answer is the tool's whole value: 19:52 isn't 9:52, and 1391 isn't 391"
     "16.1 degrees Celsius",
     "16℃",
     "61℉",
-    "Partly cloudy, 61. High of 68."
+    "Partly cloudy, 61. High of 68.",
+    "61 and partly cloudy in Long Beach, with 78% humidity and a 5 mph wind",
+    "It's 61°F with 78 percent humidity and winds of 5 mph. Tomorrow: 64°F.",
+    "61°F (51°C)"
   ])
     assert.equal(await weather(right), 1, right)
 })

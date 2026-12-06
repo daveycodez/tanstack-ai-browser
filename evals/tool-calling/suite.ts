@@ -396,13 +396,14 @@ const unformatted = (text: string) =>
 /**
  * The numbers an answer gives, each read whole: its sign (a `-` against the
  * number, not after a word or a number, where it's a dash or a minus
- * between two), thousands separators, decimals and exponent. So -391, 1,391,
- * 391.5 and 391e2 are each one number, and none of them is 391. `end` is
- * where the number stops in the text.
+ * between two), thousands separators, decimals (one that starts at its
+ * point too: .391) and exponent. So -391, 1,391, 391.5, .391 and 391e2 are
+ * each one number, and none of them is 391. `end` is where the number stops
+ * in the text.
  */
 function numbersIn(text: string) {
   const pattern =
-    /((?<![\w)])[-+−])?(\d{1,3}(?:,\d{3})+(?!\d)|\d+)(\.\d+)?(e[-+]?\d+)?/gi
+    /((?<![\w)])[-+−])?(?:(?:\d{1,3}(?:,\d{3})+(?!\d)|\d+)(?:\.\d+)?|(?<![.\d])\.\d+)(?:e[-+]?\d+)?/gi
   return Array.from(text.matchAll(pattern), (match) => ({
     value: Number(match[0].replace(/,/g, "").replace("−", "-")),
     end: match.index + match[0].length
@@ -416,37 +417,64 @@ const givesNumber = (value: number) => (text: string) =>
 /**
  * An answer that gives a time of day: each time is read whole, hours,
  * minutes and AM or PM, so for 9:52 neither 19:52 nor 9:52 PM is it
- * (09:52, 9:52 AM and 09:52:00 are).
+ * (09:52, 9:52 AM and 09:52:00 are). An hour no clock has isn't a time:
+ * past 23, or outside 1 to 12 with AM or PM (33:52, 21:52 AM).
  */
 const givesTime = (hour: number, minute: number) => (text: string) =>
   Array.from(
     unformatted(text).matchAll(
       /(?<![\d:.])(\d{1,2}):(\d{2})(?::\d{2})?(?![\d:])(?:\s*([ap])\.?\s?m\b)?/gi
     ),
-    ([, hours, minutes, half]) =>
-      (Number(hours) % (half ? 12 : 24)) +
-        (half?.toLowerCase() === "p" ? 12 : 0) ===
-        hour && Number(minutes) === minute
+    ([, hours, minutes, half]) => {
+      const clock = Number(hours)
+      if (half ? clock < 1 || clock > 12 : clock > 23) return false
+      const of24 = half
+        ? (clock % 12) + (half.toLowerCase() === "p" ? 12 : 0)
+        : clock
+      return of24 === hour && Number(minutes) === minute
+    }
   ).some(Boolean)
 
+/** What follows a number that makes it a temperature: a degree mark, with or without its scale, or the scale alone. */
+const DEGREES =
+  /^\s*(?:(?:°|º|degrees?\b|deg\b\.?)\s*(fahrenheit|celsius|centigrade|[fc])?(?![a-z])|(fahrenheit|celsius|centigrade|[fc])\b|([℉℃]))/i
+/** What follows a number that makes it another measurement: humidity, wind, distance, pressure, rain. */
+const OTHER_UNIT =
+  /^\s*(?:%|(?:percent|mph|km\/?h|kph|m\/s|knots?|kts?|miles?|km|hpa|mbar|mb|inhg|inches|mm|cm)\b)/i
+
 /**
- * An answer that gives a temperature the tool gave in °F: the number with
- * °F or no unit, or its Celsius (to half a degree) where the answer says °C.
- * So for 61°F, 61°C isn't it and 16°C is; nor is a percentage (61% humidity).
+ * An answer that gives a temperature the tool gave in °F.
+ * - A number the answer marks as a temperature is compared in its scale:
+ *   in °F, or its Celsius (to half a degree) where the answer says °C. So
+ *   for 61°F, 61°C isn't it and 16°C is.
+ * - Where the answer marks none, a bare number is the temperature, unless
+ *   it's another measurement's (61% humidity, 61 mph). Beside a temperature
+ *   that's wrong, a bare 61 isn't one: "48°F with winds of 61 mph" fails.
  */
 const givesDegrees = (fahrenheit: number) => (text: string) => {
   const answer = unformatted(text)
-  return numbersIn(answer).some(({ value, end }) => {
+  const read = numbersIn(answer).map(({ value, end }) => {
     const after = answer.slice(end)
-    if (/^\s*%/.test(after)) return false
-    const [, unit = "", sign = ""] =
-      /^\s*(?:(?:°|º|degrees?|deg\.?)?\s*(fahrenheit|celsius|centigrade|[fc])\b|([℉℃]))/i.exec(
-        after
-      ) ?? []
-    return sign === "℃" || unit.toLowerCase().startsWith("c")
-      ? Math.abs(value - ((fahrenheit - 32) * 5) / 9) <= 0.5
-      : value === fahrenheit
+    const marked = DEGREES.exec(after)
+    const scale = (
+      marked?.[1] ??
+      marked?.[2] ??
+      marked?.[3] ??
+      ""
+    ).toLowerCase()
+    return {
+      marked: !!marked,
+      other: OTHER_UNIT.test(after),
+      right:
+        scale.startsWith("c") || scale === "℃"
+          ? Math.abs(value - ((fahrenheit - 32) * 5) / 9) <= 0.5
+          : value === fahrenheit
+    }
   })
+  const temperatures = read.filter((number) => number.marked)
+  return (
+    temperatures.length ? temperatures : read.filter((number) => !number.other)
+  ).some((number) => number.right)
 }
 
 /**
