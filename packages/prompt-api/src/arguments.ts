@@ -13,17 +13,25 @@
  * conversation was about: of 36 such calls without thinking, 21 right became
  * 29, and none of the right ones broke. The evidence holds the replies as well
  * as the results: a card answered from memory, with no lookup, is only there.
+ *
+ * Not the caller's system prompt: with a deck builder's (a cheerful persona
+ * who helps build a deck) in its ask, the pass named another card in 7 of 24
+ * adds, against none without it. An argument only the system prompt settles
+ * is then the model's as it wrote it, or one the pass writes without it.
  */
 import type { ModelMessage, Tool } from "@tanstack/ai"
 import { contentText } from "./messages.js"
 
 /**
- * The evidence for a call's arguments: the conversation's words (the user's
- * messages, the assistant's replies) and its tool results, in order, then the
- * latest request. Any tool, any result. Not the tool calls themselves: their
- * arguments are what's being written.
+ * The evidence for a call's arguments: the conversation's words (the user's messages, the assistant's replies) and its
+ * tool results, in order, then the latest request. Any tool, any result. Not
+ * the tool calls themselves, except to tell apart the results of one tool
+ * called more than once in a message: each is named with its call's arguments
+ * (and, where those are the same too, its place in the message), as the
+ * conversation shows them to the model (`toolResultLine`).
  */
 export function argumentEvidence(messages: ReadonlyArray<ModelMessage>) {
+  // Each call's result, named: the tool, and its arguments where the message calls that tool more than once.
   const names = new Map<string, string>()
   let latest = ""
   const lines: Array<string> = []
@@ -32,8 +40,25 @@ export function argumentEvidence(messages: ReadonlyArray<ModelMessage>) {
       latest = contentText(m.content)
       lines.push(`User: ${JSON.stringify(latest)}`)
     } else if (m.role === "assistant") {
-      for (const call of m.toolCalls ?? [])
-        names.set(call.id, call.function.name)
+      const calls = m.toolCalls ?? []
+      const count = (
+        key: (c: (typeof calls)[number]) => string,
+        c: (typeof calls)[number]
+      ) => calls.filter((other) => key(other) === key(c)).length
+      for (const [index, call] of calls.entries()) {
+        const { name, arguments: args } = call.function
+        const place = calls
+          .slice(0, index + 1)
+          .filter(
+            (c) => c.function.name === name && c.function.arguments === args
+          ).length
+        names.set(
+          call.id,
+          count((c) => c.function.name, call) === 1
+            ? name
+            : `${name} ${compact(args)}${count((c) => c.function.name + c.function.arguments, call) > 1 ? ` (call ${place})` : ""}`
+        )
+      }
       const text = contentText(m.content).trim()
       if (text) lines.push(`Assistant: ${JSON.stringify(text)}`)
     } else if (m.role === "tool") {
@@ -46,6 +71,15 @@ export function argumentEvidence(messages: ReadonlyArray<ModelMessage>) {
     }
   }
   return `The conversation so far:\n\n${lines.join("\n")}\n\nLatest request: ${JSON.stringify(latest)}`
+}
+
+/** A call's arguments as compact JSON, or as written where they aren't JSON. */
+function compact(args: string) {
+  try {
+    return JSON.stringify(JSON.parse(args))
+  } catch {
+    return args
+  }
 }
 
 /** The ask for a call's arguments: the evidence, the tool and its schema. */

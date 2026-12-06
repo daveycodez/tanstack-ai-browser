@@ -569,17 +569,22 @@ export function toolCallReader(
   let repaired = false
   // With `named`, the fence of a call that names its tool but couldn't be read: its arguments are still to write.
   let unread: string | undefined
+  // Text shown so far, other than whitespace.
+  let said = false
 
   /**
    * With `named`, a JSON fence body that doesn't parse but opens with the name
-   * of one of `tools`: `{"name": "<tool>", …`. A call to that tool, its
-   * arguments still to write (`unread`).
+   * of one of `tools`: `{"name": "<tool>", …`, in a fence that is all the
+   * reply has written (`alone`), nothing before it and nothing after it in
+   * the piece that closed it. A call to that tool, its arguments still to
+   * write (`unread`). A malformed fence in an explanation stays text.
    */
   const namedOnly = (
     body: string,
-    fence: string
+    fence: string,
+    alone: boolean
   ): ParsedToolCall | undefined => {
-    if (!named || !names) return undefined
+    if (!named || !names || !alone) return undefined
     const name = /^\{\s*"name"\s*:\s*"([^"\\]+)"\s*,/.exec(body.trim())?.[1]
     if (!name || !names.includes(name)) return undefined
     unread = fence
@@ -643,7 +648,13 @@ export function toolCallReader(
       const fence = buffer.slice(0, close + start.end.length)
       const body = fence.slice(start.start.length, close)
       const parsed = parseToolCall(body, parameterNames)
-      call = parsed ? known(parsed) : namedOnly(body, fence)
+      call = parsed
+        ? known(parsed)
+        : namedOnly(
+            body,
+            fence,
+            !said && !shown.trim() && !buffer.slice(fence.length).trim()
+          )
       buffer = buffer.slice(fence.length)
       start = undefined
       if (call) trailing = buffer
@@ -679,7 +690,9 @@ export function toolCallReader(
     },
     push(piece: string): string {
       buffer += piece
-      return read()
+      const shown = read()
+      said ||= !!shown.trim()
+      return shown
     },
     /**
      * The rest. `cut`: the adapter stopped the reply (at a token cap or
@@ -697,7 +710,7 @@ export function toolCallReader(
         const onlyNamed =
           whole || cut || parseToolCall(body, parameterNames)
             ? undefined
-            : namedOnly(body, buffer)
+            : namedOnly(body, buffer, !said)
         if (whole || closed || onlyNamed) {
           call = whole ?? closed ?? onlyNamed
           repaired ||= !!closed

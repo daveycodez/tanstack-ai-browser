@@ -379,10 +379,20 @@ test("with named, a fence that names one of the tools but can't be read is a cal
     '```tool_call\n{"name": "add_cards", "arguments": { "cards": [{"name": "Thoughtseize", "quantity": 1, "board": "mainboard"}], "from": "deck", "to": "mainboard"}]}\n```'
   const tools = [{ name: "add_cards" }, { name: "move_cards" }]
   const named = toolCallReader(tools, { named: true })
-  assert.equal(named.push(fence + " after"), "")
+  assert.equal(named.push(fence), "")
   assert.deepEqual(named.call, { name: "add_cards", arguments: {} })
   assert.equal(named.unread, fence)
-  assert.equal(named.trailing, " after")
+  // Only a fence that is all the reply has written: with text before it, or after it in the piece that closed it, it's text.
+  for (const pieces of [
+    ["Like this:\n", fence],
+    [fence + " That's an example."]
+  ]) {
+    const reader = toolCallReader(tools, { named: true })
+    const shown =
+      pieces.map((piece) => reader.push(piece)).join("") + reader.end()
+    assert.equal(shown, pieces.join(""))
+    assert.equal(reader.call, undefined)
+  }
   // Without named, as before: text.
   const plain = toolCallReader(tools)
   assert.equal(plain.push(fence) + plain.end(), fence)

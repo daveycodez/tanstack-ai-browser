@@ -229,16 +229,37 @@ const mustCall = ({ toolChoice }: TextOptions<PromptApiTextModelOptions>) =>
  * fence). With more than one tool, a call to any of them.
  */
 function callConstraint(tools: ReadonlyArray<Tool>): object {
-  const calls = tools.map((tool) => ({
+  const calls = tools.map((tool, index) => ({
     type: "object",
     properties: {
       name: { type: "string", enum: [tool.name] },
-      arguments: tool.inputSchema ?? { type: "object", properties: {} }
+      arguments: rescoped(
+        tool.inputSchema ?? { type: "object", properties: {} },
+        `${tools.length === 1 ? "" : `/anyOf/${index}`}/properties/arguments`
+      )
     },
     required: ["name", "arguments"],
     additionalProperties: false
   }))
   return calls.length === 1 ? calls[0] : { anyOf: calls }
+}
+
+/**
+ * A tool's schema placed at `at` (a JSON pointer) in a larger one: its local
+ * references (`"$ref": "#/$defs/Label"`) point there, as they pointed at the
+ * tool schema's own root.
+ */
+function rescoped(schema: unknown, at: string): unknown {
+  if (Array.isArray(schema)) return schema.map((item) => rescoped(item, at))
+  if (!schema || typeof schema !== "object") return schema
+  return Object.fromEntries(
+    Object.entries(schema).map(([key, value]) => [
+      key,
+      key === "$ref" && typeof value === "string" && value.startsWith("#")
+        ? `#${at}${value.slice(1)}`
+        : rescoped(value, at)
+    ])
+  )
 }
 
 /** The call in a reply held to `callConstraint(tools)`. */
@@ -784,19 +805,21 @@ export class PromptApiTextAdapter extends BaseTextAdapter<
   /**
    * A call's arguments written again by a new session that holds nothing but
    * the ask (see arguments.ts), held to the tool's schema. The call as the
-   * model wrote it where the tool has no schema, or where the pass fails or
-   * runs away; an abort is thrown on.
+   * model wrote it where the tool has no schema, where the conversation holds
+   * images or audio (evidence the pass, reading text, wouldn't see), or where
+   * the pass fails or runs away; an abort is thrown on.
    */
   private async grounded(
     call: StepCall,
     tools: ReadonlyArray<Tool>,
-    messages: ReadonlyArray<ModelMessage>,
+    options: TextOptions<PromptApiTextModelOptions>,
     life: Life,
     max: number | undefined
   ): Promise<StepCall> {
+    const { messages } = options
     const tool = tools.find((t) => t.name === call.name)
     const schema = tool?.inputSchema
-    if (!tool || !schema) return call
+    if (!tool || !schema || mediaIn(messages).length > 0) return call
     const { signal } = life
     let session: LanguageModelSession | undefined
     try {
@@ -810,7 +833,12 @@ export class PromptApiTextAdapter extends BaseTextAdapter<
         session.addEventListener("contextoverflow", this.onContextOverflow)
       const written = await this.constrained(
         session,
-        [{ role: "user", content: argumentsPrompt(messages, tool, schema) }],
+        [
+          {
+            role: "user",
+            content: argumentsPrompt(messages, tool, schema)
+          }
+        ],
         { responseConstraint: schema, omitResponseConstraintInput: true },
         signal,
         max
@@ -1236,14 +1264,14 @@ export class PromptApiTextAdapter extends BaseTextAdapter<
       // Tools by prompt: the model chose the tool, and its arguments are written again apart (arguments.ts).
       // Not a forced call's: its arguments were already held to the schema in a reply that read the whole conversation.
       if (reader && !forced)
-        for (const [index, call] of calls.entries())
-          calls[index] = await this.grounded(
-            call,
-            tools,
-            options.messages,
-            life,
-            max
-          )
+        try {
+          for (const [index, call] of calls.entries())
+            calls[index] = await this.grounded(call, tools, options, life, max)
+        } catch (error) {
+          // Stopped while the pass wrote: a finished reply's clone, kept for the thread above, ends here.
+          if (replier !== session) destroySession(replier)
+          throw error
+        }
       // A call that named its tool but couldn't be read, whose arguments couldn't be written either: its fence is text.
       const unread = !drafted && reader?.unread
       if (unread && calls.at(-1) === readerCall) {

@@ -2899,6 +2899,118 @@ test("a call that names its tool but can't be read gets its arguments written by
   assert.equal(failed.at(-1)?.finishReason, "stop")
 })
 
+test("a malformed fence after an explanation stays text: only a standalone fence's named call is recovered", async () => {
+  const label = {
+    name: "set_label",
+    description: "",
+    inputSchema: { type: "object", properties: { label: { type: "string" } } }
+  }
+  control.pieces = [
+    "Here is what malformed JSON looks like:\n",
+    '```tool_call\n{"name": "set_label", "arguments": {"label": "x"]}\n```',
+    "\nThat is just an example."
+  ]
+  control.answer = '{"label":"x"}'
+  const chunks = await run({ tools: [label] })
+  assert.ok(!chunks.some((c) => c.type === "TOOL_CALL_END"), "no call")
+  assert.match(textIn(chunks), /```tool_call/)
+})
+
+test("the pass doesn't read the caller's system prompt; with images or audio it doesn't run, and the call stays as written", async () => {
+  const red =
+    '```tool_call\n{"name": "get_weather", "arguments": {"city": "Lyon"}}\n```'
+  control.pieces = [red]
+  control.answer = '{"city":"Paris"}'
+  await run({ tools: [weather], systemPrompts: ["The city is always Lyon."] })
+  const ask = (control.prompts.at(-1)?.input as Array<{ content: string }>)[0]
+  // A persona's prompt led the pass to make up arguments (arguments.ts).
+  assert.doesNotMatch(ask.content, /The city is always Lyon/)
+
+  Object.assign(control, { prompts: [], creates: [], pieces: [red] })
+  const seen = await run({
+    tools: [weather],
+    threadId: "image",
+    messages: [
+      {
+        role: "user",
+        content: [
+          { type: "text", content: "Weather where this photo was taken?" },
+          {
+            type: "image",
+            source: { type: "data", value: btoa("png"), mimeType: "image/png" }
+          }
+        ]
+      }
+    ]
+  })
+  assert.deepEqual(seen.find((c) => c.type === "TOOL_CALL_END")?.input, {
+    city: "Lyon"
+  })
+  assert.equal(control.creates.length, 1, "no pass")
+})
+
+test("a forced call's constraint keeps a tool schema's local $ref pointing at its $defs", async () => {
+  const labelled = {
+    name: "set_label",
+    description: "",
+    inputSchema: {
+      type: "object",
+      properties: { label: { $ref: "#/$defs/Label" } },
+      $defs: { Label: { type: "string" } }
+    }
+  }
+  const resolve = (root: unknown, ref: string) =>
+    ref
+      .slice(2)
+      .split("/")
+      .reduce<unknown>(
+        (node, key) => (node as Record<string, unknown> | undefined)?.[key],
+        root
+      )
+  const refsIn = (node: unknown): Array<string> =>
+    node && typeof node === "object"
+      ? Object.entries(node).flatMap(([key, value]) =>
+          key === "$ref" && typeof value === "string" ? [value] : refsIn(value)
+        )
+      : []
+  for (const toolChoice of [
+    { type: "tool", name: "set_label" },
+    "required"
+  ] as const) {
+    Object.assign(control, {
+      prompts: [],
+      answers: [['{"name": "set_label", "arguments": {"label": "x"}}']]
+    })
+    await run({
+      tools: toolChoice === "required" ? [labelled, weather] : [labelled],
+      toolChoice,
+      threadId: String(toolChoice)
+    })
+    const constraint = control.prompts[0].options.responseConstraint
+    const refs = refsIn(constraint)
+    assert.equal(refs.length, 1)
+    assert.deepEqual(resolve(constraint, refs[0]), { type: "string" }, refs[0])
+  }
+})
+
+test("an abort while the pass writes a call's arguments ends the reply's clone", async () => {
+  const controller = new AbortController()
+  control.pieces = [
+    "```tool_call\n",
+    '{"name": "get_weather", "arguments": {"city": "Paris"}'
+  ]
+  control.beforePiece = () => {
+    if (control.prompts.at(-1)?.options.responseConstraint)
+      controller.abort(new Error("stop"))
+  }
+  const chunks = await run({ tools: [weather], abortController: controller })
+  assert.equal(
+    (chunks.at(-1)?.error as { code?: string } | undefined)?.code,
+    "aborted"
+  )
+  assert.ok(control.ended.includes(control.clones[0]), "the reply's clone ends")
+})
+
 test("a call in a fence the draft leaves open is the step's too; a call to a tool the step doesn't offer is notes", async () => {
   control.drafts = [
     [
