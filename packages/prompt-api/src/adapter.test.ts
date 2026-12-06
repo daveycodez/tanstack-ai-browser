@@ -15,6 +15,7 @@ import {
   withWorkingNotes,
   REFERENCE_CONSTRAINT
 } from "./reasoning.js"
+import { RUNAWAY_WHITESPACE } from "./runaway.js"
 import { PromptApiVariant } from "./variant.js"
 
 type Chunk = { type: string; [key: string]: unknown }
@@ -2522,27 +2523,96 @@ test("only a whole mention is a reference, handed on as the conversation spells 
   }
 })
 
-test("an ask that reaches maxOutputTokens ends the step at length: no notes are drafted, and no call is made", async () => {
-  control.answers = [[refersTo("Paris")]]
-  control.drafts = [
-    [
-      '```tool_call\n{"name": "get_weather", "arguments": {"city": "Paris"}}\n```'
-    ]
-  ]
+const followUp = [
+  asked,
+  { role: "assistant", content: "Hello there" },
+  { role: "user", content: "And tomorrow?" }
+]
+const callFence =
+  '```tool_call\n{"name": "get_weather", "arguments": {"city": "Paris"}}\n```'
+
+/** A follow-up whose ask writes `answer` under a cap of 1, with a draft that would call a tool: the step's chunks. */
+async function cappedAsk(answer: Array<string>) {
+  control.answers = [answer]
+  control.drafts = [[callFence]]
   const chunks = await run({
     ...high,
     tools: [weather],
-    messages: [
-      asked,
-      { role: "assistant", content: "Hello there" },
-      { role: "user", content: "And tomorrow?" }
-    ],
+    messages: followUp,
     modelOptions: { maxOutputTokens: 1 }
   })
   assert.equal(control.prompts.length, 1, "the ask alone")
   assert.ok(!chunks.some((c) => c.type.startsWith("TOOL_CALL")))
   assert.equal(chunks.at(-1)?.type, "RUN_FINISHED")
   assert.equal(chunks.at(-1)?.finishReason, "length")
+  return chunks
+}
+
+test("an ask that reaches maxOutputTokens ends the step at length: no notes are drafted, no call is made, and the unsent draft's prompt isn't in the usage", async () => {
+  const chunks = await cappedAsk([refersTo("Paris")])
+  assert.ok(usageOf(chunks.at(-1)), "a usage")
+  assert.ok(
+    !control.measures.some((m) =>
+      JSON.stringify(m.input).includes("Instructions:")
+    ),
+    "no draft prompt measured"
+  )
+})
+
+test("an ask's piece counts toward maxOutputTokens where it starts a runaway of whitespace", async () => {
+  await cappedAsk(["{" + "\n".repeat(RUNAWAY_WHITESPACE + 1)])
+})
+
+test("an ask's pieces count toward maxOutputTokens where it fails after them: what's left is all the notes and the reply get", async () => {
+  // A cap of 2: the ask's one piece before it fails leaves one for the notes, and none for the reply.
+  control.answers = [
+    ['{"what_in_the_conversation', '_the_message_refers_to": ""}']
+  ]
+  control.beforePiece = (index) => {
+    if (control.prompts.length === 1 && index === 1) throw new Error("lost")
+  }
+  control.drafts = [["Tomorrow ", "now."]]
+  const failed = await run({
+    ...high,
+    messages: followUp,
+    modelOptions: { maxOutputTokens: 2 }
+  })
+  // The ask and the draft, which stopped at its first piece; no reply was asked for.
+  assert.equal(control.prompts.length, 2)
+  assert.equal(reasoningIn(failed), "Tomorrow")
+  assert.equal(textIn(failed), "")
+  assert.equal(failed.at(-1)?.finishReason, "length")
+})
+
+test("a reference is handed on in the answer's own case where the conversation has it; where only other cases are, it goes only if they're one spelling", async () => {
+  const conversation = [
+    { role: "user", content: "which file?" },
+    {
+      role: "assistant",
+      content: "Archived config.json. The active file is CONFIG.json."
+    }
+  ]
+  const again = { role: "user", content: "open it" }
+  for (const [answer, reference] of [
+    ["CONFIG.json", "CONFIG.json"],
+    ["config.json", "config.json"],
+    ["Config.json", ""],
+    ["archived", "Archived"]
+  ]) {
+    control.prompts = []
+    control.answers = [[refersTo(answer)]]
+    control.drafts = [["Open it."]]
+    await run({
+      ...high,
+      threadId: answer,
+      messages: [...conversation, again]
+    })
+    assert.deepEqual(
+      control.prompts[1].input,
+      [notesPrompt(again, reference)],
+      answer
+    )
+  }
 })
 
 test("an ask of what a message refers to that fails leaves the step without a reference; the caller's abort still ends it", async () => {

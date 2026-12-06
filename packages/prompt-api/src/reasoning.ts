@@ -172,7 +172,10 @@ export const REFERENCE_CONSTRAINT = {
  *
  * Only a whole mention counts, not one inside another word ("Opt" in "a good
  * option" would hand the notes a card nobody named), and it's handed on as
- * the conversation spells it.
+ * the conversation spells it: as answered where the conversation spells it
+ * that way, else the one spelling the conversation has. Where it has two or
+ * more ("config.json" and "CONFIG.json"), none is handed on: the case may be
+ * what tells them apart.
  */
 export function referenceOf(json: string, said: string): string {
   let answer: unknown
@@ -185,11 +188,16 @@ export function referenceOf(json: string, said: string): string {
   const reference = answer.trim()
   if (!reference) return ""
   const escaped = reference.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")
-  const mention = new RegExp(
-    `(?<![\\p{L}\\p{N}_])${escaped}(?![\\p{L}\\p{N}_])`,
-    "iu"
-  ).exec(said)
-  return mention ? mention[0] : ""
+  const spellings = new Set(
+    Array.from(
+      said.matchAll(
+        new RegExp(`(?<![\\p{L}\\p{N}_])${escaped}(?![\\p{L}\\p{N}_])`, "giu")
+      ),
+      (mention) => mention[0]
+    )
+  )
+  if (spellings.has(reference)) return reference
+  return spellings.size === 1 ? [...spellings][0] : ""
 }
 
 /**

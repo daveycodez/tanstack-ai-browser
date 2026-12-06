@@ -797,7 +797,7 @@ export class PromptApiTextAdapter extends BaseTextAdapter<
    * message's tokens (the turn markers the session counts around any
    * message). What a kept session held is cached: it isn't read again. A
    * new session read what it holds (the system prompt) in this step. A
-   * step's `draft` adds its own prompt (the step's messages and the draft's
+   * step's `draft` adds its own prompt, where it was sent (the step's messages and the draft's
    * instruction, read by the session's clone) and the notes it wrote, which
    * are also reported as the reply's reasoning tokens. What was `asked`
    * for a call's arguments (`reasked`) adds its prompt, each time it was
@@ -813,7 +813,7 @@ export class PromptApiTextAdapter extends BaseTextAdapter<
     reply: string,
     // The prompt's own options: a schema Chrome writes into the input counts as input.
     promptOptions?: LanguageModelPromptOptions,
-    draft?: { input: LanguageModelInput; notes: string },
+    draft?: { input?: LanguageModelInput; notes: string },
     asked?: { input: LanguageModelInput; times: number; held: number }
   ): Promise<TokenUsage | undefined> {
     try {
@@ -822,7 +822,7 @@ export class PromptApiTextAdapter extends BaseTextAdapter<
           input ? session.measureContextUsage(input, promptOptions) : 0,
           session.measureContextUsage(reply),
           session.measureContextUsage(""),
-          draft ? session.measureContextUsage(draft.input) : 0,
+          draft?.input ? session.measureContextUsage(draft.input) : 0,
           draft ? session.measureContextUsage(draft.notes) : 0,
           asked?.times ? session.measureContextUsage(asked.input) : 0
         ])
@@ -865,14 +865,17 @@ export class PromptApiTextAdapter extends BaseTextAdapter<
   /**
    * A structured answer, streamed so it can be stopped: on a runaway of
    * whitespace (see runaway.ts), or at the token cap. Returns its text, and
-   * why it stopped early if it did.
+   * why it stopped early if it did. Every piece counts toward the cap, a
+   * runaway's too; `progress` holds the text and pieces so far as they
+   * arrive, for a caller that goes on after the answer fails.
    */
   private async constrained(
     session: LanguageModelSession,
     input: Parameters<LanguageModelSession["prompt"]>[0],
     constraint: LanguageModelPromptOptions,
     signal: AbortSignal | undefined,
-    max: number | undefined
+    max: number | undefined,
+    progress: { text: string; pieces: number } = { text: "", pieces: 0 }
   ): Promise<{ text: string; pieces: number; stopped?: "runaway" | "length" }> {
     const stop = new AbortController()
     const generation = signal
@@ -889,8 +892,11 @@ export class PromptApiTextAdapter extends BaseTextAdapter<
       })) {
         const piece = pieceText(raw)
         text += piece
+        const reached = cap.reached()
+        progress.text = text
+        progress.pieces = cap.pieces
         if (whitespace.push(piece) > RUNAWAY_WHITESPACE) stopped = "runaway"
-        else if (cap.reached()) stopped = "length"
+        else if (reached) stopped = "length"
         if (stopped) {
           stop.abort()
           break
@@ -1161,8 +1167,8 @@ export class PromptApiTextAdapter extends BaseTextAdapter<
       // the last message of the reply's prompt. A tool call the draft made is
       // the step's, and nothing more is asked; unless the step must call: the
       // draft's call isn't held to the schemas, so the notes end before it and
-      // the call is the reply's.
-      let draft: ({ input: LanguageModelInput } & Drafted) | undefined
+      // the call is the reply's. No `input` where no draft was sent (the ask before it used up the cap).
+      let draft: ({ input?: LanguageModelInput } & Drafted) | undefined
       let input: Array<LanguageModelMessage> = step.input
       // What the session itself reads in this step, for its token counts.
       let read: Array<LanguageModelMessage> | undefined = step.input
@@ -1208,10 +1214,10 @@ export class PromptApiTextAdapter extends BaseTextAdapter<
         // A message that follows a conversation: what it refers to there is asked first, of a clone prompted
         // as a step without notes is, and goes under the message in the notes' prompt (`draftPrompt`).
         // The ask is optional: where it fails (a browser without `responseConstraint`, say), the step goes on
-        // without a reference; where it reaches the output cap, the step ends there, at "length".
+        // without a reference. Its pieces count toward the output cap as they arrive, however it ends: where
+        // they reach it, the step ends there, at "length", and no draft is sent.
         let reference = ""
-        let referring = 0
-        let exhausted = false
+        const progress = { text: "", pieces: 0 }
         if (message && options.messages.length > 1) {
           let asker: LanguageModelSession | undefined
           asks.times++
@@ -1225,11 +1231,9 @@ export class PromptApiTextAdapter extends BaseTextAdapter<
                 omitResponseConstraintInput: true
               },
               signal,
-              max
+              max,
+              progress
             )
-            referred = asked.text
-            referring = asked.pieces
-            exhausted = asked.stopped === "length"
             if (!asked.stopped)
               reference = referenceOf(
                 asked.text,
@@ -1250,6 +1254,9 @@ export class PromptApiTextAdapter extends BaseTextAdapter<
             if (asker) destroySession(asker)
           }
         }
+        referred = progress.text
+        const referring = progress.pieces
+        const exhausted = max !== undefined && referring >= max
         const prompt = message
           ? draftPrompt(message, reference)
           : draftInstruction(options.messages)
@@ -1270,8 +1277,9 @@ export class PromptApiTextAdapter extends BaseTextAdapter<
               ),
               signal
             )
+        // A draft that was never sent has no prompt for the step's usage to count.
         draft = {
-          input: draftInput,
+          ...(!exhausted && { input: draftInput }),
           ...ended,
           pieces: ended.pieces + referring
         }
