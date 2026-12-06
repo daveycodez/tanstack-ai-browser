@@ -102,9 +102,10 @@ export type AfmConfig = {
    * Whether a thinking turn's notes come out of the session once its reply is
    * done (`chat({ reasoning })`): true by default. A later turn then reads the
    * conversation as a chat history without reasoning does. Taking them out
-   * changes the session's conversation, which costs its cache: the next turn
-   * reads it all again (on a Mac, its notes started about a quarter second
-   * later than with them left in). False leaves them in.
+   * costs the cache of the turn they were in: the next turn reads that turn
+   * again, and what came before it stays cached (on a Mac, 232 of 457 prompt
+   * tokens cached at a chat's third turn, against 490 of 614 with them left
+   * in; a whole turn took about 4 seconds either way). False leaves them in.
    */
   trimThinking?: boolean
 }
@@ -1242,7 +1243,7 @@ export class AfmTextAdapter extends BaseTextAdapter<
           thread.thought = undefined
           thread.handed.clear()
           // (A session no thread keeps ends with the step: nothing to take out of it. With `trimThinking` false
-          // they stay, and the session keeps its cache.)
+          // they stay, and the turn stays cached.)
           if (this.trimThinking && step.kept && (prompts > 0 || handedSome)) {
             const rewritten =
               (!handedSome || (await this.restoresToolOutputs())) &&

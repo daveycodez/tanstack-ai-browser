@@ -134,10 +134,10 @@ Before, the response was ended at its calls and the thread's own session was ask
 
 The notes stay in the session while the turn goes on, so its later steps read them. Once the reply is done, all of the turn's thinking comes out: the transcript holds the message as the user sent it, the tool calls and their results as the tools gave them, and the reply, so a later turn doesn't read earlier notes.
 
-- **iOS/macOS 27**: the session's transcript is set. That costs its cache: on a Mac, the next turn's notes started no sooner than in a new session holding the conversation, and about a quarter second later than with the notes left in (without thinking, a kept session started its next turn 0.4 to 1 s sooner than a new one).
+- **iOS/macOS 27**: the session's transcript is set. That costs the cache of the turn the notes were in; what came before that turn stays cached. On a Mac, in a 4-turn chat with no tools and no system prompt, the next turn's first pass found 66 of 339, 232 of 457 and 350 of 553 prompt tokens cached. With the notes left in it found 270 of 398, 490 of 614 and 676 of 803, and in a new session every turn, none. A whole turn took about 4 seconds each way: at that size the difference doesn't show in time.
 - **Before 27**: a new session takes the old one's place and is prewarmed. After a second and a half it answers as fast as the old one (an iPad on iOS 26, a 2,700-token conversation: 0.76 s to the first token); a message sent sooner waits for the rest of the reading (2.2 s if sent at once).
 
-`trimThinking: false` (an adapter option; true by default) leaves the notes in: a later turn reads earlier turns' notes, and the session keeps its cache.
+`trimThinking: false` (an adapter option; true by default) leaves the notes in: a later turn reads earlier turns' notes, and the turn before it stays cached too.
 
 `budgetTokens` caps the notes, 2,048 tokens when it's left out, and a budget of 0 is no thinking. Notes that reach the cap are dropped, and the step replies without them: at times a schema's answer stopped growing partway through while the model went on using tokens until the context was full (a Mac, about 3 runs in 100 of Lofi Agent's weather chat); the cap ends that in about 38 seconds. `maximumResponseTokens` covers the notes and the reply together. The notes' tokens are in the step's usage, as `completionTokensDetails.reasoningTokens`.
 
