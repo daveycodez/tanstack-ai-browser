@@ -1226,9 +1226,9 @@ export class PromptApiTextAdapter extends BaseTextAdapter<
             ? [{ id: nextId("call"), ...reader.call }]
             : [])
       ]
-      // With thinking, tools by prompt: the notes chose the tool, and its arguments are written again apart (arguments.ts).
+      // Tools by prompt: the model chose the tool, and its arguments are written again apart (arguments.ts).
       // Not a forced call's: its arguments were already held to the schema in a reply that read the whole conversation.
-      if (step.thinking && reader && !forced)
+      if (reader && !forced)
         for (const [index, call] of calls.entries())
           calls[index] = await this.grounded(
             call,

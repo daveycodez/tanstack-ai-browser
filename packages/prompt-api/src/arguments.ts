@@ -1,47 +1,51 @@
 /**
  * A call's arguments, written again apart from the conversation (tools by
- * prompt). The model picks the tool in its reply, after its notes; a fresh
- * session, with no system prompt, no persona and no notes, then writes the
- * call's arguments from the evidence alone: each earlier tool result with
- * the user's request it answered, the latest request, and the tool's schema,
- * which holds the answer (`responseConstraint`).
+ * prompt). The model picks the tool in its reply (after its notes, with
+ * thinking); a fresh session, with no system prompt, no persona and no notes,
+ * then writes the call's arguments from the evidence alone: the conversation's
+ * words and tool results, the latest request, and the tool's schema, which
+ * holds the answer (`responseConstraint`).
  *
- * Why: Gemini Nano (Chrome 158) with thinking on chose the right tool but
- * wrote the wrong arguments for a follow-up such as "can you add one?" after
- * a card was looked up. Its notes read "one" as "any card", and the call
- * followed the notes. Rewritten apart, the arguments followed the results
- * the request referred to: of ten such calls, the five with the wrong
- * arguments were all put right, and the three right ones stayed right.
+ * Why: Gemini Nano (Chrome 158) chose the right tool but wrote the wrong
+ * arguments for a follow-up such as "can you add one?" after a card was asked
+ * about. With thinking, its notes read "one" as "any card"; without, it wrote a
+ * card of its own. Rewritten apart, the arguments followed the card the
+ * conversation was about: of 36 such calls without thinking, 21 right became
+ * 29, and none of the right ones broke. The evidence holds the replies as well
+ * as the results: a card answered from memory, with no lookup, is only there.
  */
 import type { ModelMessage, Tool } from "@tanstack/ai"
 import { contentText } from "./messages.js"
 
 /**
- * The evidence for a call's arguments: each earlier tool result after the
- * user request it answered, then the latest request. Any tool, any result.
+ * The evidence for a call's arguments: the conversation's words (the user's
+ * messages, the assistant's replies) and its tool results, in order, then the
+ * latest request. Any tool, any result. Not the tool calls themselves: their
+ * arguments are what's being written.
  */
 export function argumentEvidence(messages: ReadonlyArray<ModelMessage>) {
   const names = new Map<string, string>()
-  let asked = ""
   let latest = ""
-  const pairs: Array<string> = []
+  const lines: Array<string> = []
   for (const m of messages) {
     if (m.role === "user") {
-      asked = contentText(m.content)
-      latest = asked
+      latest = contentText(m.content)
+      lines.push(`User: ${JSON.stringify(latest)}`)
     } else if (m.role === "assistant") {
       for (const call of m.toolCalls ?? [])
         names.set(call.id, call.function.name)
+      const text = contentText(m.content).trim()
+      if (text) lines.push(`Assistant: ${JSON.stringify(text)}`)
     } else if (m.role === "tool") {
       const name = names.get(m.toolCallId ?? "") ?? "The tool"
-      const value =
+      lines.push(
         m.error !== undefined
-          ? `failed: ${m.error}`
-          : `returned: ${contentText(m.content)}`
-      pairs.push(`Request: ${JSON.stringify(asked)}\n${name} ${value}`)
+          ? `${name} failed: ${m.error}`
+          : `${name} returned: ${contentText(m.content)}`
+      )
     }
   }
-  return `${pairs.length ? `Earlier tool results, each after the request it answered:\n\n${pairs.join("\n\n")}\n\n` : ""}Latest request: ${JSON.stringify(latest)}`
+  return `The conversation so far:\n\n${lines.join("\n")}\n\nLatest request: ${JSON.stringify(latest)}`
 }
 
 /** The ask for a call's arguments: the evidence, the tool and its schema. */
