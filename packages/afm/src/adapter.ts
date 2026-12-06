@@ -187,8 +187,6 @@ type Thread = {
     prompts: number
     message: string | undefined
   }
-  /** Whether this turn's notes at its message were refused (the session ends with the turn). */
-  unthought?: boolean
   /** Calls waiting for results whose control tokens came out: their arguments as `chat()` got them, by call id. */
   repaired: Map<string, string>
   /**
@@ -695,6 +693,28 @@ export class AfmTextAdapter extends BaseTextAdapter<
     return thread
   }
 
+  /** Moves a thread to a new native session holding `messages`, and ends the one it had. */
+  private async renew(
+    thread: Thread,
+    options: TextOptions<AfmTextModelOptions>,
+    messages: Array<NativeMessage>
+  ) {
+    const fresh = await this.open(
+      options,
+      offeredTools(options),
+      thread.settings,
+      messages
+    )
+    this.queues.delete(thread.sessionId)
+    thread.queue = undefined
+    void this.native
+      .deleteSession({ sessionId: thread.sessionId })
+      .catch(() => undefined)
+    thread.sessionId = fresh.sessionId
+    thread.turn = 0
+    thread.written = ""
+  }
+
   /**
    * The step's thread, and what it sends: the results of the tool calls its
    * response waits on, a new prompt to its session, or (for a conversation the
@@ -1055,12 +1075,21 @@ export class AfmTextAdapter extends BaseTextAdapter<
                 )
         } catch (error) {
           // Notes the guardrails refused, or a schema's answer cut off by the budget: the step goes on without
-          // them, as one without thinking. What the failed ask left in the session isn't known, so the session
-          // ends with the turn, and the next turn's reads the conversation as chat() has it.
+          // them, as one without thinking, in a new session that holds the conversation as chat() has it. Asked
+          // in the session the notes failed in, the reply to a cut-off schema's answer wrote the schema out as
+          // its text (AFM 3 Core Advanced, a Mac: 5 times in 5), and once went on until the context was full.
           const code = (error as { code?: unknown }).code
           if (code !== "guardrailViolation" && code !== "length") throw error
           thread.thought = undefined
-          thread.unthought = true
+          await this.renew(
+            thread,
+            options,
+            toNativeMessages(
+              options.messages.at(-1)?.role === "user"
+                ? options.messages.slice(0, -1)
+                : options.messages
+            )
+          )
           await respond(step.prompt ?? "", max, toolCallingModeOf(options))
         }
       }
@@ -1207,9 +1236,7 @@ export class AfmTextAdapter extends BaseTextAdapter<
           // back, or a rewrite that fails, end the session: the next turn's reads the conversation as chat()
           // has it, without them.
           const { prompts = 0, message } = thread.thought ?? {}
-          // Notes that were refused (see the notes at a message) end the session too.
-          let ends = thread.unthought
-          thread.unthought = false
+          let ends = false
           const outputs = Object.fromEntries(thread.handed)
           const handedSome = thread.handed.size > 0
           thread.thought = undefined

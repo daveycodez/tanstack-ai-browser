@@ -1758,28 +1758,64 @@ test("before iOS/macOS 27 the notes at a message aren't a schema's answer, and n
   )
 })
 
-test("notes at a message the guardrails refuse (iOS/macOS 27): the step replies without them, and the session ends with the turn", async () => {
-  const editing = new EditingNative()
-  editing.replies = [
-    [{ type: "error", code: "guardrailViolation", message: "Blocked" }],
-    REPLY
-  ]
-  const adapter = afmText({ native: editing })
-  const chunks = await run(adapter, high)
-  assert.equal(reasoningIn(chunks), "")
-  assert.equal(textIn(chunks), "Hello there")
-  assert.equal(chunks.at(-1)?.type, "RUN_FINISHED")
-  const [draft, reply] = editing.named("respond") as Array<
-    Respond & { schema?: unknown }
-  >
-  assert.deepEqual(draft.schema, thinkingSchema)
-  // The reply is asked for as a step without thinking asks for it.
-  assert.equal(reply.prompt, "Weather in Paris?")
-  assert.equal(reply.schema, undefined)
-  assert.equal(reply.options.toolCallingMode, undefined)
-  assert.equal(editing.named("rewriteTurn").length, 0)
-  assert.equal(editing.named("deleteSession").length, 1)
-})
+for (const code of ["guardrailViolation", "length"]) {
+  test(`notes at a message that fail (${code}, iOS/macOS 27): the step replies without them from a new session, and the next turn goes on in it`, async () => {
+    const editing = new EditingNative()
+    editing.replies = [
+      [{ type: "error", code, message: "Failed" }],
+      REPLY,
+      [{ type: "done", text: "Tomorrow now." }],
+      [{ type: "done", text: "Rain." }]
+    ]
+    const adapter = afmText({ native: editing })
+    const chunks = await run(adapter, high)
+    assert.equal(reasoningIn(chunks), "")
+    assert.equal(textIn(chunks), "Hello there")
+    assert.equal(chunks.at(-1)?.type, "RUN_FINISHED")
+    const [draft, reply] = editing.named("respond") as Array<
+      Respond & { schema?: unknown }
+    >
+    assert.deepEqual(draft.schema, thinkingSchema)
+    // The reply is asked for as a step without thinking asks for it, in a session the failed ask isn't in:
+    // asked in the same one, the reply to a cut-off schema's answer wrote the schema out as its text.
+    assert.equal(reply.prompt, "Weather in Paris?")
+    assert.equal(reply.schema, undefined)
+    assert.equal(reply.options.toolCallingMode, undefined)
+    assert.notEqual(reply.sessionId, draft.sessionId)
+    assert.equal(reply.turn, 1)
+    const sessions = editing.named("createSession") as Array<{
+      sessionId: string
+      messages: Array<unknown>
+    }>
+    assert.deepEqual(
+      sessions.map((session) => session.sessionId),
+      [draft.sessionId, reply.sessionId]
+    )
+    assert.deepEqual(sessions[1].messages, [], "the conversation before it")
+    assert.deepEqual(
+      (editing.named("deleteSession") as Array<{ sessionId: string }>).map(
+        (session) => session.sessionId
+      ),
+      [draft.sessionId],
+      "the session the notes failed in ends"
+    )
+    assert.equal(editing.named("rewriteTurn").length, 0)
+    // The new session is the thread's: the next message goes to it.
+    await run(adapter, {
+      ...high,
+      messages: [
+        ...asked,
+        { role: "assistant", content: "Hello there" },
+        user("And tomorrow?")
+      ]
+    })
+    assert.equal(editing.named("createSession").length, 2)
+    assert.equal(
+      (editing.named("respond") as Array<Respond>)[2].sessionId,
+      reply.sessionId
+    )
+  })
+}
 
 test("with trimThinking false the turn's notes stay in the session: no rewrite, and the next turn goes on in it", async () => {
   const editing = new EditingNative()
