@@ -235,6 +235,17 @@ export const keptReply = (message: string | undefined) =>
 export const REPLY_PROMPT = "Now reply."
 
 /**
+ * The ask for a session made from a conversation that ends in a tool's results, where there's no message to prompt
+ * it with. On AFM 3 Core Advanced (a Mac on macOS 27.2), 8 runs each of a lookup's result, an add's result and a
+ * lookup that should chain to an add, with no system prompt and with an app's: prompted with nothing, it replied
+ * well in 30 of 48 (to the add's result without a system prompt, "It seems like your message might be incomplete"
+ * and the like in 6 of 8); with this, 40 of 48. Without the brackets ("Now reply.", `REPLY_PROMPT`), 22 of 48: it
+ * repeated the earlier lookup instead of the add 8 of 8, and made the chained call 0 of 8 ("I am a foundation model
+ * developed by Apple." in 3). The 8 misses are the chain under the app's system prompt, which none of them made.
+ */
+export const RESULTS_REPLY_PROMPT = "(Now reply.)"
+
+/**
  * A tool's output with the notes about it after it, as the waiting response
  * gets the last result of a step that thinks. From iOS/macOS 27 (`edits`) the
  * label says the notes are a plan: under a bare "Notes:", AFM 3 Core Advanced

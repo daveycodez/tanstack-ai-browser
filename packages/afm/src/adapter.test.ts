@@ -13,6 +13,7 @@ import {
   draftPrompt,
   keptReply,
   REPLY_PROMPT,
+  RESULTS_REPLY_PROMPT,
   thinkingIn,
   thinkingSchema,
   thoughtsPrompt
@@ -421,7 +422,7 @@ test("each step's RUN_FINISHED carries its own pass's tokens, as an OpenAI-style
   assert.equal(answer.completionTokens, 51)
 })
 
-test("parallel calls are one step; results for only some of them start a new session from the messages", async () => {
+test("parallel calls are one step; results for only some of them start a new session from the messages, asked to reply", async () => {
   const calls = [
     { id: "a", name: "get_weather", arguments: '{"city": "Tokyo"}' },
     { id: "b", name: "get_weather", arguments: '{"city": "London"}' }
@@ -455,7 +456,46 @@ test("parallel calls are one step; results for only some of them start a new ses
     { role: "assistant", text: "", toolCalls: calls },
     { role: "tool", toolCallId: "a", name: "get_weather", text: "20" }
   ])
-  assert.equal(native.named("respond")[1].prompt, "")
+  assert.equal(native.named("respond")[1].prompt, RESULTS_REPLY_PROMPT)
+})
+
+test("a new adapter asks a conversation that ends in a tool's result for its reply", async () => {
+  assert.equal(RESULTS_REPLY_PROMPT, "(Now reply.)")
+  native.replies = [[{ type: "done", text: "Sunny in Paris." }]]
+  const messages = [
+    user("Weather in Paris?"),
+    {
+      role: "assistant",
+      content: null,
+      toolCalls: [
+        {
+          id: "call-1",
+          type: "function",
+          function: { name: "get_weather", arguments: '{"city": "Paris"}' }
+        }
+      ]
+    },
+    { role: "tool", toolCallId: "call-1", content: '{"temperature": 21}' }
+  ]
+  await run(afmText({ native }), { tools: [weather], messages })
+  assert.equal(native.named("submitToolResult").length, 0)
+  assert.deepEqual(native.named("createSession")[0].messages, [
+    { role: "user", text: "Weather in Paris?" },
+    {
+      role: "assistant",
+      text: "",
+      toolCalls: [
+        { id: "call-1", name: "get_weather", arguments: '{"city": "Paris"}' }
+      ]
+    },
+    {
+      role: "tool",
+      toolCallId: "call-1",
+      name: "get_weather",
+      text: '{"temperature": 21}'
+    }
+  ])
+  assert.equal(native.named("respond")[0].prompt, RESULTS_REPLY_PROMPT)
 })
 
 test("a thread's next message prompts its kept session with only that message", async () => {

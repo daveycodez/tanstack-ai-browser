@@ -62,6 +62,7 @@ import {
   draftPrompt,
   keptReply,
   REPLY_PROMPT,
+  RESULTS_REPLY_PROMPT,
   thinkingIn,
   thinkingSchema,
   thoughtsPrompt
@@ -232,6 +233,15 @@ const toolCallingModeOf = (options: TextOptions<AfmTextModelOptions>) =>
   options.toolChoice === "required" || typeof options.toolChoice === "object"
     ? ("required" as const)
     : undefined
+
+/** What a step without notes prompts its session with: its message, or `RESULTS_REPLY_PROMPT` after a tool's results. */
+const askOf = (
+  options: TextOptions<AfmTextModelOptions>,
+  prompt: string | undefined
+) =>
+  !prompt && options.messages.at(-1)?.role === "tool"
+    ? RESULTS_REPLY_PROMPT
+    : (prompt ?? "")
 
 /** The session's instructions: the caller's system prompts, as given (when to call tools is the caller's to say). */
 const instructionsOf = (options: TextOptions<AfmTextModelOptions>) =>
@@ -1130,7 +1140,11 @@ export class AfmTextAdapter extends BaseTextAdapter<
           })
         }
       } else if (!thinking) {
-        await respond(step.prompt ?? "", max, toolCallingModeOf(options))
+        await respond(
+          askOf(options, step.prompt),
+          max,
+          toolCallingModeOf(options)
+        )
       } else {
         message = step.prompt || undefined
         thread.thought = { prompts: 0, message }
@@ -1194,7 +1208,11 @@ export class AfmTextAdapter extends BaseTextAdapter<
                 : options.messages
             )
           )
-          await respond(step.prompt ?? "", left, toolCallingModeOf(options))
+          await respond(
+            askOf(options, step.prompt),
+            left,
+            toolCallingModeOf(options)
+          )
         }
       }
       if (drafted?.type === "toolCalls") {
