@@ -4218,6 +4218,11 @@ test("a schema's notes cut off at their cap count against maximumResponseTokens:
   })
   assert.equal(out.at(-1)?.type, "RUN_FINISHED")
   assert.equal(out.at(-1)?.finishReason, "length")
+  assert.equal(
+    (out.at(-1)?.usage as Record<string, unknown>).completionTokens,
+    10,
+    "the notes' cap, as used"
+  )
   assert.equal(editing.named("respond").length, 1)
   assert.equal(editing.named("createSession").length, 1)
   assert.equal(editing.named("deleteSession").length, 1)
@@ -4233,6 +4238,11 @@ test("a schema's notes cut off at their cap count against maximumResponseTokens:
   const responds = editing.named("respond") as Array<Respond>
   assert.equal(responds[0].options.maximumResponseTokens, 4)
   assert.equal(responds[1].options.maximumResponseTokens, 6)
+  // The step's usage holds the cut-off notes too: their cap, as reasoning tokens, said to be an estimate.
+  const usage = replied.at(-1)?.usage as Record<string, unknown>
+  assert.equal(usage.completionTokens, 7)
+  assert.deepEqual(usage.completionTokensDetails, { reasoningTokens: 4 })
+  assert.deepEqual(usage.providerUsageDetails, { estimated: true })
 })
 
 /** A native side whose `createSession` waits, from the `from`th call on, until `release()`. */
@@ -4299,4 +4309,66 @@ test("destroy() while a session is being made ends the stream with an error: the
     slow.named("deleteSession").some((d) => d.sessionId === late.sessionId)
   )
   assert.equal(slow.listeners, 0)
+})
+
+test("destroy() after a stream's first event ends it with an error: no session is made and no response asked, for a chat and a structured answer", async () => {
+  for (const start of [
+    (adapter: ReturnType<typeof afmText>) =>
+      adapter.chatStream(chatOptions())[Symbol.asyncIterator](),
+    (adapter: ReturnType<typeof afmText>) =>
+      adapter
+        .structuredOutputStream({
+          chatOptions: chatOptions(),
+          outputSchema: CITY
+        } as never)
+        [Symbol.asyncIterator]()
+  ]) {
+    const native = new EditingNative()
+    const adapter = afmText({ native })
+    const stream = start(adapter)
+    const first = await stream.next()
+    assert.equal((first.value as Chunk).type, "RUN_STARTED")
+    await adapter.destroy()
+    const rest: Array<Chunk> = []
+    await within(
+      (async () => {
+        for (
+          let next = await stream.next();
+          !next.done;
+          next = await stream.next()
+        )
+          rest.push(next.value as Chunk)
+      })()
+    )
+    assert.equal(rest.at(-1)?.type, "RUN_ERROR")
+    assert.equal(rest.at(-1)?.code, "closed")
+    assert.equal(native.named("createSession").length, 0)
+    assert.equal(native.named("respond").length, 0)
+  }
+})
+
+test("destroy() while a structured answer asks what the native side can do ends the stream with an error, and no response is asked", async () => {
+  let asked: () => void = noop
+  let release: () => void = noop
+  const entered = new Promise<void>((resolve) => (asked = resolve))
+  const gate = new Promise<void>((resolve) => (release = resolve))
+  class AskingNative extends EditingNative {
+    override async availability(options?: Record<string, unknown>) {
+      const answer = await super.availability(options)
+      asked()
+      await gate
+      return answer
+    }
+  }
+  const native = new AskingNative()
+  native.replies = [NOTES, ANSWER]
+  const adapter = afmText({ native })
+  const stream = structured(adapter, high)
+  await entered
+  await adapter.destroy()
+  release()
+  const chunks = await within(stream)
+  assert.equal(chunks.at(-1)?.type, "RUN_ERROR")
+  assert.equal(chunks.at(-1)?.code, "closed")
+  assert.equal(native.named("respond").length, 0)
 })

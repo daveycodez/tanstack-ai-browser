@@ -871,6 +871,8 @@ export class AfmTextAdapter extends BaseTextAdapter<
     const model = this.model
     const signal = signalOf(options)
     const timestamp = () => Date.now()
+    // Before the first event: a `destroy()` while the caller holds that event ends this step too (`alive`).
+    const since = this.destroyed
     yield {
       type: EventType.RUN_STARTED,
       runId,
@@ -887,7 +889,7 @@ export class AfmTextAdapter extends BaseTextAdapter<
     try {
       // A stopped request starts no native work (and one stopped meanwhile ends here).
       signal?.throwIfAborted()
-      const since = this.destroyed
+      this.alive(since)
       step = await this.begin(options)
       signal?.throwIfAborted()
       const { thread, keys, key } = step
@@ -1169,8 +1171,15 @@ export class AfmTextAdapter extends BaseTextAdapter<
             max === undefined
               ? undefined
               : max - (code === "length" ? (draftTokens ?? 0) : 0)
+          // The step's usage counts them too, as reasoning tokens: an estimate, the cap they reached.
+          if (code === "length" && draftTokens !== undefined)
+            draftUsage = {
+              inputTokens: 0,
+              outputTokens: draftTokens,
+              estimated: true
+            }
           if (left !== undefined && left <= 0) {
-            yield* cutOff(undefined)
+            yield* cutOff(draftUsage)
             return
           }
           thread.thought = undefined
@@ -1420,6 +1429,8 @@ export class AfmTextAdapter extends BaseTextAdapter<
     const { threadId } = chatOptions
     const messageId = nextId("msg")
     const model = this.model
+    // Before the first event, as in `chatStream`.
+    const since = this.destroyed
     yield {
       type: EventType.RUN_STARTED,
       runId,
@@ -1430,7 +1441,7 @@ export class AfmTextAdapter extends BaseTextAdapter<
     let result: StructuredOutputResult<unknown>
     try {
       // With reasoning, the working notes come first, as reasoning events.
-      result = yield* this.answerStructured(options)
+      result = yield* this.answerStructured(options, since)
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error)
       const own = (error as { code?: unknown } | undefined)?.code
@@ -1517,11 +1528,14 @@ export class AfmTextAdapter extends BaseTextAdapter<
    * answer's own and has no tools.
    */
   private async *answerStructured(
-    options: StructuredOutputOptions<AfmTextModelOptions>
+    options: StructuredOutputOptions<AfmTextModelOptions>,
+    // The `destroy()` count the step began at (`alive`): the caller's, where it gave an event out first.
+    since = this.destroyed
   ): AsyncGenerator<AdapterYieldChunk, StructuredOutputResult<unknown>> {
     const { chatOptions, outputSchema } = options
     const signal = signalOf(chatOptions)
     signal?.throwIfAborted()
+    this.alive(since)
     await this.listen()
     const model = this.model
     const last = chatOptions.messages.at(-1)
@@ -1544,6 +1558,7 @@ export class AfmTextAdapter extends BaseTextAdapter<
         tokens: number | undefined,
         schema?: ReturnType<typeof toNativeSchema>
       ) => {
+        this.alive(since)
         const queue = new EventQueue()
         thread.turn += 1
         thread.queue = queue
@@ -1689,6 +1704,7 @@ export class AfmTextAdapter extends BaseTextAdapter<
         underLabel(whole) !== whole
       ) {
         whole = underLabel(whole)
+        this.alive(since)
         ended = await this.reasked(
           chatOptions,
           earlier,

@@ -215,23 +215,43 @@ export async function run({
 const CONTEXT_FULL =
   /context (size|window)|maximum allowed is|exceeds the (maximum|max)|too many tokens/i
 
-type Call = { name: string; args: string; output?: unknown }
+/**
+ * A tool call. `at` is where it stands among the turn's parts, and `done` where its
+ * result does: a call made in a later model step stands after that result, and one
+ * made in the same step (a parallel batch) before it.
+ */
+type Call = {
+  name: string
+  args: string
+  output?: unknown
+  at: number
+  done?: number
+}
 
 /** A turn's messages as markdown, its answer, and its tool calls. */
 function describe(messages: Array<UIMessage>) {
   const body: Array<string> = []
   const calls: Array<Call> = []
+  const byId = new Map<string, Call>()
   let answer = ""
+  let at = 0
   for (const message of messages) {
     for (const part of message.parts) {
-      if (part.type === "thinking") {
+      at += 1
+      if (part.type === "tool-result") {
+        const call = byId.get(part.toolCallId)
+        if (call) call.done ??= at
+      } else if (part.type === "thinking") {
         body.push("**Notes:**", "", quote(part.content), "")
       } else if (part.type === "tool-call") {
-        calls.push({
+        const call: Call = {
           name: part.name,
           args: part.arguments,
-          output: part.output
-        })
+          output: part.output,
+          at
+        }
+        calls.push(call)
+        byId.set(part.id, call)
         const output = JSON.stringify(part.output ?? "")
         body.push(
           `**Tool:** \`${part.name}\` \`${part.arguments}\` → ${output.slice(0, 160)}${output.length > 160 ? "…" : ""}`,
@@ -255,15 +275,17 @@ function check(
   located?: boolean
 ) {
   const problems: Array<string> = []
-  // The user's own place comes from the location tool: its answer, then the weather for it.
+  // The user's own place comes from the location tool: its answer, then, in a later step, the weather for it.
+  // A weather call in the same step as the location call named its city before the location was known.
   if (located) {
-    const found = calls.findIndex(
-      (call) => call.name === LOCATION_TOOL && !!call.output
+    const found = calls.find(
+      (call) =>
+        call.name === LOCATION_TOOL && !!call.output && call.done !== undefined
     )
-    const looked = calls.findIndex((call) => call.name === WEATHER_TOOL)
-    if (found < 0) problems.push("no location lookup")
-    else if (looked >= 0 && looked < found)
-      problems.push("weather before the location")
+    const looked = calls.find((call) => call.name === WEATHER_TOOL)
+    if (!found) problems.push("no location lookup")
+    else if (looked && looked.at < found.done!)
+      problems.push("weather before the location's answer")
   }
   // The weather looked up must be for each place asked about, and only those, every time.
   const places = calls
