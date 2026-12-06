@@ -613,9 +613,26 @@ export class AfmTextAdapter extends BaseTextAdapter<
     for (const thread of all) this.close(thread)
     this.threads.clear()
     this.paused.clear()
+    this.destroyed += 1
     const listening = this.listening
     this.listening = undefined
     await listening?.then((handle) => handle.remove()).catch(() => undefined)
+  }
+
+  /**
+   * How many times `destroy()` has run. A step that began before the last one
+   * is over: a session it was still making ends as soon as it's made, and no
+   * response is asked of any session of its own (`alive`). Nothing would hear
+   * the response, and its stream would never end.
+   */
+  private destroyed = 0
+
+  /** Fails, as a closed session's response does, for a step that began before `destroy()` ran (`since`). */
+  private alive(since: number) {
+    if (this.destroyed !== since)
+      throw Object.assign(new Error("The session was closed"), {
+        code: "closed"
+      })
   }
 
   /** Routes the native events to their thread's response. Listens once, until `destroy()`. */
@@ -675,6 +692,7 @@ export class AfmTextAdapter extends BaseTextAdapter<
       busy: true
     }
     const instructions = instructionsOf(options)
+    const since = this.destroyed
     await this.native.createSession({
       sessionId: thread.sessionId,
       ...(instructions && { instructions }),
@@ -691,6 +709,13 @@ export class AfmTextAdapter extends BaseTextAdapter<
         guardrails: this.guardrailsOf(options)
       })
     })
+    // A session made while `destroy()` ran isn't one it ended: it ends here.
+    if (this.destroyed !== since) {
+      void this.native
+        .deleteSession({ sessionId: thread.sessionId })
+        .catch(() => undefined)
+      this.alive(since)
+    }
     return thread
   }
 
@@ -842,9 +867,10 @@ export class AfmTextAdapter extends BaseTextAdapter<
     try {
       // A stopped request starts no native work (and one stopped meanwhile ends here).
       signal?.throwIfAborted()
+      const since = this.destroyed
       step = await this.begin(options)
       signal?.throwIfAborted()
-      const { thread, keys } = step
+      const { thread, keys, key } = step
       // A thinking step's draft: its tokens, and a tool call it ended with, read first below.
       let draftUsage: NativeUsage | undefined
       let first: NativeEvent | undefined
@@ -860,6 +886,7 @@ export class AfmTextAdapter extends BaseTextAdapter<
         toolCallingMode: "required" | "disallowed" | undefined,
         schema?: NativeGenerationSchema
       ) => {
+        this.alive(since)
         const queue = new EventQueue()
         thread.turn += 1
         thread.written = ""
@@ -988,12 +1015,37 @@ export class AfmTextAdapter extends BaseTextAdapter<
       const takes = thinking ? await this.editsTranscript() : false
       let drafted: Drafted | undefined
       let message: string | undefined
+      // Notes that used the cap up leave no reply. Their session holds the draft's prompt and the notes, and no
+      // reply to take them out around: it ends, as a failed step's does, and the next step starts anew.
+      const cutOff = (
+        used: NativeUsage | undefined
+      ): Array<AdapterYieldChunk> => {
+        this.close(thread)
+        if (this.threads.get(key) === thread) this.threads.delete(key)
+        if (this.paused.get(key) === thread) this.paused.delete(key)
+        discarded = true
+        const usage = usageOf(used)
+        return [
+          {
+            type: EventType.RUN_FINISHED,
+            runId,
+            threadId,
+            model,
+            timestamp: timestamp(),
+            finishReason: "length",
+            ...(usage && { usage })
+          }
+        ]
+      }
       if (step.results) {
         // Notes about a tool's results are drafted in a session of their own, holding the conversation so far,
         // and handed to the waiting response after the last result: it goes on from the results and the notes
         // as it would from the results alone, and can still make another call (see reasoning.ts).
+        //
+        // With `maximumResponseTokens` the step writes no notes: the waiting response keeps the cap it started
+        // with, which can't be changed now, and the notes would be written on top of it.
         let after = ""
-        if (thinking) {
+        if (thinking && max === undefined) {
           const side = await this.open(
             options,
             offeredTools(options),
@@ -1001,6 +1053,7 @@ export class AfmTextAdapter extends BaseTextAdapter<
             toNativeMessages(options.messages)
           )
           try {
+            this.alive(since)
             const queue = new EventQueue()
             side.turn = 1
             side.queue = queue
@@ -1028,6 +1081,11 @@ export class AfmTextAdapter extends BaseTextAdapter<
             const ended = yield* readNotes(queue)
             draftUsage = ended.usage
             if (ended.type === "done") after = handed(notes)
+          } catch (error) {
+            // Notes the guardrails refused, or cut off: the waiting response gets the results alone, and replies
+            // under its own guardrails. The tool has run, and its result isn't lost with the notes.
+            const code = (error as { code?: unknown }).code
+            if (code !== "guardrailViolation" && code !== "length") throw error
           } finally {
             this.close(side)
           }
@@ -1036,6 +1094,7 @@ export class AfmTextAdapter extends BaseTextAdapter<
           const callId = result.toolCallId as string
           const output = contentText(result.content)
           const notesAfter = after && index === step.results.length - 1
+          this.alive(since)
           thread.waiting.delete(callId)
           if (notesAfter) thread.handed.set(callId, output)
           await this.native.submitToolResult({
@@ -1079,8 +1138,19 @@ export class AfmTextAdapter extends BaseTextAdapter<
           // them, as one without thinking, in a new session that holds the conversation as chat() has it. Asked
           // in the session the notes failed in, the reply to a cut-off schema's answer wrote the schema out as
           // its text (AFM 3 Core Advanced, a Mac: 5 times in 5), and once went on until the context was full.
+          //
+          // A cut-off answer used its cap, which counts against `maximumResponseTokens` like any notes. (The
+          // error carries no token counts, and a refusal's are counted as none.)
           const code = (error as { code?: unknown }).code
           if (code !== "guardrailViolation" && code !== "length") throw error
+          const left =
+            max === undefined
+              ? undefined
+              : max - (code === "length" ? (draftTokens ?? 0) : 0)
+          if (left !== undefined && left <= 0) {
+            yield* cutOff(undefined)
+            return
+          }
           thread.thought = undefined
           await this.renew(
             thread,
@@ -1091,7 +1161,7 @@ export class AfmTextAdapter extends BaseTextAdapter<
                 : options.messages
             )
           )
-          await respond(step.prompt ?? "", max, toolCallingModeOf(options))
+          await respond(step.prompt ?? "", left, toolCallingModeOf(options))
         }
       }
       if (drafted?.type === "toolCalls") {
@@ -1104,23 +1174,7 @@ export class AfmTextAdapter extends BaseTextAdapter<
             ? undefined
             : max - (drafted.usage?.outputTokens ?? 0)
         if (left !== undefined && left <= 0) {
-          // Notes that used the cap up leave no reply. Their session holds the draft's instruction and the notes,
-          // and no reply to take them out around: it ends, as a failed step's does, and the next step starts anew.
-          this.close(thread)
-          if (this.threads.get(step.key) === thread)
-            this.threads.delete(step.key)
-          if (this.paused.get(step.key) === thread) this.paused.delete(step.key)
-          discarded = true
-          const usage = usageOf(drafted.usage)
-          yield {
-            type: EventType.RUN_FINISHED,
-            runId,
-            threadId,
-            model,
-            timestamp: timestamp(),
-            finishReason: "length",
-            ...(usage && { usage })
-          }
+          yield* cutOff(drafted.usage)
           return
         }
         // The notes stay in the session as its own turn, and the reply is asked for after them. Taken out and

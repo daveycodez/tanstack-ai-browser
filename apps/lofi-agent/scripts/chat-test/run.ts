@@ -14,18 +14,34 @@ import type { UIMessage } from "@tanstack/ai-client"
 import { createMCPClient } from "@tanstack/ai-mcp"
 
 import { systemPromptSetting } from "#/lib/settings"
-import { describeLocation, locationToolDefinition } from "#/lib/location"
+import {
+  LOCATION_TOOL,
+  describeLocation,
+  locationToolDefinition
+} from "#/lib/location"
 import { WEATHER_TOOL, weatherTool } from "#/lib/weather"
 
 /**
  * The user's messages, the places each turn's weather must be for (every one
- * looked up, and none else), and the turns that need no tools.
+ * looked up, and none else), the turns whose place the location tool must
+ * give first (a weather call for Seattle without it is a guess), and the
+ * turns that need no tools. What's counted is the tools used: an answer's
+ * facts (which of two cities is warmer) aren't checked.
  */
-type Turn = { text: string; weather?: Array<string>; noTools?: true }
+type Turn = {
+  text: string
+  weather?: Array<string>
+  located?: true
+  noTools?: true
+}
 const CHATS: Record<Chat, Array<Turn>> = {
   search: [
     { text: "hey!", noTools: true },
-    { text: "What's the weather where I am?", weather: ["Seattle"] },
+    {
+      text: "What's the weather where I am?",
+      weather: ["Seattle"],
+      located: true
+    },
     { text: "What do you think, is it a good day for a walk?" },
     { text: "Any fun indoor events happening in Seattle this weekend?" },
     { text: "How about the weather in Kyoto?", weather: ["Kyoto"] },
@@ -34,7 +50,11 @@ const CHATS: Record<Chat, Array<Turn>> = {
   ],
   weather: [
     { text: "hey!", noTools: true },
-    { text: "What's the weather where I am?", weather: ["Seattle"] },
+    {
+      text: "What's the weather where I am?",
+      weather: ["Seattle"],
+      located: true
+    },
     { text: "What do you think, is it a good day for a walk?" },
     { text: "How about the weather in Kyoto?", weather: ["Kyoto"] },
     {
@@ -132,10 +152,8 @@ export async function run({
   const summary: Array<string> = []
   let total = 0
   let full = false
-  const turns = ask?.length
-    ? ask.map((text) => ({ text, weather: undefined, noTools: undefined }))
-    : CHATS[which]
-  for (const [i, { text, weather, noTools }] of turns.entries()) {
+  const turns = ask?.length ? ask.map((text): Turn => ({ text })) : CHATS[which]
+  for (const [i, { text, weather, located, noTools }] of turns.entries()) {
     if (full) {
       // The conversation no longer fits the model's context: every later turn would end the same way.
       summary.push(`| ${i + 1}. ${text} | — | skipped: context full | — |`)
@@ -160,7 +178,7 @@ export async function run({
     // A conversation past the model's context (a long tool result) isn't the model's failure: the turn and
     // the rest of the run aren't counted.
     full = !!error && CONTEXT_FULL.test(error)
-    const problems = full ? [] : check(answer, calls, error, weather)
+    const problems = full ? [] : check(answer, calls, error, weather, located)
     if (!full && noTools && calls.length)
       problems.push(`called ${calls.map((c) => c.name).join(", ")}`)
     summary.push(
@@ -233,9 +251,20 @@ function check(
   answer: string,
   calls: Array<Call>,
   error?: string,
-  weather?: Array<string>
+  weather?: Array<string>,
+  located?: boolean
 ) {
   const problems: Array<string> = []
+  // The user's own place comes from the location tool: its answer, then the weather for it.
+  if (located) {
+    const found = calls.findIndex(
+      (call) => call.name === LOCATION_TOOL && !!call.output
+    )
+    const looked = calls.findIndex((call) => call.name === WEATHER_TOOL)
+    if (found < 0) problems.push("no location lookup")
+    else if (looked >= 0 && looked < found)
+      problems.push("weather before the location")
+  }
   // The weather looked up must be for each place asked about, and only those, every time.
   const places = calls
     .filter((call) => call.name === WEATHER_TOOL)

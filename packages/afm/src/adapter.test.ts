@@ -4085,3 +4085,177 @@ test("a text answer missing a required property named like an inherited one isn'
   assert.deepEqual(result.data, { constructor: "Kg6" })
   assert.equal(editing.named("respond").length, 3)
 })
+
+test("notes about a tool's results that fail (the guardrails refuse them, or they're cut off) don't fail the step: the waiting response gets the results alone", async () => {
+  for (const code of ["guardrailViolation", "length"]) {
+    const editing = new EditingNative()
+    editing.replies = [
+      NOTES,
+      [{ type: "toolCalls", calls: [WEATHER_CALL] }],
+      [
+        { type: "delta", text: "It is" },
+        { type: "error", code, message: "refused" }
+      ]
+    ]
+    editing.resumes = [[{ type: "done", text: "Sunny, 20 degrees." }]]
+    const adapter = afmText({ native: editing })
+    await run(adapter, { ...high, tools: [weather] })
+    const answered = await run(adapter, {
+      ...high,
+      tools: [weather],
+      messages: withResult
+    })
+    assert.ok(!typesOf(answered).includes("RUN_ERROR"), code)
+    assert.equal(textIn(answered), "Sunny, 20 degrees.")
+    assert.equal(answered.at(-1)?.finishReason, "stop")
+    assert.deepEqual(
+      editing.named("submitToolResult").map((r) => r.output),
+      ['{"temperature":"20C"}'],
+      "the result as the tool gave it, without notes"
+    )
+    const [, side] = editing.named("createSession")
+    assert.deepEqual(
+      editing.named("deleteSession").map((d) => d.sessionId),
+      [side.sessionId],
+      "the notes' session ends, the thread's is kept"
+    )
+    // No notes went in with the result: only the message's prompts are rewritten.
+    assert.equal("outputs" in editing.named("rewriteTurn")[0], false)
+  }
+})
+
+test("with maximumResponseTokens, a step that resumes a waiting response writes no notes: that response keeps the cap it started with", async () => {
+  const editing = new EditingNative()
+  editing.replies = [
+    NOTES,
+    [
+      {
+        type: "toolCalls",
+        calls: [WEATHER_CALL],
+        usage: { inputTokens: 110, outputTokens: 4 }
+      }
+    ]
+  ]
+  editing.resumes = [
+    [
+      {
+        type: "done",
+        text: "Sunny, 20 degrees.",
+        usage: { inputTokens: 160, outputTokens: 5 }
+      }
+    ]
+  ]
+  const adapter = afmText({ native: editing })
+  const capped = { modelOptions: { maximumResponseTokens: 10 } }
+  await run(adapter, { ...high, ...capped, tools: [weather] })
+  const answered = await run(adapter, {
+    ...high,
+    ...capped,
+    tools: [weather],
+    messages: withResult
+  })
+  assert.equal(editing.named("createSession").length, 1, "no notes' session")
+  assert.equal(editing.named("respond").length, 2)
+  assert.ok(!answered.some((c) => c.type.startsWith("REASONING")))
+  assert.equal(textIn(answered), "Sunny, 20 degrees.")
+  assert.equal(
+    (answered.at(-1)?.usage as Record<string, unknown>).completionTokens,
+    5
+  )
+})
+
+test("a schema's notes cut off at their cap count against maximumResponseTokens: the reply gets what's left, or the step ends as cut off", async () => {
+  const cut: Array<Event> = [
+    { type: "error", code: "length", message: "cut off" }
+  ]
+  // The notes' cap is the step's: nothing is left for a reply.
+  let editing = new EditingNative()
+  editing.replies = [cut]
+  const out = await run(afmText({ native: editing }), {
+    ...high,
+    modelOptions: { maximumResponseTokens: 10 }
+  })
+  assert.equal(out.at(-1)?.type, "RUN_FINISHED")
+  assert.equal(out.at(-1)?.finishReason, "length")
+  assert.equal(editing.named("respond").length, 1)
+  assert.equal(editing.named("createSession").length, 1)
+  assert.equal(editing.named("deleteSession").length, 1)
+
+  // A smaller budget leaves the rest of the step's cap to the reply.
+  editing = new EditingNative()
+  editing.replies = [cut, REPLY]
+  const replied = await run(afmText({ native: editing }), {
+    reasoning: { level: "high", summary: true, budgetTokens: 4 },
+    modelOptions: { maximumResponseTokens: 10 }
+  })
+  assert.equal(textIn(replied), "Hello there")
+  const responds = editing.named("respond") as Array<Respond>
+  assert.equal(responds[0].options.maximumResponseTokens, 4)
+  assert.equal(responds[1].options.maximumResponseTokens, 6)
+})
+
+/** A native side whose `createSession` waits, from the `from`th call on, until `release()`. */
+class SlowNative extends EditingNative {
+  from = 1
+  entered: Promise<void>
+  release: () => void = noop
+  private enter: () => void = noop
+  private gate: Promise<void>
+  private made = 0
+  constructor() {
+    super()
+    this.entered = new Promise((resolve) => (this.enter = resolve))
+    this.gate = new Promise((resolve) => (this.release = resolve))
+  }
+  override async createSession(options: Record<string, unknown>) {
+    await super.createSession(options)
+    this.made += 1
+    if (this.made < this.from) return
+    this.enter()
+    await this.gate
+  }
+}
+const within = <T>(promise: Promise<T>, ms = 500) =>
+  Promise.race([
+    promise,
+    new Promise<never>((_, reject) =>
+      setTimeout(() => reject(new Error("the stream stayed pending")), ms)
+    )
+  ])
+
+test("destroy() while a session is being made ends the stream with an error: the late session ends, and no response is asked of it", async () => {
+  // A step's first session.
+  let slow = new SlowNative()
+  let adapter = afmText({ native: slow })
+  let stream = run(adapter)
+  await slow.entered
+  await adapter.destroy()
+  slow.release()
+  let chunks = await within(stream)
+  assert.equal(chunks.at(-1)?.type, "RUN_ERROR")
+  assert.equal(chunks.at(-1)?.code, "closed")
+  assert.equal(slow.named("respond").length, 0)
+  const [made] = slow.named("createSession")
+  assert.ok(
+    slow.named("deleteSession").some((d) => d.sessionId === made.sessionId)
+  )
+
+  // The session that takes a thread's place after notes that failed.
+  slow = new SlowNative()
+  slow.from = 2
+  slow.replies = [[{ type: "error", code: "length", message: "cut off" }]]
+  adapter = afmText({ native: slow })
+  stream = run(adapter, high)
+  await slow.entered
+  await adapter.destroy()
+  slow.release()
+  chunks = await within(stream)
+  assert.equal(chunks.at(-1)?.type, "RUN_ERROR")
+  assert.equal(chunks.at(-1)?.code, "closed")
+  assert.equal(slow.named("respond").length, 1, "only the notes'")
+  const late = slow.named("createSession")[1]
+  assert.ok(
+    slow.named("deleteSession").some((d) => d.sessionId === late.sessionId)
+  )
+  assert.equal(slow.listeners, 0)
+})
