@@ -199,10 +199,13 @@ type Case = {
   /**
    * What a call to one of `tools` must be given: one such call must pass it
    * (a result the eval fixes would read right after a wrong call too). Where
-   * the call is `optional`, every call to one of `tools` must pass it.
+   * the call is `optional`, every call must be to one of `tools` and pass it.
    */
   input?: (input: unknown, name: string) => boolean
-  /** Options of the prompt's first step only (`toolChoice`), as a middleware sets them for one call. */
+  /**
+   * Options of the prompt's first step only (`toolChoice`), as a middleware
+   * sets them for one call. The call that passes must then be that step's.
+   */
   first?: Record<string, unknown>
   /** A tool the model must have called, and had the result of, in an earlier step than that call. */
   after?: string
@@ -546,19 +549,18 @@ export async function runSuite(
         .some(
           (r) => r.kind === "tool" && r.calls.some((call) => call.name === name)
         )
+    // A direct answer, or calls to the case's tools alone, each right: a call to any other tool fails.
     if (c.optional)
       return steps.every(
-        (reply) =>
-          reply.kind !== "tool" ||
-          reply.calls.every(
-            (call) => !c.tools!.includes(call.name) || wanted(call)
-          )
+        (reply) => reply.kind !== "tool" || reply.calls.every(wanted)
       )
+    // A call the first step is told to make (`first`) is that step's: the same call a step later isn't it.
     return steps.some(
       (reply, i) =>
         reply.kind === "tool" &&
         reply.calls.some(wanted) &&
-        (!c.after || called(c.after, i))
+        (!c.after || called(c.after, i)) &&
+        (!c.first || i === 0)
     )
   }
 

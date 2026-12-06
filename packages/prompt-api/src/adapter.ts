@@ -315,9 +315,20 @@ function rescoped(
   )
 }
 
-/** A key as a JSON pointer's token. */
-const pointerToken = (key: string) =>
-  key.replace(/~/g, "~0").replace(/\//g, "~1")
+/**
+ * A key as a token of a JSON pointer in a `$ref`: escaped as a pointer's
+ * (`~0`, `~1`), then as a URI fragment's, which a validator decodes first
+ * (a key `foo%20bar` would otherwise be read as `foo bar`).
+ */
+const pointerToken = (key: string) => {
+  const token = key.replace(/~/g, "~0").replace(/\//g, "~1")
+  try {
+    return encodeURI(token).replace(/#/g, "%23")
+  } catch {
+    // A lone surrogate, which no URI holds: the token as it is.
+    return token
+  }
+}
 
 /** The call in a reply held to `callConstraint(tools)`. */
 function forcedCall(written: string, tools: ReadonlyArray<Tool>): StepCall {
@@ -769,8 +780,10 @@ export class PromptApiTextAdapter extends BaseTextAdapter<
    * new session read what it holds (the system prompt) in this step. A
    * step's `draft` adds its own prompt (the step's messages and the draft's
    * instruction, read by the session's clone) and the notes it wrote, which
-   * are also reported as the reply's reasoning tokens. Nothing where the
-   * browser can't measure.
+   * are also reported as the reply's reasoning tokens. What was `asked`
+   * for a call's arguments (`reasked`) adds its prompt, each time it was
+   * read, and what a new session made for it held (the system prompt, read
+   * again). Nothing where the browser can't measure.
    */
   private async usage(
     session: LanguageModelSession,
@@ -781,20 +794,31 @@ export class PromptApiTextAdapter extends BaseTextAdapter<
     reply: string,
     // The prompt's own options: a schema Chrome writes into the input counts as input.
     promptOptions?: LanguageModelPromptOptions,
-    draft?: { input: LanguageModelInput; notes: string }
+    draft?: { input: LanguageModelInput; notes: string },
+    asked?: { input: LanguageModelInput; times: number; held: number }
   ): Promise<TokenUsage | undefined> {
     try {
-      const [read, written, markers, draftRead, draftWritten] =
+      const [read, written, markers, draftRead, draftWritten, askRead] =
         await Promise.all([
           input ? session.measureContextUsage(input, promptOptions) : 0,
           session.measureContextUsage(reply),
           session.measureContextUsage(""),
           draft ? session.measureContextUsage(draft.input) : 0,
-          draft ? session.measureContextUsage(draft.notes) : 0
+          draft ? session.measureContextUsage(draft.notes) : 0,
+          asked?.times ? session.measureContextUsage(asked.input) : 0
         ])
-      const counts = [held, read, written, markers, draftRead, draftWritten]
+      const asks = asked ? asked.times * askRead + asked.held : 0
+      const counts = [
+        held,
+        read,
+        written,
+        markers,
+        draftRead,
+        draftWritten,
+        asks
+      ]
       if (!counts.every((count) => Number.isFinite(count))) return undefined
-      const promptTokens = held + read + draftRead
+      const promptTokens = held + read + draftRead + asks
       const reasoningTokens = draft ? Math.max(0, draftWritten - markers) : 0
       const completionTokens = Math.max(0, written - markers) + reasoningTokens
       return {
@@ -1215,13 +1239,17 @@ export class PromptApiTextAdapter extends BaseTextAdapter<
       const itself = !step.thinking && !kept
       if (itself) plain = input
       const { fresh } = step
-      const ask = itself
-        ? async () => {
-            const made = await fresh()
-            life.sessions.add(made)
-            return made
-          }
-        : () => this.clone(session, life)
+      // What the asks read, for the step's usage: the prompt each time, and what a new session held.
+      const asks = { times: 0, held: 0 }
+      const ask = async () => {
+        const asker = itself ? await fresh() : await this.clone(session, life)
+        asks.times++
+        if (itself) {
+          life.sessions.add(asker)
+          asks.held += asker.contextUsage
+        }
+        return asker
+      }
       // Tools by prompt: calls are read out of the text. Without tools, or with
       // the browser's own tool use, the text is all text.
       // A call that names its tool but can't be read gets its arguments written (below).
@@ -1303,11 +1331,13 @@ export class PromptApiTextAdapter extends BaseTextAdapter<
           written += piece
           // A call the step must make is JSON, not text: read once it's whole.
           if (!forced) yield* textEvents(reader ? reader.push(piece) : piece)
+          // Counted before a call ends the reply: its piece is one of the step's too.
+          const reached = cap.reached()
           if (!forced && reader?.call) {
             stop.abort()
             break
           }
-          if (cap.reached()) {
+          if (reached) {
             capped = true
             stop.abort()
             break
@@ -1467,7 +1497,8 @@ export class PromptApiTextAdapter extends BaseTextAdapter<
         read,
         written,
         undefined,
-        draft
+        draft,
+        plain && { input: plain, ...asks }
       )
       signal.throwIfAborted()
       yield {

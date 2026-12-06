@@ -2749,8 +2749,8 @@ test("a tool call the draft writes is the step's call: the notes end before it, 
   )
   assert.equal(
     usage?.promptTokens,
-    120 + measured([notesPrompt(asked)]),
-    "the draft's prompt, the message in it"
+    120 + measured([notesPrompt(asked)]) + measured(control.prompts[1].input),
+    "the draft's prompt, the message in it, and the prompt the arguments were asked with"
   )
 })
 
@@ -3139,6 +3139,92 @@ test("a forced call's constraint points a named anchor's reference at its own to
   assert.deepEqual(resolve(constraint, refs[0]), { type: "string" }, refs[0])
   assert.deepEqual(resolve(constraint, refs[1]), { type: "number" }, refs[1])
   assert.doesNotMatch(JSON.stringify(constraint), /\$anchor/)
+})
+
+test("with thinking, the piece that closes the reply's call counts toward maxOutputTokens before the arguments are asked for", async () => {
+  const notes = "Paris it is. "
+  const fence =
+    '```tool_call\n{"name": "get_weather", "arguments": {"city": "Paris"}}\n```'
+  const answer = ['{"name":"get_weather",', '"arguments":', '{"city":"Paris"}}']
+  // One piece of notes and one of reply, of four: two are left for the arguments.
+  control.drafts = [[notes]]
+  control.pieces = [fence]
+  control.answers = [[...answer]]
+  const chunks = await run({
+    ...high,
+    tools: [weather],
+    modelOptions: { maxOutputTokens: 4 }
+  })
+  assert.equal(chunks.at(-1)?.finishReason, "tool_calls")
+  assert.equal(
+    usageOf(chunks.at(-1))?.completionTokens,
+    measured(notes) -
+      measured("") +
+      measured(fence + answer[0] + answer[1]) -
+      measured("")
+  )
+})
+
+test("what the ask for a call's arguments reads counts in the step's prompt tokens: its prompt, and a new session's system prompt", async () => {
+  const fence =
+    '```tool_call\n{"name": "get_weather", "arguments": {"city": "Paris"]}\n```'
+  control.pieces = [fence]
+  control.answer = '{"name":"get_weather","arguments":{"city":"Paris"}}'
+  // A thread's session: the ask is a clone's, which reads its prompt only.
+  const kept = await run({ tools: [weather] })
+  assert.equal(
+    usageOf(kept.at(-1))?.promptTokens,
+    120 +
+      measured(control.prompts[0].input) +
+      measured(control.prompts[1].input)
+  )
+  // No session kept: the ask is a new session's, which reads the system prompt again.
+  control.prompts = []
+  const alone = await run({
+    tools: [weather],
+    threadId: "alone",
+    promptCache: { retention: "none" }
+  })
+  assert.equal(
+    usageOf(alone.at(-1))?.promptTokens,
+    2 * (120 + measured(control.prompts[0].input))
+  )
+})
+
+test("a named anchor's pointer is a URI fragment: a name with a percent sign in it isn't read as another name", async () => {
+  control.answers = [['{"name": "set_label", "arguments": {"label": "x"}}']]
+  await run({
+    tools: [
+      {
+        name: "set_label",
+        description: "",
+        inputSchema: {
+          type: "object",
+          properties: { label: { $ref: "#Text" } },
+          $defs: {
+            "foo%20bar": { $anchor: "Text", type: "string" },
+            "foo bar": { type: "number" },
+            "a/b~c#d": { $anchor: "Other", type: "boolean" }
+          }
+        }
+      }
+    ],
+    toolChoice: { type: "tool", name: "set_label" }
+  })
+  const constraint = control.prompts[0].options.responseConstraint as {
+    properties: { arguments: { properties: { label: { $ref: string } } } }
+  }
+  // As a validator reads it: percent-decoded, then each token unescaped.
+  const resolved = decodeURIComponent(
+    constraint.properties.arguments.properties.label.$ref.slice(2)
+  )
+    .split("/")
+    .map((token) => token.replace(/~1/g, "/").replace(/~0/g, "~"))
+    .reduce<unknown>(
+      (node, key) => (node as Record<string, unknown> | undefined)?.[key],
+      constraint
+    )
+  assert.deepEqual(resolved, { type: "string" })
 })
 
 test("a forced reply that isn't a call fails the step and ends the reply's clone", async () => {

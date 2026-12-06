@@ -183,6 +183,26 @@ test("an optional call must be right too: calculate with other numbers fails, ev
   )
 })
 
+test("a tool the first step is told to call must be called there, and an optional call's turn has no other call", async () => {
+  // Another tool first, the named one only in the next step: the first step wasn't the call it was held to.
+  const late = adapterOf(({ messages }) => {
+    const results = messages.filter((m) => m.role === "tool").length
+    return results === 0
+      ? [call("c", "calculate", { expression: "1+1" })]
+      : results === 1
+        ? [call("t", "get_current_time", { timezone: "Asia/Tokyo" })]
+        : [text("It is 9:52 in Tokyo.")]
+  })
+  assert.equal((await run(late, ["time-named"])).summary.passed, 0)
+  // An unrelated search, then the right number: not a direct answer, nor the calculator.
+  const searched = adapterOf(({ messages }) =>
+    messages.some((m) => m.role === "tool")
+      ? [text("391")]
+      : [call("s", "web_search_exa", { query: "17 times 23" })]
+  )
+  assert.equal((await run(searched, ["math-after-greeting"])).summary.passed, 0)
+})
+
 test("a case's first-step options go to its first step only", async () => {
   const choices = []
   const { summary } = await run(
