@@ -1,3 +1,46 @@
+## 0.3.10 (2026-12-06)
+
+### 🚀 Features
+
+- **evals:** notes=1 logs each run's thinking, a NOTES line after its CASE line ([a6dd548](https://github.com/daveycodez/tanstack-ai-browser/commit/a6dd548))
+- **lofi-agent:** a built-in calculator tool ([9b094f7](https://github.com/daveycodez/tanstack-ai-browser/commit/9b094f7))
+- **prompt-api:** enforce toolChoice required and named tools; eval checks call arguments ([27178a1](https://github.com/daveycodez/tanstack-ai-browser/commit/27178a1))
+- **afm:** trimThinking option to leave a turn's notes in the session ([00c8eb4](https://github.com/daveycodez/tanstack-ai-browser/commit/00c8eb4))
+
+### 🩹 Fixes
+
+- **afm:** no retry of a structured answer after destroy(); a notes-only cutoff's tokens are reasoning ([e45f8f0](https://github.com/daveycodez/tanstack-ai-browser/commit/e45f8f0))
+- **afm:** destroy() after a stream's first event, cut-off notes in the usage; weather scored by model step ([648ea81](https://github.com/daveycodez/tanstack-ai-browser/commit/648ea81))
+- **afm:** the message once, after the notes; the notes' schema out of the prompt ([5523505](https://github.com/daveycodez/tanstack-ai-browser/commit/5523505))
+- **afm:** keep a tool's result when its notes fail, one token cap for notes and reply, no response after destroy() ([0d392b2](https://github.com/daveycodez/tanstack-ai-browser/commit/0d392b2))
+- **evals:** a step whose stream throws is an error step that keeps its notes and the turns before it ([541ea80](https://github.com/daveycodez/tanstack-ai-browser/commit/541ea80))
+- **evals:** notes=1 keeps a failed or timed-out step's notes and logs the opening's, in the CASE line's order ([40544f5](https://github.com/daveycodez/tanstack-ai-browser/commit/40544f5))
+- **evals:** the weather's felt temperature is 50°F, so an answer read from it fails ([bf0aac2](https://github.com/daveycodez/tanstack-ai-browser/commit/bf0aac2))
+- **evals:** the weather reads 59°F, which is 15°C exactly, and a call for another place gets a tool error ([713cf76](https://github.com/daveycodez/tanstack-ai-browser/commit/713cf76))
+- **evals:** the weather tool answers in the units asked for, and a weather call must be for the user's place ([35cf7b7](https://github.com/daveycodez/tanstack-ai-browser/commit/35cf7b7))
+- **evals:** the weather cases are graded on their tools, and its accuracy on an exact answer ([1ba5cc0](https://github.com/daveycodez/tanstack-ai-browser/commit/1ba5cc0))
+- **evals:** every label on a line is read, in order ([d6c7b7b](https://github.com/daveycodez/tanstack-ai-browser/commit/d6c7b7b))
+- **evals:** a line's own label is its time first, and a high or low is a forecast's whichever day it's for ([56dcf5e](https://github.com/daveycodez/tanstack-ai-browser/commit/56dcf5e))
+- **evals:** a heading for today starts a section for now, whatever comes before it ([3079c25](https://github.com/daveycodez/tanstack-ai-browser/commit/3079c25))
+- **evals:** a heading's time covers the lines under it; the fixture's weekday and a high that isn't a temperature's are now ([cdaf1b0](https://github.com/daveycodez/tanstack-ai-browser/commit/cdaf1b0))
+- **evals:** the weather answer is scored on the temperature it gives for now ([5e1ca0d](https://github.com/daveycodez/tanstack-ai-browser/commit/5e1ca0d))
+- **evals:** another measurement's number isn't the temperature; .391 and impossible hours are read as they are ([66ecb04](https://github.com/daveycodez/tanstack-ai-browser/commit/66ecb04))
+- **evals:** an answer's number, time and temperature are read whole, without their formatting ([f3372c3](https://github.com/daveycodez/tanstack-ai-browser/commit/f3372c3))
+- **evals:** an answer's number or time is matched whole; degrees and radians of a large angle stay finite ([18b14fa](https://github.com/daveycodez/tanstack-ai-browser/commit/18b14fa))
+- **lofi-agent:** a calculator step with no finite answer fails there; floor, logs and the eval's sum check ([0ee4966](https://github.com/daveycodez/tanstack-ai-browser/commit/0ee4966))
+- **lofi-agent:** the calculator's work is bounded, and its answers are Python's ([1cd6436](https://github.com/daveycodez/tanstack-ai-browser/commit/1cd6436))
+- **evals:** the time tools answer from one now, and a tool that fails as it runs is marked as an error ([4c47b66](https://github.com/daveycodez/tanstack-ai-browser/commit/4c47b66))
+- **evals:** refused calls carry the error field and aren't a prerequisite's result; convert_time answers for its arguments; the validator counts characters and own argument names ([aff8b67](https://github.com/daveycodez/tanstack-ai-browser/commit/aff8b67))
+- **prompt-api:** a named tool the step doesn't offer is an error; the eval refuses calls the app couldn't run ([3996510](https://github.com/daveycodez/tanstack-ai-browser/commit/3996510))
+- **prompt-api:** fourth review fixes: the eval's first-step and optional calls, the cap before the argument ask, its prompt tokens, anchor pointers as URI fragments ([ae7f8c3](https://github.com/daveycodez/tanstack-ai-browser/commit/ae7f8c3))
+- **afm:** reply from a new session when the notes at a message fail ([3b490d9](https://github.com/daveycodez/tanstack-ai-browser/commit/3b490d9))
+- **afm:** notes at a message as a schema's answer, rewritten to text before the reply, and a notes cap ([fcaa3c1](https://github.com/daveycodez/tanstack-ai-browser/commit/fcaa3c1))
+- **afm:** thinking no worse than without it on AFM 2 Core, AFM 3 Core and AFM 3 Core Advanced ([ef60864](https://github.com/daveycodez/tanstack-ai-browser/commit/ef60864))
+
+### ❤️ Thank You
+
+- daveycodez
+
 ## 0.3.9 (2026-12-05)
 
 This was a version bump only for afm to align it with other projects, there were no code changes.

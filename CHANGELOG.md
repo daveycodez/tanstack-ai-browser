@@ -1,3 +1,62 @@
+## 0.3.10 (2026-12-06)
+
+### 🚀 Features
+
+- **afm:** trimThinking option to leave a turn's notes in the session ([00c8eb4](https://github.com/daveycodez/tanstack-ai-browser/commit/00c8eb4))
+- **evals:** notes=1 logs each run's thinking, a NOTES line after its CASE line ([a6dd548](https://github.com/daveycodez/tanstack-ai-browser/commit/a6dd548))
+- **lofi-agent:** a built-in calculator tool ([9b094f7](https://github.com/daveycodez/tanstack-ai-browser/commit/9b094f7))
+- **prompt-api:** enforce toolChoice required and named tools; eval checks call arguments ([27178a1](https://github.com/daveycodez/tanstack-ai-browser/commit/27178a1))
+- **prompt-api:** with thinking, a call's arguments are written again apart from the notes ([be2dae1](https://github.com/daveycodez/tanstack-ai-browser/commit/be2dae1))
+- **prompt-api:** the tools block leaves out empty descriptions and additionalProperties: false ([6fe0442](https://github.com/daveycodez/tanstack-ai-browser/commit/6fe0442))
+- **prompt-api:** a call's arguments are written again without thinking too, from the conversation's words and tool results ([656620c](https://github.com/daveycodez/tanstack-ai-browser/commit/656620c))
+- **prompt-api:** a fenced call that names one of the tools but can't be read gets its arguments written by the pass ([eed9a8f](https://github.com/daveycodez/tanstack-ai-browser/commit/eed9a8f))
+
+### 🩹 Fixes
+
+- **afm:** thinking no worse than without it on AFM 2 Core, AFM 3 Core and AFM 3 Core Advanced ([ef60864](https://github.com/daveycodez/tanstack-ai-browser/commit/ef60864))
+- **afm:** notes at a message as a schema's answer, rewritten to text before the reply, and a notes cap ([fcaa3c1](https://github.com/daveycodez/tanstack-ai-browser/commit/fcaa3c1))
+- **afm:** reply from a new session when the notes at a message fail ([3b490d9](https://github.com/daveycodez/tanstack-ai-browser/commit/3b490d9))
+- **afm:** keep a tool's result when its notes fail, one token cap for notes and reply, no response after destroy() ([0d392b2](https://github.com/daveycodez/tanstack-ai-browser/commit/0d392b2))
+- **afm:** the message once, after the notes; the notes' schema out of the prompt ([5523505](https://github.com/daveycodez/tanstack-ai-browser/commit/5523505))
+- **afm:** destroy() after a stream's first event, cut-off notes in the usage; weather scored by model step ([648ea81](https://github.com/daveycodez/tanstack-ai-browser/commit/648ea81))
+- **afm:** no retry of a structured answer after destroy(); a notes-only cutoff's tokens are reasoning ([e45f8f0](https://github.com/daveycodez/tanstack-ai-browser/commit/e45f8f0))
+- **evals:** refused calls carry the error field and aren't a prerequisite's result; convert_time answers for its arguments; the validator counts characters and own argument names ([aff8b67](https://github.com/daveycodez/tanstack-ai-browser/commit/aff8b67))
+- **evals:** the time tools answer from one now, and a tool that fails as it runs is marked as an error ([4c47b66](https://github.com/daveycodez/tanstack-ai-browser/commit/4c47b66))
+- **evals:** an answer's number or time is matched whole; degrees and radians of a large angle stay finite ([18b14fa](https://github.com/daveycodez/tanstack-ai-browser/commit/18b14fa))
+- **evals:** an answer's number, time and temperature are read whole, without their formatting ([f3372c3](https://github.com/daveycodez/tanstack-ai-browser/commit/f3372c3))
+- **evals:** another measurement's number isn't the temperature; .391 and impossible hours are read as they are ([66ecb04](https://github.com/daveycodez/tanstack-ai-browser/commit/66ecb04))
+- **evals:** the weather answer is scored on the temperature it gives for now ([5e1ca0d](https://github.com/daveycodez/tanstack-ai-browser/commit/5e1ca0d))
+- **evals:** a heading's time covers the lines under it; the fixture's weekday and a high that isn't a temperature's are now ([cdaf1b0](https://github.com/daveycodez/tanstack-ai-browser/commit/cdaf1b0))
+- **evals:** a heading for today starts a section for now, whatever comes before it ([3079c25](https://github.com/daveycodez/tanstack-ai-browser/commit/3079c25))
+- **evals:** a line's own label is its time first, and a high or low is a forecast's whichever day it's for ([56dcf5e](https://github.com/daveycodez/tanstack-ai-browser/commit/56dcf5e))
+- **evals:** every label on a line is read, in order ([d6c7b7b](https://github.com/daveycodez/tanstack-ai-browser/commit/d6c7b7b))
+- **evals:** the weather cases are graded on their tools, and its accuracy on an exact answer ([1ba5cc0](https://github.com/daveycodez/tanstack-ai-browser/commit/1ba5cc0))
+- **evals:** the weather tool answers in the units asked for, and a weather call must be for the user's place ([35cf7b7](https://github.com/daveycodez/tanstack-ai-browser/commit/35cf7b7))
+- **evals:** the weather reads 59°F, which is 15°C exactly, and a call for another place gets a tool error ([713cf76](https://github.com/daveycodez/tanstack-ai-browser/commit/713cf76))
+- **evals:** the weather's felt temperature is 50°F, so an answer read from it fails ([bf0aac2](https://github.com/daveycodez/tanstack-ai-browser/commit/bf0aac2))
+- **evals:** notes=1 keeps a failed or timed-out step's notes and logs the opening's, in the CASE line's order ([40544f5](https://github.com/daveycodez/tanstack-ai-browser/commit/40544f5))
+- **evals:** a step whose stream throws is an error step that keeps its notes and the turns before it ([541ea80](https://github.com/daveycodez/tanstack-ai-browser/commit/541ea80))
+- **lofi-agent:** the calculator's work is bounded, and its answers are Python's ([1cd6436](https://github.com/daveycodez/tanstack-ai-browser/commit/1cd6436))
+- **lofi-agent:** a calculator step with no finite answer fails there; floor, logs and the eval's sum check ([0ee4966](https://github.com/daveycodez/tanstack-ai-browser/commit/0ee4966))
+- **prompt-api:** thinking laid out as the afm adapter's, and structured notes that reason ([bcfc744](https://github.com/daveycodez/tanstack-ai-browser/commit/bcfc744))
+- **prompt-api:** a call reads the same however the stream is cut, and delimiters inside strings don't close it ([4eba283](https://github.com/daveycodez/tanstack-ai-browser/commit/4eba283))
+- **prompt-api:** with thinking, a call the notes write doesn't end a step that must call ([80d5a5a](https://github.com/daveycodez/tanstack-ai-browser/commit/80d5a5a))
+- **prompt-api:** review fixes for the argument pass, call recovery and forced calls ([15025ef](https://github.com/daveycodez/tanstack-ai-browser/commit/15025ef))
+- **prompt-api:** second review fixes for call recovery, the argument pass and forced calls ([5295b20](https://github.com/daveycodez/tanstack-ai-browser/commit/5295b20))
+- **prompt-api:** no rewriteArguments option: the argument pass needs nothing from callers ([7b4914e](https://github.com/daveycodez/tanstack-ai-browser/commit/7b4914e))
+- **prompt-api:** a call's arguments come from the step's own session, never one without the system prompt ([725469d](https://github.com/daveycodez/tanstack-ai-browser/commit/725469d))
+- **prompt-api:** third review fixes: recovery without a kept session, the cap and usage of the argument ask, named anchors, literal values in the tools block, an invalid forced reply's clone ([b6309f6](https://github.com/daveycodez/tanstack-ai-browser/commit/b6309f6))
+- **prompt-api:** fourth review fixes: the eval's first-step and optional calls, the cap before the argument ask, its prompt tokens, anchor pointers as URI fragments ([ae7f8c3](https://github.com/daveycodez/tanstack-ai-browser/commit/ae7f8c3))
+- **prompt-api:** a named tool the step doesn't offer is an error; the eval refuses calls the app couldn't run ([3996510](https://github.com/daveycodez/tanstack-ai-browser/commit/3996510))
+- **prompt-api:** a reply after a tool's results reads only its step's notes, not the turn's earlier plans ([9fecd0a](https://github.com/daveycodez/tanstack-ai-browser/commit/9fecd0a))
+- **prompt-api:** don't stream the whitespace a reply or its notes end with ([7654fbd](https://github.com/daveycodez/tanstack-ai-browser/commit/7654fbd))
+- **prompt-api:** key the kept session by all the text streamed, so a reply ending in a code block keeps its session ([032ee53](https://github.com/daveycodez/tanstack-ai-browser/commit/032ee53))
+- **prompt-api:** a turn's earlier notes go to a later step's draft as the model's own turn, not a user message ([d4c265f](https://github.com/daveycodez/tanstack-ai-browser/commit/d4c265f))
+
+### ❤️ Thank You
+
+- daveycodez
+
 ## 0.3.9 (2026-12-05)
 
 ### 🩹 Fixes
