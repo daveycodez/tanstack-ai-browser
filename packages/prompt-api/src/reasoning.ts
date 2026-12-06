@@ -148,16 +148,20 @@ const ANSWER_INSTRUCTION =
 
 /**
  * A turn's earlier notes, for a later step of it (one that brings a tool's
- * results): a message of their own after the step's messages, under "Notes:",
- * each step's notes after a blank line. A turn's notes are read by all its
- * steps and by no later turn; the instructions that asked for them are read by
- * nothing after the draft they asked for.
+ * results): a message of their own after the step's messages, as the model's
+ * own turn, each step's notes after a blank line. As a user message under
+ * "Notes:", Gemini Nano (Chrome 158) once took them for the user speaking: its
+ * notes after a calculator's result read "The user's latest message is simply
+ * 'Notes:'", and its reply waited for a question instead of giving the answer.
+ * A turn's notes are read by its later steps' drafts and by no later turn; the
+ * instructions that asked for them are read by nothing after the draft they
+ * asked for.
  */
 export function earlierNotes(
   notes: ReadonlyArray<string>
 ): Array<LanguageModelMessage> {
   return notes.length > 0
-    ? [{ role: "user", content: `Notes:\n${notes.join("\n\n")}` }]
+    ? [{ role: "assistant", content: notes.join("\n\n") }]
     : []
 }
 

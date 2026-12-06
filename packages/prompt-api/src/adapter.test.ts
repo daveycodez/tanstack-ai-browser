@@ -2685,9 +2685,10 @@ test("notes, a tool call, then notes about its result, on the one session", asyn
     content: string
   }>
   assert.equal(draft.length, 2)
+  // As the model's own turn: a user message labelled "Notes:" was once read as the user's latest message.
   assert.deepEqual(draft[0], {
-    role: "user",
-    content: "Notes:\nI need the weather tool."
+    role: "assistant",
+    content: "I need the weather tool."
   })
   assert.match(
     draft[1].content,
