@@ -15,13 +15,19 @@
 import { toolDefinition } from "@tanstack/ai"
 
 /** The server's `TimeResult`. */
-export type TimeResult = { timezone: string; datetime: string; day_of_week: string; is_dst: boolean }
+export type TimeResult = {
+  timezone: string
+  datetime: string
+  day_of_week: string
+  is_dst: boolean
+}
 
 /** A failure the model reads, as the server's `ToolError`. */
 class ToolError extends Error {}
 
 /** The browser's time zone, the server's "local timezone". */
-const localTimezone = () => Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC"
+const localTimezone = () =>
+  Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC"
 
 /** A time zone's formatter, or the server's error for a name it doesn't know. */
 function zone(name: string) {
@@ -38,15 +44,27 @@ function zone(name: string) {
       weekday: "long"
     })
   } catch {
-    throw new ToolError(`Invalid timezone: 'No time zone found with key ${name}'`)
+    throw new ToolError(
+      `Invalid timezone: 'No time zone found with key ${name}'`
+    )
   }
 }
 
-type Wall = { year: number; month: number; day: number; hour: number; minute: number; second: number; weekday: string }
+type Wall = {
+  year: number
+  month: number
+  day: number
+  hour: number
+  minute: number
+  second: number
+  weekday: string
+}
 
 /** An instant's wall clock in a zone. */
 function wallOf(format: Intl.DateTimeFormat, at: number): Wall {
-  const parts = Object.fromEntries(format.formatToParts(at).map((p) => [p.type, p.value]))
+  const parts = Object.fromEntries(
+    format.formatToParts(at).map((p) => [p.type, p.value])
+  )
   return {
     year: Number(parts.year),
     month: Number(parts.month),
@@ -61,7 +79,11 @@ function wallOf(format: Intl.DateTimeFormat, at: number): Wall {
 /** A zone's UTC offset at an instant, in minutes. */
 function offsetOf(format: Intl.DateTimeFormat, at: number) {
   const w = wallOf(format, at)
-  return Math.round((Date.UTC(w.year, w.month - 1, w.day, w.hour, w.minute, w.second) - Math.floor(at / 1000) * 1000) / 60_000)
+  return Math.round(
+    (Date.UTC(w.year, w.month - 1, w.day, w.hour, w.minute, w.second) -
+      Math.floor(at / 1000) * 1000) /
+      60_000
+  )
 }
 
 const pad = (n: number, size = 2) => String(Math.abs(n)).padStart(size, "0")
@@ -87,18 +109,32 @@ function isoOf(format: Intl.DateTimeFormat, at: number) {
  */
 function isDst(format: Intl.DateTimeFormat, at: number) {
   const year = wallOf(format, at).year
-  const standard = Math.min(...Array.from({ length: 12 }, (_, month) => offsetOf(format, Date.UTC(year, month, 1))))
+  const standard = Math.min(
+    ...Array.from({ length: 12 }, (_, month) =>
+      offsetOf(format, Date.UTC(year, month, 1))
+    )
+  )
   return offsetOf(format, at) > standard
 }
 
 /** The server's `TimeResult` for an instant in a zone. */
-function timeResult(name: string, format: Intl.DateTimeFormat, at: number): TimeResult {
-  return { timezone: name, datetime: isoOf(format, at), day_of_week: wallOf(format, at).weekday, is_dst: isDst(format, at) }
+function timeResult(
+  name: string,
+  format: Intl.DateTimeFormat,
+  at: number
+): TimeResult {
+  return {
+    timezone: name,
+    datetime: isoOf(format, at),
+    day_of_week: wallOf(format, at).weekday,
+    is_dst: isDst(format, at)
+  }
 }
 
 /** The server's `require`: a timezone given as an empty string. */
 function required(name: string, value: unknown): string {
-  if (typeof value !== "string" || value === "") throw new ToolError(`Missing required argument: ${name}`)
+  if (typeof value !== "string" || value === "")
+    throw new ToolError(`Missing required argument: ${name}`)
   return value
 }
 
@@ -111,7 +147,12 @@ export function getCurrentTime(timezone: string): TimeResult {
   return timeAt(timezone, Date.now())
 }
 
-const READ_ONLY = { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false }
+const READ_ONLY = {
+  readOnlyHint: true,
+  destructiveHint: false,
+  idempotentHint: true,
+  openWorldHint: false
+}
 
 /**
  * The time tool models see, run in the page by `chat()` (see chat/connection.ts);
@@ -130,7 +171,8 @@ export function timeTools() {
         properties: {
           timezone: {
             default: local,
-            description: "IANA timezone name (e.g., 'America/New_York', 'Europe/London'). Optional: defaults to the user's local timezone when omitted.",
+            description:
+              "IANA timezone name (e.g., 'America/New_York', 'Europe/London'). Optional: defaults to the user's local timezone when omitted.",
             title: "Timezone",
             type: "string"
           }
