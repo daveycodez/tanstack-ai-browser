@@ -1296,12 +1296,15 @@ export class PromptApiTextAdapter extends BaseTextAdapter<
       // The browser's own calls, as they come.
       const nativeCalls: Array<LanguageModelToolCall> = []
       let text = ""
+      // All the text the caller is given, the whitespace held back between pieces included (the kept session's key).
+      let streamed = ""
       const shown = untrailed()
       // Every event from here is checked against the signal first: once `destroy()` (or the caller) has
       // stopped the step, even with its events left unread, it emits nothing but its run error.
       const textEvents = function* (
         piece: string
       ): Generator<AdapterYieldChunk> {
+        streamed += piece
         const delta = shown(piece)
         if (!delta) return
         signal.throwIfAborted()
@@ -1476,7 +1479,7 @@ export class PromptApiTextAdapter extends BaseTextAdapter<
             ...keys,
             messageKey({
               role: "assistant",
-              content: text + ending.join(""),
+              content: streamed + ending.join(""),
               ...(toolCalls.length && { toolCalls })
             })
           ]

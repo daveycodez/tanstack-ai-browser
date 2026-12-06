@@ -902,6 +902,28 @@ test("a thread's next step prompts a clone of its kept session with only the new
   assert.deepEqual(control.ended, [control.sessions[0], control.clones[0]])
 })
 
+test("a reply ending in a code block is the kept session's: the next step sends only the new message", async () => {
+  const adapter = promptApiText("text")
+  const first = [{ role: "user", content: "Weather in Paris?" }]
+  control.pieces = ["Here:\n", "```js\nsunny()\n```"]
+  const replied = textIn(await step(adapter, first, { tools: [weather] }))
+  assert.equal(replied, "Here:\n```js\nsunny()\n```")
+  control.pieces = ["Rain."]
+  await step(
+    adapter,
+    [
+      ...first,
+      { role: "assistant", content: replied },
+      { role: "user", content: "And tomorrow?" }
+    ],
+    { tools: [weather] }
+  )
+  assert.equal(control.creates.length, 1, "one session for the thread")
+  assert.deepEqual(control.prompts[1].input, [
+    { role: "user", content: "And tomorrow?" }
+  ])
+})
+
 test("a finished reply's clone goes on as the thread's session: the next step asks a clone of that clone", async () => {
   const adapter = promptApiText("text")
   const first = [{ role: "user", content: "Weather in Paris?" }]
