@@ -858,3 +858,91 @@ test("results of identical calls name their call's place in the message too, wha
   ])
   assert.match(String(out.at(-1)?.content), /"call":1,.*\n.*"call":2,/)
 })
+
+/**
+ * What a reader shows, and reads, from a reply cut into `pieces`: the call and
+ * the text shown before it (or all of it, with no call). Not the trailing
+ * text, which is what came in the piece that closed the call.
+ */
+function readPieces(pieces: Array<string>, tools = [weather, lookup]) {
+  const reader = toolCallReader(tools)
+  let shown = ""
+  for (const piece of pieces) {
+    shown += reader.push(piece)
+    if (reader.call) break
+  }
+  shown += reader.end()
+  return { shown, call: reader.call }
+}
+
+const lookup = {
+  name: "lookup",
+  description: "Look a card up",
+  inputSchema: {
+    type: "object",
+    properties: { query: { type: "string" } },
+    required: ["query"]
+  }
+}
+
+/** Every way to cut `text` in two, and the text one character at a time. */
+const cuts = (text: string) => [
+  ...Array.from({ length: text.length - 1 }, (_, i) => [
+    text.slice(0, i + 1),
+    text.slice(i + 1)
+  ]),
+  [...text]
+]
+
+test("a call is read the same however the reply is cut into pieces", () => {
+  const replies = [
+    'Let me check. [lookup(query="Opt")]',
+    "[lookup(query='Opt')] after",
+    'Sure!\n```tool_call\n{"name": "get_weather", "arguments": {"city": "Paris"}}\n```\nDone.',
+    'Ok <tool_call>{"name": "lookup", "arguments": {"query": "Opt"}}</tool_call>',
+    '<|tool_call_start|>[lookup(query="Opt")]<|tool_call_end|>',
+    "See [the docs](https://example.com) and [1] too.",
+    "No call here, just [brackets] and a list: [a, b]."
+  ]
+  for (const reply of replies) {
+    const whole = readPieces([reply])
+    for (const pieces of cuts(reply))
+      assert.deepEqual(readPieces(pieces), whole, JSON.stringify(pieces))
+  }
+  assert.deepEqual(readPieces([[...replies[0]].join("")]).call, {
+    name: "lookup",
+    arguments: { query: "Opt" }
+  })
+  assert.deepEqual(
+    readPieces([...replies[0]]).call,
+    { name: "lookup", arguments: { query: "Opt" } },
+    "a Python-style call one character at a time"
+  )
+  assert.equal(readPieces([...replies[0]]).shown, "Let me check. ")
+})
+
+test("a closing delimiter inside a call's quoted string doesn't close it", () => {
+  const replies = [
+    [
+      '<tool_call>{"name": "lookup", "arguments": {"query": "a </tool_call> b"}}</tool_call>',
+      "a </tool_call> b"
+    ],
+    [
+      '```tool_call\n{"name": "lookup", "arguments": {"query": "say ``` and \\"quote\\""}}\n```',
+      'say ``` and "quote"'
+    ],
+    ['[lookup(query="smile :)] ok")]', "smile :)] ok"],
+    ["[lookup(query='it)]s')]", "it)]s"]
+  ] as const
+  for (const [reply, query] of replies) {
+    const whole = readPieces([reply])
+    assert.deepEqual(
+      whole.call,
+      { name: "lookup", arguments: { query } },
+      reply
+    )
+    assert.equal(whole.shown, "")
+    for (const pieces of cuts(reply))
+      assert.deepEqual(readPieces(pieces), whole, JSON.stringify(pieces))
+  }
+})

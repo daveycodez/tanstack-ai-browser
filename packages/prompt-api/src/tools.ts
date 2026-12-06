@@ -471,8 +471,42 @@ function parsePythonCall(
   return { name: match[2], arguments: args }
 }
 
-/** Characters at the end of `text` that could start a fence. */
+/**
+ * Where a fence's `end` closes it in `text`, past quoted text: the index of
+ * `end` after `from` that isn't inside a JSON string, or -1. A JSON call's
+ * string can hold the delimiter (`"</tool_call>"`, three backticks).
+ */
+function fenceClose(text: string, end: string, from: number) {
+  let quoted = false
+  for (let i = from; i < text.length; i++) {
+    if (quoted) {
+      if (text[i] === "\\") i++
+      else if (text[i] === '"') quoted = false
+    } else if (text[i] === '"') quoted = true
+    else if (text.startsWith(end, i)) return i
+  }
+  return -1
+}
+
+/**
+ * Where a Python-style call (`text` starts with `[name(`) ends: the index
+ * after its `]`, past quoted text (an argument can hold `)]`). -1 while it
+ * may still be coming; where its `)` isn't followed by `]`, the index after
+ * the `)`: then it isn't a call.
+ */
+function pythonEnd(text: string, open: number) {
+  const close = closing(text, open)
+  if (close === -1) return -1
+  let after = close + 1
+  while (/\s/.test(text[after] ?? "")) after++
+  if (after === text.length) return -1
+  return text[after] === "]" ? after + 1 : close + 1
+}
+
+/** Characters at the end of `text` that could start a fence, or a Python-style call (`[`, then a name). */
 function partialFenceStart(text: string) {
+  const python = /\[\w*$/.exec(text)
+  if (python) return text.length - python.index
   for (
     let size = Math.min(
       text.length,
@@ -557,14 +591,22 @@ export function toolCallReader(
         buffer = buffer.slice(found.at)
         start = found.d
       }
-      const close = buffer.indexOf(start.end, start.start.length)
+      if (start.python) {
+        const end = pythonEnd(buffer, start.start.length - 1)
+        if (end === -1) return shown
+        const fence = buffer.slice(0, end)
+        call = known(parseToolCall(fence, parameterNames))
+        buffer = buffer.slice(fence.length)
+        start = undefined
+        if (call) trailing = buffer
+        else shown += fence
+        continue
+      }
+      const close = fenceClose(buffer, start.end, start.start.length)
       if (close === -1) return shown
       const fence = buffer.slice(0, close + start.end.length)
       call = known(
-        parseToolCall(
-          start.python ? fence : fence.slice(start.start.length, close),
-          parameterNames
-        )
+        parseToolCall(fence.slice(start.start.length, close), parameterNames)
       )
       buffer = buffer.slice(fence.length)
       start = undefined
