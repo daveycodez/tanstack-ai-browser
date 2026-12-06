@@ -112,3 +112,101 @@ test("the calculator is mcp-server-calculator's calculate as that server publish
     message: "Missing required argument: expression"
   })
 })
+
+test("calculate: a result too large to work out quickly is refused before it's computed", () => {
+  const tooLarge = { message: "The result is too large" }
+  assert.throws(() => calculate("99999 ** 9999"), tooLarge)
+  assert.throws(() => calculate("(2 ** 9000) * (2 ** 9000)"), tooLarge)
+  assert.throws(() => calculate("2 ** 2 ** 2 ** 2 ** 2"), tooLarge)
+  assert.throws(() => calculate("((7 ** 3000) ** 3) ** 3"), tooLarge)
+  assert.throws(() => calculate("factorial(5000)"), tooLarge)
+  assert.throws(() => calculate("1e308 * 10"), tooLarge)
+  assert.throws(() => calculate("15 ** 4200"), tooLarge)
+  assert.throws(() => calculate("max(sqrt(-1), 1)"), {
+    message: "The result is not a number"
+  })
+  assert.throws(() => calculate("9".repeat(1001)), {
+    message: "The expression is too long"
+  })
+  // Large, and still quick.
+  assert.equal(calculate("2 ** 9000 * 2").length, 2710)
+  assert.equal(calculate("factorial(100)").length, 158)
+})
+
+test("calculate: a times sign written against its numbers, and Python's other bases", () => {
+  assert.equal(calculate("17x23"), "391")
+  assert.equal(calculate("17X23"), "391")
+  assert.equal(calculate("2x(3 + 4)"), "14")
+  assert.equal(calculate("(2 + 3)x4"), "20")
+  assert.equal(calculate("0x10"), "16")
+  assert.equal(calculate("0b101 + 0o17"), "20")
+  assert.throws(() => calculate("x * 2"), { message: "Unknown name: x" })
+})
+
+test("calculate: whole numbers past a decimal's range still divide", () => {
+  assert.equal(calculate("(10 ** 400 + 1) / 10 ** 399"), "10")
+  assert.equal(calculate("7 ** 500 / 3 ** 900"), "1.380037092341533e-7")
+  assert.equal(calculate("-1 / 3"), "-0.3333333333333333")
+  assert.equal(calculate("2 / 3"), "0.6666666666666666")
+  assert.equal(calculate("1 / 3 ** 700"), "0")
+  assert.throws(() => calculate("(10 ** 400 + 1) / 3"), {
+    message: "The result is too large"
+  })
+})
+
+test("calculate: round as Python rounds, halves to the even neighbour", () => {
+  assert.equal(calculate("round(2.5)"), "2")
+  assert.equal(calculate("round(3.5)"), "4")
+  assert.equal(calculate("round(-2.5)"), "-2")
+  assert.equal(calculate("round(0.5) + round(1.5)"), "2")
+  assert.equal(calculate("round(125, -1)"), "120")
+  assert.equal(calculate("round(135, -1)"), "140")
+  assert.equal(calculate("round(7, 2)"), "7")
+  assert.equal(calculate("round(1234.5678, -2)"), "1200")
+  assert.equal(calculate("round(2.675, 2)"), "2.67", "2.675 is a little under")
+  assert.equal(calculate("round(2.5, 0)"), "2")
+  assert.equal(calculate("round(1 / 3, 4)"), "0.3333")
+  assert.throws(() => calculate("round(2.4, 1.5)"), {
+    message: "round needs a whole number of digits"
+  })
+})
+
+test("calculate: min and max compare the numbers as given", () => {
+  assert.equal(
+    calculate("min(9007199254740993, 9007199254740992)"),
+    "9007199254740992"
+  )
+  assert.equal(
+    calculate("max(9007199254740992, 9007199254740993)"),
+    "9007199254740993"
+  )
+  assert.equal(calculate("max(2, 2.5) + min(2, 2.5)"), "4.5")
+})
+
+test("calculate: a function takes the arguments it has, all of them", () => {
+  assert.equal(calculate("gcd(18, 12, 5)"), "1")
+  assert.equal(calculate("gcd(12)"), "12")
+  assert.equal(calculate("hypot(1, 2, 2)"), "3")
+  assert.throws(() => calculate("sqrt(9, 16)"), {
+    message: "sqrt takes 1 argument"
+  })
+  assert.throws(() => calculate("atan2(1)"), {
+    message: "atan2 takes 2 arguments"
+  })
+  assert.throws(() => calculate("log(8, 2, 3)"), {
+    message: "log takes 1 or 2 arguments"
+  })
+  assert.throws(() => calculate("min(3)"), {
+    message: "min takes 2 or more arguments"
+  })
+  assert.throws(() => calculate("sqrt()"), { message: "sqrt takes 1 argument" })
+})
+
+test("calculate: floor division and the remainder of decimals, as Python works them out", () => {
+  assert.equal(calculate("1.0 // 0.1"), "9")
+  assert.equal(calculate("1.0 % 0.1"), "0.09999999999999995")
+  assert.equal(calculate("-7.5 // 2"), "-4")
+  assert.equal(calculate("-7.5 % 2"), "0.5")
+  assert.equal(calculate("7.5 % -2"), "-0.5")
+  assert.equal(calculate("7 // 2.0"), "3")
+})

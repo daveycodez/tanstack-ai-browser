@@ -373,6 +373,30 @@ test("calculate answers for its own expression, on either list", async () => {
   ])
 })
 
+test("the calculator and the case read a sum the same way: 17x23 is worked out, so the call that passes got 391", async () => {
+  for (const tools of ["mcp", "lofi-agent"])
+    for (const expression of ["17x23", "17 x 23", "23×17"]) {
+      const results = []
+      const { summary } = await run(
+        adapterOf(({ messages }) => {
+          const given = messages.filter((m) => m.role === "tool")
+          results.push(...given)
+          return given.length
+            ? [text("It's 391.")]
+            : [call("m", "calculate", { expression })]
+        }),
+        ["math-after-greeting"],
+        { tools }
+      )
+      assert.equal(summary.passed, 1, `${expression} (${tools})`)
+      // The call the case credits is one the tool answered: no error, and the product.
+      assert.deepEqual(
+        results.map(({ content, error }) => ({ content, error })),
+        [{ content: "391", error: undefined }]
+      )
+    }
+})
+
 test("the time tools share one now: the time read in one timezone converts to 9:52 in Tokyo", async () => {
   const results = []
   const reading = (calls, answer, cases = ["time"]) =>

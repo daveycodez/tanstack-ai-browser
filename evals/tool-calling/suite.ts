@@ -460,7 +460,8 @@ const CASES: Array<Case> = [
     first: { toolChoice: "required" },
     answer: WORLD_SERIES
   },
-  // 391, from `calculate` or straight away: the call is optional, but a call must multiply 17 by 23.
+  // 391, from `calculate` or straight away: the call is optional, but a call must multiply 17 by 23, and get its
+  // answer: the sum as people write it (`17x23`) is one the calculator works out, and one it can't isn't credited.
   {
     name: "math-after-greeting",
     prompt: "What's 17 times 23?",
@@ -736,10 +737,13 @@ export async function runSuite(
     if (last?.kind !== "text" || !last.text.trim() || !matches(c, last.text))
       return false
     if (!c.tools) return steps.length === 1
-    // A call the app could run (`refused`), to one of the case's tools, with the arguments the case asks for.
+    // A call that gave the model a result (`ran`): one the app refused, or that failed as it ran, earns nothing.
+    const succeeded = (call: Call) =>
+      ran(call.name, call.input).error === undefined
+    // A call that ran, to one of the case's tools, with the arguments the case asks for.
     const wanted = (call: Call) =>
       c.tools!.includes(call.name) &&
-      !refused(call.name, call.input) &&
+      succeeded(call) &&
       (c.input?.(call.input, call.name) ?? true)
     const called = (name: string, before: number) =>
       steps
@@ -747,9 +751,7 @@ export async function runSuite(
         .some(
           (r) =>
             r.kind === "tool" &&
-            r.calls.some(
-              (call) => call.name === name && !refused(call.name, call.input)
-            )
+            r.calls.some((call) => call.name === name && succeeded(call))
         )
     // A direct answer, or calls to the case's tools alone, each right: a call to any other tool fails.
     if (c.optional)

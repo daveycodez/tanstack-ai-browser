@@ -13,12 +13,18 @@
  * An expression is arithmetic as Python writes it, which the server
  * evaluates: numbers, `+ - * / // % **`, parentheses, and the `math`
  * module's functions and constants (`sqrt(2)`, `pi`). Whole numbers stay
- * exact at any size, as Python's do. The app's own: `×`, `·` and a lone `x`
- * multiply, `÷` divides, `−` subtracts and `^` is a power (Python's `^` is
- * bitwise, which nobody asking for 2^10 means), since models write sums the
- * way people do; `abs`, `round`, `min` and `max`, Python builtins the server
- * leaves out; and a whole result of a division is written `5`, not `5.0`.
- * Nothing is run as code: the expression is parsed here.
+ * exact, as Python's do, and `//`, `%` and `round` give Python's answers
+ * (floored, and halves to the even neighbour). The app's own: `×`, `·` and
+ * an `x` after a number or a `)` multiply (`17x23`), `÷` divides, `−`
+ * subtracts and `^` is a power (Python's `^` is bitwise, which nobody asking
+ * for 2^10 means), since models write sums the way people do; `abs`,
+ * `round`, `min` and `max`, Python builtins the server leaves out; and a
+ * whole result of a division is written `5`, not `5.0`.
+ *
+ * Nothing is run as code: the expression is parsed here. It runs on the
+ * page's own thread, so its work is bounded (see `MAX_BITS`): a result too
+ * large to work out quickly is an error, where Python would compute it, and
+ * so is one past a decimal's range, so there's no `inf`.
  */
 import { toolDefinition } from "@tanstack/ai"
 
@@ -30,6 +36,28 @@ class CalculatorError extends Error {}
 const fail = (message: string): never => {
   throw new CalculatorError(message)
 }
+
+/**
+ * The work an expression can ask for is bounded, since it runs on the page's
+ * own thread: an expression is at most `MAX_LENGTH` characters, so it holds
+ * at most that many operations, and no whole number grows past `MAX_BITS`
+ * bits (about 4,900 digits). Each operation's size is estimated from its
+ * operands before it's worked out, so a power of a power is refused, not
+ * computed and then found too large.
+ */
+const MAX_LENGTH = 1000
+const MAX_BITS = 16_384
+const tooLarge = () => fail("The result is too large")
+const magnitude = (value: bigint) => (value < 0n ? -value : value)
+const bitsOf = (value: bigint) => magnitude(value).toString(2).length
+/** A whole number's base-2 logarithm, from its top 53 bits. */
+function log2Of(value: bigint) {
+  const bits = bitsOf(value)
+  return bits <= 53
+    ? Math.log2(Number(magnitude(value)))
+    : bits - 53 + Math.log2(Number(magnitude(value) >> BigInt(bits - 53)))
+}
+const within = (bits: number) => (bits > MAX_BITS ? tooLarge() : undefined)
 
 type Token =
   | { kind: "number"; value: Value }
@@ -45,11 +73,22 @@ const SYMBOLS: Record<string, string> = {
 }
 
 function tokens(expression: string): Array<Token> {
+  if (expression.length > MAX_LENGTH) fail("The expression is too long")
   const out: Array<Token> = []
+  // Python's literals in other bases first (0x10), then a decimal; a name; an operator.
   const pattern =
-    /\s+|(\d+\.?\d*(?:[eE][+-]?\d+)?|\.\d+(?:[eE][+-]?\d+)?)|([A-Za-z_][A-Za-z_0-9]*)|(\*\*|\/\/|[-+*/%(),×·÷−^])/gy
+    /\s+|(0[xX][0-9a-fA-F]+|0[oO][0-7]+|0[bB][01]+|\d+\.?\d*(?:[eE][+-]?\d+)?|\.\d+(?:[eE][+-]?\d+)?)|([A-Za-z_][A-Za-z_0-9]*)|(\*\*|\/\/|[-+*/%(),×·÷−^])/gy
   let at = 0
   while (at < expression.length) {
+    // An x after a value, and not the start of a name, is a times sign, as people write one: 17x23, 2 x (3 + 4).
+    const last = out.at(-1)
+    const afterValue =
+      last?.kind === "number" || (last?.kind === "op" && last.op === ")")
+    if (afterValue && /^[xX](?![A-Za-z_])/.test(expression.slice(at, at + 2))) {
+      out.push({ kind: "op", op: "*" })
+      at++
+      continue
+    }
     pattern.lastIndex = at
     const match = pattern.exec(expression)
     if (!match) fail(`Invalid expression: unexpected "${expression[at]}"`)
@@ -57,13 +96,11 @@ function tokens(expression: string): Array<Token> {
     if (number !== undefined)
       out.push({
         kind: "number",
-        value: /^\d+$/.test(number) ? BigInt(number) : Number(number)
+        value: /^(\d+|0[xXoObB].+)$/.test(number)
+          ? BigInt(number)
+          : Number(number)
       })
-    // A lone x between two values is a times sign, as people write one.
-    else if (name !== undefined)
-      out.push(
-        /^[xX]$/.test(name) ? { kind: "op", op: "*" } : { kind: "name", name }
-      )
+    else if (name !== undefined) out.push({ kind: "name", name })
     else if (op !== undefined) out.push({ kind: "op", op: SYMBOLS[op] ?? op })
     at = pattern.lastIndex
   }
@@ -79,41 +116,92 @@ const whole = (value: Value, what: string): bigint =>
       ? BigInt(value)
       : fail(`${what} needs whole numbers`)
 
-/** Python's floor division and modulo for whole numbers: the remainder takes the divisor's sign. */
+/** Python's floor division for whole numbers: toward the lower one. */
 function floorDivide(a: bigint, b: bigint) {
   const quotient = a / b
   return a % b !== 0n && a < 0n !== b < 0n ? quotient - 1n : quotient
 }
 
+/**
+ * Python's true division of whole numbers: the quotient to 64 bits and a
+ * sticky one, then scaled, so it's rounded once, and numbers past a
+ * decimal's range still divide ((10 ** 400 + 1) / 10 ** 399 is 10).
+ */
+function divide(a: bigint, b: bigint) {
+  const [x, y] = [magnitude(a), magnitude(b)]
+  const scale = Math.max(0, 64 - (bitsOf(x) - bitsOf(y)))
+  const scaled = x << BigInt(scale)
+  const quotient = Number((scaled / y) | (scaled % y === 0n ? 0n : 1n))
+  const half = scale >> 1
+  const value = quotient * 2 ** -half * 2 ** -(scale - half)
+  return a < 0n !== b < 0n ? -value : value
+}
+
+/**
+ * Python's `divmod` for floats (`float_divmod`): the remainder first, with
+ * the divisor's sign, then the quotient from it, so the two agree
+ * (`1.0 // 0.1` is 9 and `1.0 % 0.1` is 0.09999999999999995, where dividing
+ * and flooring gives 10 and 0).
+ */
+function floatDivmod(a: number, b: number): [number, number] {
+  let remainder = a % b
+  let quotient = (a - remainder) / b
+  if (remainder) {
+    if (b < 0 !== remainder < 0) {
+      remainder += b
+      quotient -= 1
+    }
+  } else remainder = b < 0 ? -0 : 0
+  if (!quotient) return [a / b < 0 ? -0 : 0, remainder]
+  const floored = Math.floor(quotient)
+  return [quotient - floored > 0.5 ? floored + 1 : floored, remainder]
+}
+
 function binary(op: string, a: Value, b: Value): Value {
-  const exact = typeof a === "bigint" && typeof b === "bigint"
   if ((op === "/" || op === "//" || op === "%") && num(b) === 0)
     fail("division by zero")
+  if (typeof a !== "bigint" || typeof b !== "bigint") {
+    const [x, y] = [num(a), num(b)]
+    switch (op) {
+      case "+":
+        return x + y
+      case "-":
+        return x - y
+      case "*":
+        return x * y
+      case "/":
+        return x / y
+      case "//":
+        return floatDivmod(x, y)[0]
+      case "%":
+        return floatDivmod(x, y)[1]
+      default:
+        return x ** y
+    }
+  }
   switch (op) {
     case "+":
-      return exact ? a + b : num(a) + num(b)
     case "-":
-      return exact ? a - b : num(a) - num(b)
+      within(Math.max(bitsOf(a), bitsOf(b)) + 1)
+      return op === "+" ? a + b : a - b
     case "*":
-      return exact ? a * b : num(a) * num(b)
-    case "/": {
+      within(bitsOf(a) + bitsOf(b))
+      return a * b
+    case "/":
       // Exact where it divides evenly, so 10 ** 30 / 10 ** 10 isn't rounded.
-      if (exact && a % b === 0n) return a / b
-      return num(a) / num(b)
-    }
+      return a % b === 0n ? a / b : divide(a, b)
     case "//":
-      return exact ? floorDivide(a, b) : Math.floor(num(a) / num(b))
+      return floorDivide(a, b)
     case "%":
-      return exact
-        ? a - b * floorDivide(a, b)
-        : num(a) - num(b) * Math.floor(num(a) / num(b))
+      return a - b * floorDivide(a, b)
     default: {
-      // "**": exact for a whole base and a whole power that isn't negative, within reason.
-      if (exact && b >= 0n) {
-        if (b > 10_000n) fail("The result is too large")
-        return a ** b
+      // "**": exact for a whole power that isn't negative.
+      if (b < 0n) return Number(a) ** Number(b)
+      if (a !== 0n && a !== 1n && a !== -1n) {
+        if (b > BigInt(MAX_BITS)) tooLarge()
+        within(Math.ceil(log2Of(a) * Number(b)))
       }
-      return num(a) ** num(b)
+      return a ** b
     }
   }
 }
@@ -121,16 +209,79 @@ function binary(op: string, a: Value, b: Value): Value {
 function factorial(value: Value) {
   const n = whole(value, "factorial")
   if (n < 0n) fail("factorial needs a number that isn't negative")
-  if (n > 2_000n) fail("The result is too large")
+  // 1000! is 8,530 bits.
+  if (n > 1_000n) tooLarge()
   let product = 1n
   for (let i = 2n; i <= n; i++) product *= i
   return product
 }
 
-function gcd(a: Value, b: Value) {
-  let [x, y] = [whole(a, "gcd"), whole(b, "gcd")]
-  while (y !== 0n) [x, y] = [y, x % y]
-  return x < 0n ? -x : x
+function gcd(...values: Array<Value>) {
+  let result = 0n
+  for (const value of values) {
+    let other = whole(value, "gcd")
+    while (other !== 0n) [result, other] = [other, result % other]
+  }
+  return result < 0n ? -result : result
+}
+
+/** A double as the fraction it is exactly: a whole numerator over a power of two. */
+function exact(x: number): [bigint, bigint] {
+  const view = new DataView(new ArrayBuffer(8))
+  view.setFloat64(0, x)
+  const bits = view.getBigUint64(0)
+  const exponent = Number((bits >> 52n) & 0x7ffn)
+  const fraction = bits & 0xfffffffffffffn
+  const mantissa =
+    (bits >> 63n ? -1n : 1n) *
+    (exponent === 0 ? fraction : fraction | (1n << 52n))
+  const shift = (exponent === 0 ? 1 : exponent) - 1075
+  return shift >= 0
+    ? [mantissa << BigInt(shift), 1n]
+    : [mantissa, 1n << BigInt(-shift)]
+}
+
+/** A fraction to the nearest whole number, a half to the even one, as Python rounds. */
+function nearest(numerator: bigint, denominator: bigint) {
+  const floor = floorDivide(numerator, denominator)
+  const twice = 2n * (numerator - floor * denominator)
+  return twice > denominator || (twice === denominator && floor % 2n !== 0n)
+    ? floor + 1n
+    : floor
+}
+
+/**
+ * Python's `round`: to a whole number, or to `digits` decimal places
+ * (negative ones round to tens, hundreds), halves to the even neighbour,
+ * from the number's exact value (2.675 is a little under, so 2.67).
+ */
+function round(value: Value, digits?: Value): Value {
+  if (digits === undefined)
+    return typeof value === "bigint"
+      ? value
+      : Number.isFinite(value)
+        ? nearest(...exact(value))
+        : fail("round needs a finite number")
+  const places =
+    typeof digits === "bigint" || Number.isInteger(digits)
+      ? Number(digits)
+      : fail("round needs a whole number of digits")
+  if (typeof value === "bigint") {
+    if (places >= 0) return value
+    // Past its own digits, it rounds to 0.
+    if (-places > bitsOf(value)) return 0n
+    const unit = 10n ** BigInt(-places)
+    return nearest(value, unit) * unit
+  }
+  // A double has no digit past these places to round, or none before them.
+  if (!Number.isFinite(value) || places > 330) return value
+  if (places < -310) return 0
+  const [numerator, denominator] = exact(value)
+  const rounded =
+    places >= 0
+      ? nearest(numerator * 10n ** BigInt(places), denominator)
+      : nearest(numerator, denominator * 10n ** BigInt(-places))
+  return Number(`${rounded}e${-places}`)
 }
 
 const over =
@@ -138,53 +289,67 @@ const over =
   (...values: Array<Value>) =>
     fn(...values.map(num))
 
-/** Python's `math` functions, and the builtins a sum uses. */
-const FUNCTIONS: Record<string, (...values: Array<Value>) => Value> = {
-  sqrt: over(Math.sqrt),
-  cbrt: over(Math.cbrt),
-  exp: over(Math.exp),
-  log: over((x, base) =>
-    base === undefined ? Math.log(x) : Math.log(x) / Math.log(base)
-  ),
-  log2: over(Math.log2),
-  log10: over(Math.log10),
-  pow: over(Math.pow),
-  sin: over(Math.sin),
-  cos: over(Math.cos),
-  tan: over(Math.tan),
-  asin: over(Math.asin),
-  acos: over(Math.acos),
-  atan: over(Math.atan),
-  atan2: over(Math.atan2),
-  sinh: over(Math.sinh),
-  cosh: over(Math.cosh),
-  tanh: over(Math.tanh),
-  hypot: over(Math.hypot),
-  degrees: over((x) => (x * 180) / Math.PI),
-  radians: over((x) => (x * Math.PI) / 180),
-  fabs: over(Math.abs),
-  fmod: over((x, y) => x % y),
-  floor: (x) => (typeof x === "bigint" ? x : Math.floor(x)),
-  ceil: (x) => (typeof x === "bigint" ? x : Math.ceil(x)),
-  trunc: (x) => (typeof x === "bigint" ? x : Math.trunc(x)),
-  abs: (x) => (typeof x === "bigint" ? (x < 0n ? -x : x) : Math.abs(x)),
-  round: (x, digits) => {
-    if (typeof x === "bigint") return x
-    const scale = 10 ** num(digits ?? 0)
-    return Math.round(x * scale) / scale
-  },
-  min: (...values) => values.reduce((a, b) => (num(b) < num(a) ? b : a)),
-  max: (...values) => values.reduce((a, b) => (num(b) > num(a) ? b : a)),
-  factorial,
-  gcd
+/**
+ * Python's `math` functions, and the builtins a sum uses, each with the
+ * fewest and the most arguments it takes (no most: any number).
+ */
+const FUNCTIONS: Record<
+  string,
+  [run: (...values: Array<Value>) => Value, least: number, most?: number]
+> = {
+  sqrt: [over(Math.sqrt), 1, 1],
+  cbrt: [over(Math.cbrt), 1, 1],
+  exp: [over(Math.exp), 1, 1],
+  log: [
+    over((x, base) =>
+      base === undefined ? Math.log(x) : Math.log(x) / Math.log(base)
+    ),
+    1,
+    2
+  ],
+  log2: [over(Math.log2), 1, 1],
+  log10: [over(Math.log10), 1, 1],
+  pow: [over(Math.pow), 2, 2],
+  sin: [over(Math.sin), 1, 1],
+  cos: [over(Math.cos), 1, 1],
+  tan: [over(Math.tan), 1, 1],
+  asin: [over(Math.asin), 1, 1],
+  acos: [over(Math.acos), 1, 1],
+  atan: [over(Math.atan), 1, 1],
+  atan2: [over(Math.atan2), 2, 2],
+  sinh: [over(Math.sinh), 1, 1],
+  cosh: [over(Math.cosh), 1, 1],
+  tanh: [over(Math.tanh), 1, 1],
+  hypot: [over(Math.hypot), 1],
+  degrees: [over((x) => (x * 180) / Math.PI), 1, 1],
+  radians: [over((x) => (x * Math.PI) / 180), 1, 1],
+  fabs: [over(Math.abs), 1, 1],
+  fmod: [over((x, y) => x % y), 2, 2],
+  floor: [(x) => (typeof x === "bigint" ? x : Math.floor(x)), 1, 1],
+  ceil: [(x) => (typeof x === "bigint" ? x : Math.ceil(x)), 1, 1],
+  trunc: [(x) => (typeof x === "bigint" ? x : Math.trunc(x)), 1, 1],
+  abs: [(x) => (typeof x === "bigint" ? (x < 0n ? -x : x) : Math.abs(x)), 1, 1],
+  round: [round, 1, 2],
+  // Compared as given: a whole number and a decimal compare exactly, at any size.
+  min: [(...values) => values.reduce((a, b) => (b < a ? b : a)), 2],
+  max: [(...values) => values.reduce((a, b) => (b > a ? b : a)), 2],
+  factorial: [factorial, 1, 1],
+  gcd: [gcd, 1]
 }
 
 const CONSTANTS: Record<string, number> = {
   pi: Math.PI,
   e: Math.E,
-  tau: 2 * Math.PI,
-  inf: Infinity
+  tau: 2 * Math.PI
 }
+
+/** How many arguments a function takes, for the error that says so. */
+const takes = (least: number, most?: number) =>
+  most === undefined
+    ? `${least} or more arguments`
+    : least === most
+      ? `${least} argument${least === 1 ? "" : "s"}`
+      : `${least} or ${most} arguments`
 
 /** An expression's value. Throws what's wrong with it, for the model to read. */
 export function evaluate(expression: string): Value {
@@ -238,7 +403,7 @@ export function evaluate(expression: string): Value {
         return Object.hasOwn(CONSTANTS, token.name)
           ? CONSTANTS[token.name]
           : fail(`Unknown name: ${token.name}`)
-      const fn = Object.hasOwn(FUNCTIONS, token.name)
+      const [run, least, most] = Object.hasOwn(FUNCTIONS, token.name)
         ? FUNCTIONS[token.name]
         : fail(`Unknown function: ${token.name}`)
       const given: Array<Value> = []
@@ -247,8 +412,13 @@ export function evaluate(expression: string): Value {
         while (take(","))
         if (!take(")")) fail('Invalid expression: a ")" is missing')
       }
-      if (given.length === 0) fail(`${token.name} needs a number`)
-      return fn(...given)
+      if (given.length < least || given.length > (most ?? Infinity))
+        fail(`${token.name} takes ${takes(least, most)}`)
+      const result = run(...given)
+      // Python raises where a function has no answer (sqrt(-1)), so it never reaches the next step.
+      return typeof result === "number" && Number.isNaN(result)
+        ? fail("The result is not a number")
+        : result
     }
     return fail(`Invalid expression: unexpected "${token.op}"`)
   }
@@ -269,6 +439,8 @@ export function calculate(expression: string): string {
   const value = evaluate(expression)
   if (typeof value === "number" && Number.isNaN(value))
     fail("The result is not a number")
+  // A decimal past a double's range: Python raises an overflow here too.
+  if (typeof value === "number" && !Number.isFinite(value)) tooLarge()
   return String(value)
 }
 
