@@ -835,9 +835,11 @@ export class AfmTextAdapter extends BaseTextAdapter<
       this.guardrailsOf(options) ?? "inherited"
     ])
     const keys = options.messages.map(messageKey)
-    // A kept session, or one whose response waits for tool results.
-    const held =
-      (retain ? this.threads.get(key) : undefined) ?? this.paused.get(key)
+    // A kept session, or one whose response waits for tool results. None for a step let go since it began: what
+    // the thread holds now is a newer step's, and this one goes on in a session of its own.
+    const held = active.released
+      ? undefined
+      : ((retain ? this.threads.get(key) : undefined) ?? this.paused.get(key))
     const holds =
       !!held &&
       !held.busy &&

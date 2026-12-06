@@ -755,6 +755,51 @@ test("destroyThread() reaches a step at its RUN_STARTED: the step ends its sessi
   )
 })
 
+test("a step let go at its RUN_STARTED leaves the thread's newer session alone: it goes on in one of its own", async () => {
+  native.replies = [
+    [{ type: "done", text: "Newer." }],
+    [{ type: "done", text: "Older." }],
+    [{ type: "done", text: "Follow-up." }]
+  ]
+  const adapter = afmText({ native })
+  const old = adapter
+    .chatStream(chatOptions({ threadId: "g" }))
+    [Symbol.asyncIterator]()
+  assert.equal(((await old.next()).value as Chunk).type, "RUN_STARTED")
+  await adapter.destroyThread("g")
+  // A newer request on the thread, done while the old step waits.
+  await run(adapter, { threadId: "g" })
+  const [newer] = native.named("createSession").map((o) => o.sessionId)
+  const rest: Array<Chunk> = []
+  for (let c = await old.next(); !c.done; c = await old.next())
+    rest.push(c.value as Chunk)
+  assert.equal(textIn(rest), "Older.")
+  const sessions = native.named("createSession").map((o) => o.sessionId)
+  assert.equal(sessions.length, 2, "the old step made its own session")
+  assert.ok(
+    native.named("deleteSession").some((o) => o.sessionId === sessions[1]),
+    "the old step's session ended with it"
+  )
+  assert.ok(
+    !native.named("deleteSession").some((o) => o.sessionId === newer),
+    "the newer session stays"
+  )
+  const follow = await run(adapter, {
+    threadId: "g",
+    messages: [
+      ...asked,
+      { role: "assistant", content: "Newer." },
+      user("And tomorrow?")
+    ]
+  })
+  assert.equal(textIn(follow), "Follow-up.")
+  assert.equal(
+    native.named("createSession").length,
+    2,
+    "it went on in the newer session"
+  )
+})
+
 test("destroyThread() reaches a step while the adapter starts listening: its new session isn't kept", async () => {
   // Let go while the listener is registered: the step's new session isn't kept, and ends with the step.
   const slow = new FakeNative()
