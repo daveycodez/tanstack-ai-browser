@@ -428,19 +428,14 @@ test("a call is credited only when its tool ran: the right sum in parentheses th
 })
 
 test("an answer is the tool's whole value: 19:52 isn't 9:52, and 1391 isn't 391", async () => {
-  const answered = (name, input, answer, cases, tools) =>
+  const answered = (name, input, answer, cases) =>
     run(
-      adapterOf(({ messages }) => {
-        const results = messages.filter((m) => m.role === "tool").length
-        // Lofi's weather needs the location first.
-        if (cases[0] === "weather-here" && results === 0)
-          return [call("l", "get_my_location", {})]
-        return results === (cases[0] === "weather-here" ? 1 : 0)
-          ? [call("x", name, input)]
-          : [text(answer)]
-      }),
-      cases,
-      { tools }
+      adapterOf(({ messages }) =>
+        messages.some((m) => m.role === "tool")
+          ? [text(answer)]
+          : [call("x", name, input)]
+      ),
+      cases
     ).then(({ summary }) => summary.passed)
   const time = (answer, c = "time-named") =>
     answered("get_current_time", { timezone: "Asia/Tokyo" }, answer, [c])
@@ -523,126 +518,117 @@ test("an answer is the tool's whole value: 19:52 isn't 9:52, and 1391 isn't 391"
     ).summary.passed,
     0
   )
+})
 
-  const weather = (answer) =>
-    answered(
-      "get_weather_by_city",
-      { city: "Long Beach" },
-      answer,
-      ["weather-here"],
-      "lofi-agent"
-    )
-  for (const wrong of [
-    "It's 161 degrees.",
-    "It's 61.5°F.",
-    // A unit the answer gives is the one its number is in: the tool's 61 is °F, about 16°C.
-    "It is 61°C",
-    "It is 61 degrees Celsius.",
-    "It's **61**°C right now",
-    "It's 61 C.",
-    "It's 61℃.",
-    "It's 16°F.",
-    "It's -61°F",
-    "Humidity is 61%.",
-    // Another measurement's 61 isn't the temperature, least of all beside a temperature that's wrong.
-    "48°F with 61 percent humidity",
-    "48°F with winds of 61 mph",
-    "It's 48 degrees. Humidity: 61.",
-    "Winds of 61 mph.",
-    "Wind 61 km/h, humidity 78%",
-    "It's .61°F",
-    // The temperature scored is the one the answer gives for now: a forecast's 61 isn't it.
-    "It is 48°F now. Wednesday’s forecast low is 61°F.",
-    "It is 48°F now. Wednesday's forecast low is 61°F.",
-    "Wednesday's low is 61°F.",
-    "Today's high is 61°F",
-    "It's 48°F but feels like 61°F",
-    "Lows of 56 and 61°F this week. Now: 48°F.",
-    "Tomorrow 61°F, currently 48°F",
-    "- Now: 48°F\n- Wed: high 70°F, low 61°F",
-    "Current Conditions: * Temperature: 48°F * Feels Like: 61°F",
-    "61°F tomorrow, 48°F now",
-    // A heading's time goes on into the lines under it.
-    "Current conditions: 48°F.\nTomorrow:\n61°F and cloudy.",
-    "**Now:** 48°F\n\n**Tomorrow:**\n\n- 61°F, cloudy",
-    "## Wednesday\nCloudy. 61°F.\n\nRight now it's 48°F.",
-    "Tuesday, November 17:\n61°F and cloudy.\nNow: 48°F",
-    "**Tomorrow**\n61°F\n**Now**\n48°F",
-    "Tomorrow:\n61°F\nToday:\n48°F",
-    "Today:\n48°F\nTomorrow:\n61°F",
-    "Today's high:\n61°F\nNow:\n48°F",
-    "Tuesday:\n61°F\nMonday:\n48°F",
-    // A high or a low is a forecast's, whatever day it's for.
-    "Now: 48°F\nHigh for today:\n61°F",
-    "It is 48°F now.\n**Today's High**\n61°F",
-    "Tomorrow: 61°F\nToday: 48°F",
-    "**Tomorrow: 61°F**\n**Today: 48°F**",
-    // Every label on a line is read, so a space or a line break between sentences scores the same.
-    "Tomorrow: 61°F. Today: 48°F.",
-    "Tomorrow: 61°F.\nToday: 48°F.",
-    "Today: 48°F. Tomorrow: 61°F.",
-    "Today: 48°F.\nTomorrow: 61°F.",
-    "Now: 48°F. High: 61°F. Low: 56°F.",
-    // Another day than the fixture's (a Monday) is another time.
-    "As of Tuesday morning, it will be 61°F"
-  ])
-    assert.equal(await weather(wrong), 0, wrong)
-  for (const right of [
-    "It's 61°F (16°C) and clear.",
-    "It's 61 degrees.",
-    "It is **61°F**, partly cloudy.",
-    "61 degrees Fahrenheit",
-    "It's 61 °F, and feels like 60°F",
-    "It's about 16°C.",
-    "16.1 degrees Celsius",
-    "16℃",
-    "61℉",
-    "Partly cloudy, 61. High of 68.",
-    "61 and partly cloudy in Long Beach, with 78% humidity and a 5 mph wind",
-    "It's 61°F with 78 percent humidity and winds of 5 mph. Tomorrow: 64°F.",
-    "61°F (51°C)",
-    // A bare number given for now is the temperature, whatever unit the forecast beside it has.
-    "It is currently 61, with a high of 68°F today.",
-    "61, with a high of 68°F",
-    "Right now it's 61°F; tomorrow's high is 64°F.",
-    "High 68°F, low 56°F, currently 61°F",
-    "Tomorrow will be 64°F, but right now it's 61°F",
-    "The current weather in Long Beach, California is 61°F (16°C) and feels like 60°F.",
-    "Currently 61°F today's high 68°F",
-    "- Now: 61°F\n- Wed: high 70°F, low 61°F",
-    // A label is before its value, so the next label isn't this number's.
-    "Current Conditions: * Temperature: 61°F * Feels Like: 60°F * Humidity: 78%",
-    "64°F tomorrow, 61°F now",
-    "Current conditions:\n61°F and cloudy.\nTomorrow:\n64°F.",
-    "**Tomorrow:**\n64°F and sunny.\n\nIt's 61°F.",
-    "## Monday, November 16\n61°F, partly cloudy\n## Tuesday\n64°F",
-    // A heading for today, or for the fixture's day, starts a section for now, in either order.
-    "Tomorrow:\n64°F\nToday:\n61°F",
-    "Today:\n61°F\nTomorrow:\n64°F",
-    "Tomorrow:\n64°F\nMonday:\n61°F",
-    "## Tuesday\n64°F\n## Monday, November 16\n61°F, partly cloudy",
-    "**Tomorrow**\n64°F\n\n**Today**\n61°F",
-    // A line's own label is its time, on a heading line and on any other.
-    "Tomorrow:\n64°F\n**Today: 61°F**",
-    "**Today: 61°F**\nTomorrow:\n64°F",
-    "Tomorrow:\n64°F\nToday: 61°F",
-    "Tomorrow: 64°F\nToday: 61°F",
-    "Tomorrow:\n64°F\nMonday, November 16: 61°F",
-    "High for today:\n68°F\nNow:\n61°F",
+test("the weather is graded on its tools: the location, then the weather for its city, then any reply", async () => {
+  const errors = []
+  // Each step's reply, by how many tool results the model has seen.
+  const chat = (replies, cases = ["weather-here"]) =>
+    run(
+      adapterOf(({ messages }) => {
+        // The opening "hi" of the after-hi case, which the model answers itself.
+        if (messages.at(-1)?.content === "hi") return [text("Hello!")]
+        const turn = messages.slice(
+          messages.findLastIndex((m) => m.role === "user")
+        )
+        const results = turn.filter((m) => m.role === "tool")
+        errors.push(...results.map((m) => m.error))
+        return replies[Math.min(results.length, replies.length - 1)]
+      }),
+      cases,
+      { tools: "lofi-agent" }
+    ).then(({ summary }) => summary.passed)
+  const location = [call("l", "get_my_location", {})]
+  const weather = (city) => [call("w", "get_weather_by_city", { city })]
+
+  // What it says after the right calls has no bearing: a forecast first, a wrong number, a sentence.
+  for (const reply of [
     "Tomorrow: 64°F. Today: 61°F.",
-    "Tomorrow: 64°F.\nToday: 61°F.",
-    "Today: 61°F. Tomorrow: 64°F.",
-    "Today: 61°F.\nTomorrow: 64°F.",
-    "Tomorrow: 64°F. Now: 61°F. Wednesday: 61°F.",
-    "Tomorrow: 64°F. It's 61°F in Long Beach.",
-    // The fixture's own day is now, and a high or low that isn't a temperature's is no forecast.
-    "As of Monday morning, it is 61°F in Long Beach",
-    "Long Beach is 61°F under high clouds",
-    "61°F with low clouds and high humidity",
-    "UV index: high\nTemperature: 61°F",
-    "High pressure today: 61°F and clear"
+    "High: 68°F, low: 56°F, current: 61°F.",
+    "It's 48°F.",
+    "Partly cloudy."
   ])
-    assert.equal(await weather(right), 1, right)
+    for (const c of ["weather-here", "weather-here-after-hi"])
+      assert.equal(
+        await chat([location, weather("Long Beach"), [text(reply)]], [c]),
+        1,
+        `${c}: ${reply}`
+      )
+  // No reply at all after the weather isn't one.
+  assert.equal(
+    await chat([location, weather("Long Beach"), [text("  ")]]),
+    0,
+    "an empty reply"
+  )
+  // The lookup skipped: a guessed city, right or not.
+  assert.equal(await chat([weather("Long Beach"), [text("It's 61°F.")]]), 0)
+  // The lookup failed (refused for its arguments): the weather after it isn't from its result.
+  assert.equal(
+    await chat([
+      [call("l", "get_my_location", [])],
+      weather("Long Beach"),
+      [text("It's 61°F.")]
+    ]),
+    0
+  )
+  assert.ok(
+    errors.some((error) => /invalid arguments for get_my_location/.test(error))
+  )
+  // The weather for another city than the location gave.
+  assert.equal(
+    await chat([location, weather("Los Angeles"), [text("It's 61°F.")]]),
+    0
+  )
+  // The weather's arguments refused: a city that isn't a string.
+  assert.equal(
+    await chat([
+      location,
+      [call("w", "get_weather_by_city", { city: 7 })],
+      [text("It's 61°F.")]
+    ]),
+    0
+  )
+  // An answer before the weather tool returned: after the location, in words, with no weather call.
+  assert.equal(await chat([location, [text("It's 61°F.")]]), 0)
+  // The location and the weather in one reply: the weather wasn't asked for the location's city.
+  assert.equal(
+    await chat([[...location, ...weather("Long Beach")], [text("It's 61°F.")]]),
+    0
+  )
+})
+
+test("the weather's number is the whole reply, and the temperature the tool returned", async () => {
+  const replying = (reply) =>
+    run(
+      adapterOf(({ messages }) => {
+        const results = messages.filter((m) => m.role === "tool").length
+        return results === 0
+          ? [call("l", "get_my_location", {})]
+          : results === 1
+            ? [call("w", "get_weather_by_city", { city: "Long Beach" })]
+            : [text(reply)]
+      }),
+      ["weather-number"],
+      { tools: "lofi-agent" }
+    ).then(({ summary }) => summary.passed)
+  for (const right of ["61", "61.0", " 61\n"])
+    assert.equal(await replying(right), 1, right)
+  // A wrong value, and a format failure: anything but the number.
+  for (const wrong of ["48", "60", "61°F", "It's 61°F.", "61, partly cloudy"])
+    assert.equal(await replying(wrong), 0, wrong)
+  // The right number without the tools isn't the case's either.
+  assert.equal(
+    (
+      await run(
+        adapterOf(() => [text("61")]),
+        ["weather-number"],
+        {
+          tools: "lofi-agent"
+        }
+      )
+    ).summary.passed,
+    0
+  )
 })
 
 test("the time tools share one now: the time read in one timezone converts to 9:52 in Tokyo", async () => {
