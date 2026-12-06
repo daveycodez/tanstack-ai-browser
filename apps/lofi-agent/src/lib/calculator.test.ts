@@ -269,3 +269,14 @@ test("calculate: hypot and gcd of nothing are 0, as Python's are", () => {
   assert.equal(calculate("hypot(3, 4)"), "5")
   assert.equal(calculate("gcd(12)"), "12")
 })
+
+test("calculate: degrees and radians of a large angle are finite, as Python's are", () => {
+  assert.equal(calculate("radians(1e308)"), "1.7453292519943295e+306")
+  assert.equal(calculate("degrees(1e306)"), "5.729577951308232e+307")
+  assert.equal(calculate("degrees(pi)"), "180")
+  assert.equal(calculate("radians(180)"), "3.141592653589793")
+  assert.equal(calculate("degrees(0.1)"), "5.729577951308233")
+  assert.equal(calculate("radians(57.3)"), "1.0000736613927508")
+  assert.equal(calculate("radians(90)"), "1.5707963267948966")
+  assert.equal(calculate("degrees(2)"), "114.59155902616465")
+})

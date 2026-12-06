@@ -427,6 +427,86 @@ test("a call is credited only when its tool ran: the right sum in parentheses th
   }
 })
 
+test("an answer is the tool's whole value: 19:52 isn't 9:52, and 1391 isn't 391", async () => {
+  const answered = (name, input, answer, cases, tools) =>
+    run(
+      adapterOf(({ messages }) => {
+        const results = messages.filter((m) => m.role === "tool").length
+        // Lofi's weather needs the location first.
+        if (cases[0] === "weather-here" && results === 0)
+          return [call("l", "get_my_location", {})]
+        return results === (cases[0] === "weather-here" ? 1 : 0)
+          ? [call("x", name, input)]
+          : [text(answer)]
+      }),
+      cases,
+      { tools }
+    ).then(({ summary }) => summary.passed)
+  const time = (answer, c = "time-named") =>
+    answered("get_current_time", { timezone: "Asia/Tokyo" }, answer, [c])
+  for (const c of ["time", "time-named"]) {
+    assert.equal(await time("It's 19:52 in Tokyo.", c), 0, c)
+    assert.equal(await time("It's 9:52 AM in Tokyo.", c), 1, c)
+  }
+  for (const wrong of [
+    "It's 9:52 PM in Tokyo.",
+    "It is 09:52:00 p.m. there.",
+    "09:520",
+    "The time is 109:52."
+  ])
+    assert.equal(await time(wrong), 0, wrong)
+  for (const right of [
+    "09:52",
+    "It is currently 09:52:00 in Tokyo (2026-11-16T09:52:00+09:00).",
+    "**9:52 a.m.**, Monday. In Los Angeles it's 4:52 PM.",
+    "It's 9:52."
+  ])
+    assert.equal(await time(right), 1, right)
+
+  const sum = (answer) =>
+    answered("calculate", { expression: "17 * 23" }, answer, [
+      "math-after-greeting"
+    ])
+  for (const wrong of [
+    "It's 1391.",
+    "3910",
+    "391.5",
+    "0.391",
+    "1,391",
+    "391,000"
+  ])
+    assert.equal(await sum(wrong), 0, wrong)
+  for (const right of [
+    "It's 391.",
+    "17 × 23 = **391**",
+    "391.0",
+    "17*23=391, so 391"
+  ])
+    assert.equal(await sum(right), 1, right)
+  // No call, and the wrong number: the direct answer is held to the same value.
+  assert.equal(
+    (
+      await run(
+        adapterOf(() => [text("1391")]),
+        ["math-after-greeting"]
+      )
+    ).summary.passed,
+    0
+  )
+
+  const weather = (answer) =>
+    answered(
+      "get_weather_by_city",
+      { city: "Long Beach" },
+      answer,
+      ["weather-here"],
+      "lofi-agent"
+    )
+  assert.equal(await weather("It's 161 degrees."), 0)
+  assert.equal(await weather("It's 61.5°F."), 0)
+  assert.equal(await weather("It's 61°F (16°C) and clear."), 1)
+})
+
 test("the time tools share one now: the time read in one timezone converts to 9:52 in Tokyo", async () => {
   const results = []
   const reading = (calls, answer, cases = ["time"]) =>

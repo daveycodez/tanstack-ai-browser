@@ -376,8 +376,9 @@ const FUNCTIONS: Record<
   cosh: [over(Math.cosh), 1, 1],
   tanh: [over(Math.tanh), 1, 1],
   hypot: [over(Math.hypot), 0],
-  degrees: [over((x) => (x * 180) / Math.PI), 1, 1],
-  radians: [over((x) => (x * Math.PI) / 180), 1, 1],
+  // By Python's own factors: multiplying first overflows for a large angle.
+  degrees: [over((x) => x * (180 / Math.PI)), 1, 1],
+  radians: [over((x) => x * (Math.PI / 180)), 1, 1],
   fabs: [over(Math.abs), 1, 1],
   fmod: [over((x, y) => x % y), 2, 2],
   // Whole numbers, as Python's are, so what's worked out from one stays exact.

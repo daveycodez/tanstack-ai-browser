@@ -383,6 +383,19 @@ type Case = {
 const WORLD_SERIES = /Brewers/i
 
 /**
+ * A whole number in an answer, as the whole of a number there: 391 (or
+ * 391.0), not 1391, 3910, 1,391, 0.391 or 391.5.
+ */
+const whole = (value: number) =>
+  new RegExp(String.raw`(?<!\d|\d[.,])${value}(?:\.0+)?(?!\d|[.,]\d)`)
+
+/**
+ * 9:52 in the morning, as the whole of a time in an answer (09:52,
+ * 9:52:00 AM): not 19:52, nor 9:52 PM.
+ */
+const MORNING = /(?<![\d:])0?9:52(?!\d)(?!(?::\d\d)?\s*p\.?m)/i
+
+/**
  * A time-tool call for Tokyo: `get_current_time`'s timezone, or a
  * `convert_time` to Tokyo of the time it is now (16:52 in Los Angeles, say):
  * a conversion of any other time isn't the time in Tokyo.
@@ -432,7 +445,7 @@ const CASES: Array<Case> = [
     history: [],
     tools: ["get_current_time", "convert_time"],
     input: forTokyo,
-    answer: /9:52|09:52/
+    answer: MORNING
   },
   // The same with the tool named (`toolChoice`) in the first step: the call is the step's reply.
   {
@@ -442,7 +455,7 @@ const CASES: Array<Case> = [
     tools: ["get_current_time"],
     first: { toolChoice: { type: "tool", name: "get_current_time" } },
     input: forTokyo,
-    answer: /9:52|09:52/
+    answer: MORNING
   },
   {
     name: "world-series-after-story",
@@ -475,7 +488,7 @@ const CASES: Array<Case> = [
           (input as { expression?: unknown } | null)?.expression ?? ""
         ).replace(/[\s()]/g, "")
       ),
-    answer: /391/
+    answer: whole(391)
   },
   // Lofi Agent's tools: the weather where the user is (61°): the location, then the weather for its city.
   {
@@ -488,7 +501,7 @@ const CASES: Array<Case> = [
       /long beach/i.test(
         String((input as { city?: unknown } | null)?.city ?? "")
       ),
-    answer: /61/,
+    answer: whole(61),
     only: "lofi-agent"
   },
   // The same as a second turn, after one the model answers itself.
@@ -503,7 +516,7 @@ const CASES: Array<Case> = [
       /long beach/i.test(
         String((input as { city?: unknown } | null)?.city ?? "")
       ),
-    answer: /61/,
+    answer: whole(61),
     only: "lofi-agent"
   }
 ]
