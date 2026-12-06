@@ -561,7 +561,15 @@ test("an answer is the tool's whole value: 19:52 isn't 9:52, and 1391 isn't 391"
     "Tomorrow 61°F, currently 48°F",
     "- Now: 48°F\n- Wed: high 70°F, low 61°F",
     "Current Conditions: * Temperature: 48°F * Feels Like: 61°F",
-    "61°F tomorrow, 48°F now"
+    "61°F tomorrow, 48°F now",
+    // A heading's time goes on into the lines under it.
+    "Current conditions: 48°F.\nTomorrow:\n61°F and cloudy.",
+    "**Now:** 48°F\n\n**Tomorrow:**\n\n- 61°F, cloudy",
+    "## Wednesday\nCloudy. 61°F.\n\nRight now it's 48°F.",
+    "Tuesday, November 17:\n61°F and cloudy.\nNow: 48°F",
+    "**Tomorrow**\n61°F\n**Now**\n48°F",
+    // Another day than the fixture's (a Monday) is another time.
+    "As of Tuesday morning, it will be 61°F"
   ])
     assert.equal(await weather(wrong), 0, wrong)
   for (const right of [
@@ -589,7 +597,16 @@ test("an answer is the tool's whole value: 19:52 isn't 9:52, and 1391 isn't 391"
     "- Now: 61°F\n- Wed: high 70°F, low 61°F",
     // A label is before its value, so the next label isn't this number's.
     "Current Conditions: * Temperature: 61°F * Feels Like: 60°F * Humidity: 78%",
-    "64°F tomorrow, 61°F now"
+    "64°F tomorrow, 61°F now",
+    "Current conditions:\n61°F and cloudy.\nTomorrow:\n64°F.",
+    "**Tomorrow:**\n64°F and sunny.\n\nIt's 61°F.",
+    "## Monday, November 16\n61°F, partly cloudy\n## Tuesday\n64°F",
+    // The fixture's own day is now, and a high or low that isn't a temperature's is no forecast.
+    "As of Monday morning, it is 61°F in Long Beach",
+    "Long Beach is 61°F under high clouds",
+    "61°F with low clouds and high humidity",
+    "UV index: high\nTemperature: 61°F",
+    "High pressure today: 61°F and clear"
   ])
     assert.equal(await weather(right), 1, right)
 })

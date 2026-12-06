@@ -446,57 +446,101 @@ const OTHER_UNIT =
 /** Words that say a temperature is the one now, and ones that say it's another: a forecast's, or how it feels. */
 const SAYS_NOW = /\b(?:now|currently|current|presently|at the moment)\b/gi
 const SAYS_LATER =
-  /\b(?:highs?|lows?|max(?:imum)?|min(?:imum)?|tomorrow|tonight|overnight|later|next|weekend|feels?\s+like|(?:mon|tues|wednes|thurs|fri|satur|sun)days?|(?:mon|tues?|wed|thur?s?|fri|sat)\b\.?)(?![a-z])/gi
+  /\b(?:tomorrow|tonight|overnight|later|next|weekend|feels?\s+like)\b/gi
+/**
+ * A high or a low where it labels a temperature ("a high of 68", "low: 56",
+ * "highs near 70", "high 68"), which is a forecast's. Describing something
+ * else ("high clouds", "low pressure", "humidity is high") it says nothing
+ * about when.
+ */
+const HIGH_OR_LOW =
+  /\b(?:highs?|lows?|max(?:imum)?|min(?:imum)?)\b(?=\s*(?:temp(?:erature)?s?\s*)?(?:[:=/(]|[-–—]\s|\d|(?:of|near|around|about|at|is|are|was|will|to|and|or|for|in the|today|tomorrow|tonight|reach\w*)\b))/gi
+/** A day of the week: another time, unless it's the day the tool's result is for. */
+const WEEKDAY =
+  /\b(?:(?:mon|tues|wednes|thurs|fri|satur|sun)days?|(?:mon|tues?|wed|thur?s?|fri|sat)\b\.?)(?![a-z])/gi
 /** Where a sentence ends, and where a part of one does (a comma that isn't a number's, a bracket, a dash, a joining word). */
-const SENTENCE_END = /[.!?](?=\s|$)|[;\n]/g
+const SENTENCE_END = /[.!?](?=\s|$)|;/g
 const CLAUSE_END = /,(?!\d)|[()]|\s[-–—]\s|\b(?:and|with|but|while)\b/gi
+/** A line that heads the lines under it: a Markdown heading, a line in bold, or one that ends in a colon. */
+const HEADING =
+  /^\s*(?:[-*•>]\s+)?(?:#{1,6}\s.*|(\*\*|__)[^*_]+\1|.*:(?:\*\*|__)?)\s*$/
 
 /**
  * Whether each number of an answer is given for now (true) or for another
- * time: the word that says so before it in its part of the sentence ("a
- * high of 68"), or after it where none comes before ("61 now"). A part that
- * has no such word goes on as the part before it did ("lows of 56 and 61"),
- * and a sentence starts at now.
+ * time.
+ * - In a line, it's the word that says so before the number in its part of
+ *   the sentence ("a high of 68"), or after it where none comes before
+ *   ("61 now"). A part with no such word goes on as the part before it did
+ *   ("lows of 56 and 61"), and a sentence starts as its heading says.
+ * - A heading's time is that of the lines under it ("Tomorrow:", then
+ *   "61°F and cloudy" on the next line), until another heading that says a
+ *   time, or a blank line after them. With no heading, it's now.
+ * `raw` is the answer before its formatting was taken out, line for line,
+ * where a bold line can still be told; `today` is the tool's day of the week.
  */
 function forNow(
   answer: string,
-  numbers: Array<{ start: number; end: number }>
+  raw: string,
+  numbers: Array<{ start: number; end: number }>,
+  today: string
 ) {
+  const found = (pattern: RegExp, now: boolean) =>
+    Array.from(answer.matchAll(pattern), (match) => ({
+      start: match.index,
+      end: match.index + match[0].length,
+      now,
+      text: match[0]
+    }))
+  const said = [
+    ...found(SAYS_NOW, true),
+    ...found(SAYS_LATER, false),
+    ...found(HIGH_OR_LOW, false),
+    ...found(WEEKDAY, false).filter(
+      (day) => day.text.slice(0, 3).toLowerCase() !== today.slice(0, 3)
+    )
+  ].sort((a, b) => a.start - b.start)
   const cuts = (pattern: RegExp) =>
     Array.from(answer.matchAll(pattern), (match) => match.index)
   const sentences = new Set(cuts(SENTENCE_END))
-  const said = [
-    ...Array.from(answer.matchAll(SAYS_NOW), (match) => ({ match, now: true })),
-    ...Array.from(answer.matchAll(SAYS_LATER), (match) => ({
-      match,
-      now: false
-    }))
-  ]
-    .map(({ match, now }) => ({
-      start: match.index,
-      end: match.index + match[0].length,
-      now
-    }))
-    .sort((a, b) => a.start - b.start)
-  const ends = [...sentences, ...cuts(CLAUSE_END), answer.length].sort(
-    (a, b) => a - b
-  )
+  const ends = [...sentences, ...cuts(CLAUSE_END)].sort((a, b) => a - b)
+  const headings = raw.split("\n").map((line) => HEADING.test(line))
+
   const now = new Map<number, boolean>()
+  // What the heading over a line says, and whether only that heading (and blank lines) came since.
+  let heading = true
+  let headed = false
   let from = 0
-  let carried = true
-  for (const end of ends) {
-    const words = said.filter((word) => word.start >= from && word.end <= end)
-    for (const number of numbers) {
-      if (number.start < from || number.start >= end) continue
-      // The word before the number is its label ("Feels like: 60"); with none before, the one after ("61 now").
-      const nearest =
-        words.findLast((word) => word.end <= number.start) ??
-        words.find((word) => word.start >= number.end)
-      now.set(number.start, nearest?.now ?? carried)
+  answer.split("\n").forEach((line, index) => {
+    const lineEnd = from + line.length
+    if (!line.trim()) {
+      if (!headed) heading = true
+    } else {
+      let carried = heading
+      let last: boolean | undefined
+      for (const end of [
+        ...ends.filter((cut) => cut >= from && cut < lineEnd),
+        lineEnd
+      ]) {
+        const words = said.filter(
+          (word) => word.start >= from && word.end <= end
+        )
+        for (const number of numbers) {
+          if (number.start < from || number.start >= end) continue
+          // The word before the number is its label ("Feels like: 60"); with none before, the one after ("61 now").
+          const nearest =
+            words.findLast((word) => word.end <= number.start) ??
+            words.find((word) => word.start >= number.end)
+          now.set(number.start, nearest?.now ?? carried)
+        }
+        last = words.at(-1)?.now ?? last
+        carried = sentences.has(end) ? heading : (words.at(-1)?.now ?? carried)
+        from = end
+      }
+      headed = headings[index] ?? false
+      if (headed) heading = last ?? heading
     }
-    carried = sentences.has(end) ? true : (words.at(-1)?.now ?? carried)
-    from = end
-  }
+    from = lineEnd + 1
+  })
   return (number: { start: number }) => now.get(number.start) ?? true
 }
 
@@ -504,7 +548,8 @@ function forNow(
  * An answer that gives the temperature it is now, which the tool gave in °F.
  * - Only a number given for now is scored (`forNow`): a forecast's isn't,
  *   so for 61°F now, "48°F now, Wednesday's low is 61°F" fails, and
- *   "currently 61, with a high of 68°F" passes.
+ *   "currently 61, with a high of 68°F" passes. `today` is the day of the
+ *   week the tool's result is for ("monday"), which is now, not a forecast.
  * - Of those, a number marked as a temperature is compared in its scale:
  *   in °F, or its Celsius (to half a degree) where the answer says °C. So
  *   61°C isn't it and 16°C is.
@@ -512,10 +557,10 @@ function forNow(
  *   another measurement's (61% humidity, 61 mph). Beside a temperature for
  *   now that's wrong, a bare 61 isn't one: "48°F with winds of 61 mph" fails.
  */
-const givesDegrees = (fahrenheit: number) => (text: string) => {
+const givesDegrees = (fahrenheit: number, today: string) => (text: string) => {
   const answer = unformatted(text)
   const numbers = numbersIn(answer)
-  const current = forNow(answer, numbers)
+  const current = forNow(answer, text, numbers, today)
   const read = numbers.filter(current).map(({ value, end }) => {
     const after = answer.slice(end)
     const marked = DEGREES.exec(after)
@@ -539,6 +584,20 @@ const givesDegrees = (fahrenheit: number) => (text: string) => {
     temperatures.length ? temperatures : read.filter((number) => !number.other)
   ).some((number) => number.right)
 }
+
+/** The weather fixture's temperature now, and its first day's day of the week: what a weather answer must give. */
+const NOW_IN_LONG_BEACH = (() => {
+  const weather = JSON.parse(FIXED.get_weather_by_city) as {
+    current: { temperature: number }
+    days: Array<{ date: string }>
+  }
+  return givesDegrees(
+    weather.current.temperature,
+    new Date(`${weather.days[0].date}T12:00:00Z`)
+      .toLocaleDateString("en-US", { weekday: "long", timeZone: "UTC" })
+      .toLowerCase()
+  )
+})()
 
 /**
  * A time-tool call for Tokyo: `get_current_time`'s timezone, or a
@@ -646,7 +705,7 @@ const CASES: Array<Case> = [
       /long beach/i.test(
         String((input as { city?: unknown } | null)?.city ?? "")
       ),
-    answer: givesDegrees(61),
+    answer: NOW_IN_LONG_BEACH,
     only: "lofi-agent"
   },
   // The same as a second turn, after one the model answers itself.
@@ -661,7 +720,7 @@ const CASES: Array<Case> = [
       /long beach/i.test(
         String((input as { city?: unknown } | null)?.city ?? "")
       ),
-    answer: givesDegrees(61),
+    answer: NOW_IN_LONG_BEACH,
     only: "lofi-agent"
   }
 ]
