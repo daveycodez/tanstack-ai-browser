@@ -3302,7 +3302,7 @@ const draftOnly =
   '```tool_call\n{"name": "edit_deck", "arguments": {"deck": "Draft"}}\n```'
 const useDraft = [{ role: "user", content: "Use Draft. Add one." }]
 
-test("a call that lacks required properties is asked to fill them under its whole schema, its own values pinned; it keeps them, and goes as written unless the result passes the schema", async () => {
+test("a call that lacks required properties is asked again under its whole schema, its own values pinned; it keeps them, and goes as written unless the result passes the schema", async () => {
   control.pieces = [draftOnly]
   // The answer names another deck: only the missing count is taken.
   control.answer = JSON.stringify({
@@ -3344,6 +3344,90 @@ test("a call that lacks required properties is asked to fill them under its whol
       JSON.stringify(args)
     )
   }
+})
+
+test("without notes, a call with keys its schema doesn't allow is asked again, its sound properties pinned: another tool's from and to go, its cards stay as written", async () => {
+  // Gemini Nano (Chrome), its thinking off, at "add them all" after a list of similar cards.
+  const add = {
+    name: "add_cards_to_deck",
+    description: "",
+    inputSchema: {
+      type: "object",
+      properties: {
+        cards: {
+          type: "array",
+          items: {
+            type: "object",
+            properties: {
+              card_name: { type: "string" },
+              quantity: { type: "integer" },
+              board: {
+                type: "string",
+                enum: ["mainboard", "sideboard", "maybeboard"]
+              }
+            },
+            required: ["card_name", "quantity", "board"],
+            additionalProperties: false
+          }
+        }
+      },
+      required: ["cards"],
+      additionalProperties: false
+    }
+  }
+  const cards = ["Duress", "Inquisition of Kozilek", "Divest"].map(
+    (card_name) => ({ card_name, quantity: 1, board: "mainboard" })
+  )
+  const fenced = (args: unknown) =>
+    "```tool_call\n" +
+    JSON.stringify({ name: "add_cards_to_deck", arguments: args }) +
+    "\n```"
+  const addAll = [{ role: "user", content: "add them all" }]
+  control.pieces = [fenced({ cards, from: "deck", to: "mainboard" })]
+  // An answer with other cards: the call's own stay.
+  control.answer = JSON.stringify({
+    name: "add_cards_to_deck",
+    arguments: { cards: cards.slice(0, 1) }
+  })
+  const chunks = await run({ tools: [add], messages: addAll })
+  assert.deepEqual(chunks.find((c) => c.type === "TOOL_CALL_END")?.input, {
+    cards
+  })
+  assert.deepEqual(
+    control.prompts.at(-1)?.options.responseConstraint,
+    callTo({
+      name: "add_cards_to_deck",
+      inputSchema: {
+        ...add.inputSchema,
+        allOf: [
+          { properties: { cards: { const: cards } }, required: ["cards"] }
+        ]
+      }
+    })
+  )
+
+  // An answer that keeps a key the schema refuses: the call goes as written, for chat() to report.
+  Object.assign(control, {
+    prompts: [],
+    answer: JSON.stringify({
+      name: "add_cards_to_deck",
+      arguments: { cards, to: "mainboard" }
+    })
+  })
+  const kept = await run({ tools: [add], messages: addAll, threadId: "kept" })
+  assert.deepEqual(kept.find((c) => c.type === "TOOL_CALL_END")?.input, {
+    cards,
+    from: "deck",
+    to: "mainboard"
+  })
+
+  // A call its schema passes is the model's as written: nothing is asked again.
+  Object.assign(control, { prompts: [], pieces: [fenced({ cards })] })
+  const passed = await run({ tools: [add], messages: addAll, threadId: "ok" })
+  assert.deepEqual(passed.find((c) => c.type === "TOOL_CALL_END")?.input, {
+    cards
+  })
+  assert.equal(control.prompts.length, 1)
 })
 
 test("an argument ask that fails after a piece leaves the call as written, and its piece counts in the step's completion tokens", async () => {

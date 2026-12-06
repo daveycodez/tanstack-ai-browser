@@ -80,37 +80,50 @@ export function declaredArguments(
   }
 }
 
-/**
- * The properties a call's arguments lack that its tool's schema requires (at
- * the top level): all of them where the arguments aren't an object. Gemini
- * Nano (Chrome), its thinking off, wrote `lookup_mtg_cards_by_name` with `{}`
- * for "what does thoughtseize do?", though the schema required `card_names`.
- * Such a call would only be refused: the missing properties are asked for,
- * held to the schema with the call's own values pinned (`pinnedTool`, adapter.ts).
- */
-export function missingRequired(
-  tool: Pick<Tool, "inputSchema"> | undefined,
-  args: unknown
-): Array<string> {
-  const schema = (tool?.inputSchema ?? {}) as Schema
-  const required = Array.isArray(schema.required) ? schema.required : []
-  return required.filter((key) => !isObject(args) || !Object.hasOwn(args, key))
-}
+/** A key as a JSON Pointer token, URI-encoded, as the schema check writes an issue's location. */
+const pointerToken = (key: string) =>
+  encodeURI(key.replaceAll("~", "~0").replaceAll("/", "~1"))
 
-/** Whether a call's arguments lack a property its tool's schema requires (`missingRequired`). */
-export function lacksRequired(
-  tool: Pick<Tool, "inputSchema"> | undefined,
+/**
+ * Where a call's arguments fail its tool's schema (`validateJsonSchema`, the
+ * check `chat()` makes): the properties the check finds nothing wrong with,
+ * none where the arguments aren't an object. Undefined where they pass. Such
+ * a call would only be refused: the rest is asked for again, held to the
+ * schema with these pinned (`pinnedTool`, adapter.ts). Gemini Nano (Chrome),
+ * its thinking off, wrote `lookup_mtg_cards_by_name` with `{}` for "what does
+ * thoughtseize do?", though the schema required `card_names`, and wrote an
+ * `add_cards_to_deck` call with the right `cards` and another tool's `from`
+ * and `to`, which its schema doesn't allow.
+ */
+export function soundArguments(
+  tool: Pick<Tool, "inputSchema">,
   args: unknown
-): boolean {
-  return missingRequired(tool, args).length > 0
+): Record<string, unknown> | undefined {
+  const checked = validateJsonSchema(
+    (tool.inputSchema ?? { type: "object", properties: {} }) as never,
+    args
+  )
+  if (!checked.issues) return undefined
+  if (!isObject(args)) return {}
+  const at = checked.issues.map((issue) => issue.message)
+  return Object.fromEntries(
+    Object.entries(args).filter(([key]) => {
+      const location = `#/${pointerToken(key)}`
+      return !at.some(
+        (message) =>
+          message.startsWith(`${location}:`) ||
+          message.startsWith(`${location}/`)
+      )
+    })
+  )
 }
 
 /**
  * The tool as asked to fill in a call it already began: its schema whole,
  * every rule and reference as it was, with the values the call has pinned
  * (an `allOf` entry holding each to a `const` of its value). The model writes
- * the missing properties and can't change the others: asked for the whole
- * call again, it rewrote a supplied `deck` as well as the missing `count`.
+ * the rest and can't change these: asked for the whole call again, it
+ * rewrote a supplied `deck` as well as the missing `count`.
  * Narrowed to the missing properties alone, the schema broke a reference to
  * a supplied property's schema, took the wrong branch of a condition on a
  * supplied value, and lost the tool's `patternProperties`. Gemini Nano
@@ -142,26 +155,18 @@ export function pinnedTool<T extends Pick<Tool, "inputSchema">>(
 }
 
 /**
- * A call's arguments with the `missing` properties filled from `asked` (what
- * the model wrote, held to `pinnedTool`), every property the call had kept as
- * it was. Undefined unless the whole result passes the tool's schema, checked
- * as `chat()` checks a tool's input (`validateJsonSchema`).
+ * A call's arguments as the ask wrote them (`asked`, held to `pinnedTool`),
+ * the properties the call had sound (`kept`, `soundArguments`) as they were.
+ * Undefined unless the whole result passes the tool's schema, checked as
+ * `chat()` checks a tool's input (`validateJsonSchema`).
  */
 export function filledArguments(
   tool: Pick<Tool, "inputSchema">,
-  args: unknown,
-  asked: unknown,
-  missing: Array<string>
+  kept: Record<string, unknown>,
+  asked: unknown
 ): Record<string, unknown> | undefined {
   if (!isObject(asked)) return undefined
-  const filled = {
-    ...Object.fromEntries(
-      missing
-        .filter((key) => Object.hasOwn(asked, key))
-        .map((key) => [key, asked[key]])
-    ),
-    ...(isObject(args) ? args : {})
-  }
+  const filled = { ...asked, ...kept }
   const checked = validateJsonSchema(
     (tool.inputSchema ?? { type: "object", properties: {} }) as never,
     filled

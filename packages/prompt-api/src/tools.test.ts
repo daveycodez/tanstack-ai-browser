@@ -3,10 +3,9 @@ import { test } from "node:test"
 
 import {
   filledArguments,
-  lacksRequired,
-  missingRequired,
   parseToolCall,
   pinnedTool,
+  soundArguments,
   toolCallFence,
   toolCallReader,
   toolResultFence,
@@ -24,7 +23,7 @@ const weather = {
   }
 }
 
-test("a call lacks what its schema requires where a required property is missing or the arguments aren't an object: {} never passes for a required array", () => {
+test("a call its schema refuses keeps the properties the check finds nothing wrong with; one the schema passes is undefined", () => {
   const lookup = {
     inputSchema: {
       type: "object",
@@ -33,23 +32,83 @@ test("a call lacks what its schema requires where a required property is missing
       additionalProperties: false
     }
   }
-  assert.equal(lacksRequired(lookup, {}), true)
-  assert.equal(lacksRequired(lookup, { names: ["Thoughtseize"] }), true)
-  assert.equal(lacksRequired(lookup, "Thoughtseize"), true)
-  assert.equal(lacksRequired(lookup, null), true)
-  assert.equal(lacksRequired(lookup, ["Thoughtseize"]), true)
-  assert.equal(lacksRequired(lookup, { card_names: ["Thoughtseize"] }), false)
-  // Present is enough here: the schema's own check judges its value.
-  assert.equal(lacksRequired(lookup, { card_names: [] }), false)
-  // Nothing required: nothing lacking.
+  assert.deepEqual(soundArguments(lookup, {}), {})
+  assert.deepEqual(soundArguments(lookup, { names: ["Thoughtseize"] }), {})
+  for (const args of ["Thoughtseize", null, ["Thoughtseize"]])
+    assert.deepEqual(soundArguments(lookup, args), {}, JSON.stringify(args))
   assert.equal(
-    lacksRequired({ inputSchema: { type: "object", properties: {} } }, {}),
-    false
+    soundArguments(lookup, { card_names: ["Thoughtseize"] }),
+    undefined
   )
-  assert.equal(lacksRequired(undefined, {}), false)
+  assert.equal(soundArguments(lookup, { card_names: [] }), undefined)
+  assert.deepEqual(soundArguments(lookup, { card_names: [3] }), {})
+  // Nothing required: {} passes.
+  assert.equal(
+    soundArguments({ inputSchema: { type: "object", properties: {} } }, {}),
+    undefined
+  )
+
+  // Gemini Nano's call to add_cards_to_deck, with move_cards_to_board's from and to: the cards stay.
+  const add = {
+    inputSchema: {
+      type: "object",
+      properties: {
+        cards: {
+          type: "array",
+          items: {
+            type: "object",
+            properties: {
+              card_name: { type: "string" },
+              quantity: { type: "integer" },
+              board: {
+                type: "string",
+                enum: ["mainboard", "sideboard", "maybeboard"]
+              }
+            },
+            required: ["card_name", "quantity", "board"],
+            additionalProperties: false
+          }
+        }
+      },
+      required: ["cards"],
+      additionalProperties: false
+    }
+  }
+  const cards = ["Duress", "Inquisition of Kozilek", "Divest"].map(
+    (card_name) => ({ card_name, quantity: 1, board: "mainboard" })
+  )
+  assert.deepEqual(
+    soundArguments(add, { cards, from: "deck", to: "mainboard" }),
+    { cards }
+  )
+  assert.equal(soundArguments(add, { cards }), undefined)
+  // A wrong value inside a property: that property goes too.
+  assert.deepEqual(
+    soundArguments(add, {
+      cards: [{ card_name: "Duress", quantity: 1, board: "deck" }],
+      to: "mainboard"
+    }),
+    {}
+  )
+  // Keys with characters a pointer escapes or a URI encodes are found by their issue's location.
+  const odd = {
+    inputSchema: {
+      type: "object",
+      properties: {
+        "a/b": { type: "integer" },
+        "c~d": { type: "integer" },
+        "e f": { type: "integer" },
+        e: { type: "integer" }
+      }
+    }
+  }
+  assert.deepEqual(
+    soundArguments(odd, { "a/b": "x", "c~d": "y", "e f": "z", e: 1 }),
+    { e: 1 }
+  )
 })
 
-test("a call's missing properties are filled under its whole schema, its own values pinned; the result passes the schema or is nothing", () => {
+test("a refused call is filled under its whole schema, its sound values pinned; the result passes the schema or is nothing", () => {
   const edit = {
     name: "edit_deck",
     inputSchema: {
@@ -71,14 +130,12 @@ test("a call's missing properties are filled under its whole schema, its own val
     }
   }
   const given = { deck: "Draft", source: "main" }
-  const missing = ["target", "count"]
-  assert.deepEqual(missingRequired(edit, given), missing)
-  assert.deepEqual(missingRequired(edit, "Draft"), [
-    "deck",
-    "source",
-    "target",
-    "count"
-  ])
+  assert.deepEqual(soundArguments(edit, given), given)
+  // A value the condition refuses goes; the condition's own deck stays.
+  assert.deepEqual(
+    soundArguments(edit, { ...given, target: "side", count: 50 }),
+    { ...given, target: "side" }
+  )
 
   // The schema whole, with an entry holding the supplied values to themselves.
   assert.deepEqual(pinnedTool(edit, given), {
@@ -107,14 +164,14 @@ test("a call's missing properties are filled under its whole schema, its own val
   assert.equal(pinnedTool(edit, {}), edit)
   assert.equal(pinnedTool(edit, "Draft"), edit)
 
-  // The supplied values stay, whatever the answer says; only what was missing is taken.
+  // The kept values stay, whatever the answer says; the rest is the answer's.
   assert.deepEqual(
-    filledArguments(
-      edit,
-      given,
-      { deck: "Published", source: "side", target: "side", count: 3 },
-      missing
-    ),
+    filledArguments(edit, given, {
+      deck: "Published",
+      source: "side",
+      target: "side",
+      count: 3
+    }),
     { deck: "Draft", source: "main", target: "side", count: 3 }
   )
   // The whole result is checked: the $ref, the condition's branch for "Draft", patternProperties.
@@ -126,7 +183,7 @@ test("a call's missing properties are filled under its whole schema, its own val
     "3"
   ])
     assert.equal(
-      filledArguments(edit, given, asked, missing),
+      filledArguments(edit, given, asked),
       undefined,
       JSON.stringify(asked)
     )
@@ -135,8 +192,7 @@ test("a call's missing properties are filled under its whole schema, its own val
     filledArguments(
       edit,
       { deck: "Published", source: "main" },
-      { target: "side", count: 50 },
-      missing
+      { target: "side", count: 50 }
     ),
     { deck: "Published", source: "main", target: "side", count: 50 }
   )
