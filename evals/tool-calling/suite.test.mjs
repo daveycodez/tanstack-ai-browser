@@ -684,13 +684,14 @@ test("the weather tool answers in the units the call asks for, Celsius by defaul
   assert.equal(reports.at(-1).unit, "°F")
   assert.equal(reports.at(-1).current.temperature, 59)
   assert.equal(reports.at(-1).current.feelsLike, 50)
+  assert.equal(reports.at(-1).windUnit, "mph")
+  assert.equal(reports.at(-1).current.wind, 5)
+  // The felt temperature, in °F, isn't the temperature.
   assert.equal(
     await asking({ city: "Long Beach", temperature_unit: "fahrenheit" }, "50"),
     0,
     "the felt temperature"
   )
-  assert.equal(reports.at(-1).windUnit, "mph")
-  assert.equal(reports.at(-1).current.wind, 5)
 })
 
 test("the weather's number is the whole reply, and the temperature the tool returned", async () => {
