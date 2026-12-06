@@ -1386,6 +1386,36 @@ test("destroyThread() closes one thread's session: the others stay, a step under
   );
   assert.ok(control.ended.includes(b), "b's session closed once the step ended")
   assert.ok(control.clones.length > held)
+
+  // Released once the reply is out: the reply's clone, the thread's session by then, closes with the step.
+  const first = control.clones.length
+  await step(adapter, [{ role: "user", content: "Hi" }], { threadId: "c" })
+  const before = control.clones.length
+  const reply = adapter
+    .chatStream(
+      chatOptions({
+        threadId: "c",
+        messages: [
+          { role: "user", content: "Hi" },
+          { role: "assistant", content: control.pieces.join("") },
+          { role: "user", content: "More" }
+        ]
+      })
+    )
+    [Symbol.asyncIterator]()
+  for (
+    let next = await reply.next();
+    !next.done && (next.value as Chunk).type !== "TEXT_MESSAGE_END";
+    next = await reply.next()
+  );
+  await adapter.destroyThread("c")
+  for (let next = await reply.next(); !next.done; next = await reply.next());
+  assert.ok(control.clones.length > before, "the reply had its clone")
+  for (const session of control.clones.slice(first))
+    assert.ok(
+      control.ended.includes(session),
+      "every session of thread c closed"
+    )
   await adapter.destroy()
 })
 
@@ -3431,7 +3461,7 @@ test("a call that lacks required properties is asked again under its whole schem
   }
 })
 
-test("a call chat() repairs or refuses as written isn't asked again: a value of the wrong type, or an issue inside a property", async () => {
+test("a call chat() repairs or refuses as written isn't asked again: a value of the wrong type, a value its schema refuses, or an issue inside a property", async () => {
   const asks = () =>
     control.prompts.filter((p) => p.options?.responseConstraint).length
   // chat()'s own repair makes "1" the integer 1, and the tool runs with it; asked again, the model wrote 4.
@@ -3508,6 +3538,82 @@ test("a call chat() repairs or refuses as written isn't asked again: a value of 
   assert.deepEqual(nested.find((c) => c.type === "TOOL_CALL_END")?.input, {
     cards
   })
+  assert.equal(asks(), 0)
+
+  // Too few cards: the one the call named stays, for chat() to refuse. Asked again, the tool ran with others.
+  const pair = {
+    ...add,
+    inputSchema: {
+      ...add.inputSchema,
+      properties: {
+        cards: { ...add.inputSchema.properties.cards, minItems: 2 }
+      }
+    }
+  }
+  const one = [{ card_name: "Thoughtseize", quantity: 1 }]
+  Object.assign(control, {
+    prompts: [],
+    pieces: [
+      "```tool_call\n" +
+        JSON.stringify({
+          name: "add_cards_to_deck",
+          arguments: { cards: one }
+        }) +
+        "\n```"
+    ],
+    answer: JSON.stringify({
+      name: "add_cards_to_deck",
+      arguments: {
+        cards: [
+          { card_name: "Lightning Bolt", quantity: 1 },
+          { card_name: "Shock", quantity: 1 }
+        ]
+      }
+    })
+  })
+  const few = await run({
+    tools: [pair],
+    messages: [{ role: "user", content: "Add Thoughtseize." }],
+    threadId: "few"
+  })
+  assert.deepEqual(few.find((c) => c.type === "TOOL_CALL_END")?.input, {
+    cards: one
+  })
+  assert.equal(asks(), 0)
+
+  // A null for an optional action: chat()'s repair takes it out, and the tool runs without one.
+  const act = {
+    name: "edit_deck",
+    description: "",
+    inputSchema: {
+      type: "object",
+      properties: {
+        deck: { type: "string" },
+        action: { enum: ["add", "remove"] }
+      },
+      required: ["deck"]
+    }
+  }
+  Object.assign(control, {
+    prompts: [],
+    pieces: [
+      '```tool_call\n{"name": "edit_deck", "arguments": {"deck": "Draft", "action": null}}\n```',
+      "Done."
+    ],
+    answer: JSON.stringify({
+      name: "edit_deck",
+      arguments: { deck: "Draft", action: "remove" }
+    })
+  })
+  let acted: unknown
+  await chat({
+    adapter: promptApiText("text"),
+    threadId: "nulled",
+    messages: [{ role: "user", content: "Use Draft." }],
+    tools: [{ ...act, execute: async (input: unknown) => (acted = input) }],
+    stream: false
+  })
+  assert.deepEqual(acted, { deck: "Draft" })
   assert.equal(asks(), 0)
 })
 

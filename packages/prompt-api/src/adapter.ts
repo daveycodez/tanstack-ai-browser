@@ -798,7 +798,12 @@ export class PromptApiTextAdapter extends BaseTextAdapter<
     kept: Kept | undefined,
     failed: boolean
   ) {
-    if (!kept || kept.released) return close(session)
+    if (!kept) return close(session)
+    // Let go mid-step: the session the thread holds now ends, the reply's clone where the step adopted it.
+    if (kept.released) {
+      close(kept.session)
+      return close(session)
+    }
     kept.busy = false
     if (failed && this.kept.get(key) === kept) this.drop(key)
   }

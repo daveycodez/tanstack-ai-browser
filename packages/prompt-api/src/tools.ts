@@ -96,11 +96,14 @@ const pointerToken = (key: string) =>
  * schema doesn't allow.
  *
  * Undefined where they pass, and where `chat()` should have the call as
- * written. A value of the wrong type is `chat()`'s own input repair to make
- * ("1" for an integer becomes 1), and it sends the model what it can't
- * repair: asked again, the model wrote 4 for that count. An issue inside a
- * property (one card's `quantity`) would leave the whole property to the ask,
- * which rewrote both cards of the call.
+ * written: wherever an issue is anything but a missing property or a key the
+ * schema doesn't allow, at the arguments' top level. The rest is `chat()`'s
+ * own input repair to make, and it sends the model what it can't repair. Its
+ * repair is deterministic: "1" for an integer becomes 1 (asked again, the
+ * model wrote 4 for that count), and a `null` for an optional property goes
+ * (asked again, the model wrote an `action` the call left out). An issue with
+ * a property's value (one card's `quantity`, or too few cards) would leave
+ * the whole property to the ask, which replaced the cards the call named.
  */
 export function soundArguments(
   tool: Pick<Tool, "inputSchema">,
@@ -113,12 +116,13 @@ export function soundArguments(
   if (!checked.issues) return undefined
   if (!isObject(args)) return {}
   const at = checked.issues.map((issue) => issue.message)
-  const asWritten = at.some(
-    (message) =>
-      /^#(?:\/[^/:]*){2,}:/.test(message) ||
-      /^#[^:]*: Instance type "/.test(message)
-  )
-  if (asWritten) return undefined
+  const askable = (message: string) =>
+    message.startsWith("#: Instance does not have required property ") ||
+    /^#: Property ".*" does not match additional properties schema\.$/.test(
+      message
+    ) ||
+    /^#\/[^/:]*: False boolean schema\.$/.test(message)
+  if (!at.every(askable)) return undefined
   return Object.fromEntries(
     Object.entries(args).filter(([key]) => {
       const location = `#/${pointerToken(key)}`

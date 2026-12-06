@@ -116,16 +116,42 @@ test("a call its schema refuses keeps the properties the check finds nothing wro
     }),
     undefined
   )
+  // Too few cards: the call stays as written. Asked again with cards left to it, the model's call ran with
+  // Lightning Bolt and Shock in place of the Thoughtseize it named.
+  const pair = {
+    inputSchema: {
+      ...add.inputSchema,
+      properties: {
+        cards: { ...add.inputSchema.properties.cards, minItems: 2 }
+      }
+    }
+  }
+  assert.equal(soundArguments(pair, { cards: cards.slice(0, 1) }), undefined)
+  // A null for an optional property, which chat()'s repair takes out: asked again, the model wrote an action.
+  const act = {
+    inputSchema: {
+      type: "object",
+      properties: {
+        deck: { type: "string" },
+        action: { type: "string", enum: ["add", "remove"] },
+        mode: { enum: ["add", "remove"] }
+      },
+      required: ["deck"],
+      additionalProperties: false
+    }
+  }
+  assert.equal(soundArguments(act, { deck: "Draft", action: null }), undefined)
+  assert.equal(soundArguments(act, { deck: "Draft", mode: null }), undefined)
+  assert.equal(
+    soundArguments(act, { deck: "Draft", mode: null, from: "deck" }),
+    undefined
+  )
   // Keys with characters a pointer escapes or a URI encodes are found by their issue's location.
   const odd = {
     inputSchema: {
       type: "object",
-      properties: {
-        "a/b": { enum: [1] },
-        "c~d": { enum: [1] },
-        "e f": { enum: [1] },
-        e: { enum: [1] }
-      }
+      properties: { e: { type: "integer" } },
+      additionalProperties: false
     }
   }
   assert.deepEqual(
@@ -157,10 +183,10 @@ test("a refused call is filled under its whole schema, its sound values pinned; 
   }
   const given = { deck: "Draft", source: "main" }
   assert.deepEqual(soundArguments(edit, given), given)
-  // A value the condition refuses goes; the condition's own deck stays.
-  assert.deepEqual(
+  // A value the condition refuses: the call stays as written, for chat() to refuse.
+  assert.equal(
     soundArguments(edit, { ...given, target: "side", count: 50 }),
-    { ...given, target: "side" }
+    undefined
   )
 
   // The schema whole, with an entry holding the supplied values to themselves.

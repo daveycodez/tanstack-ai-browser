@@ -13,7 +13,7 @@ import {
   draftPrompt,
   keptReply,
   REPLY_PROMPT,
-  RESULTS_REPLY_PROMPT,
+  resultsReplyPrompt,
   thinkingIn,
   thinkingSchema,
   thoughtsPrompt
@@ -456,11 +456,12 @@ test("parallel calls are one step; results for only some of them start a new ses
     { role: "assistant", text: "", toolCalls: calls },
     { role: "tool", toolCallId: "a", name: "get_weather", text: "20" }
   ])
-  assert.equal(native.named("respond")[1].prompt, RESULTS_REPLY_PROMPT)
+  assert.equal(native.named("respond")[1].prompt, resultsReplyPrompt(false))
 })
 
-test("a new adapter asks a conversation that ends in a tool's result for its reply", async () => {
-  assert.equal(RESULTS_REPLY_PROMPT, "(Now reply.)")
+test("a new adapter asks a conversation that ends in a tool's result for its reply: from iOS/macOS 27 with words, before with nothing", async () => {
+  assert.equal(resultsReplyPrompt(true), "(The tool's results are above.)")
+  assert.equal(resultsReplyPrompt(false), "")
   native.replies = [[{ type: "done", text: "Sunny in Paris." }]]
   const messages = [
     user("Weather in Paris?"),
@@ -495,7 +496,14 @@ test("a new adapter asks a conversation that ends in a tool's result for its rep
       text: '{"temperature": 21}'
     }
   ])
-  assert.equal(native.named("respond")[0].prompt, RESULTS_REPLY_PROMPT)
+  assert.equal(native.named("respond")[0].prompt, "")
+  const editing = new EditingNative()
+  editing.replies = [[{ type: "done", text: "Sunny in Paris." }]]
+  await run(afmText({ native: editing }), { tools: [weather], messages })
+  assert.equal(
+    editing.named("respond")[0].prompt,
+    "(The tool's results are above.)"
+  )
 })
 
 test("a thread's next message prompts its kept session with only that message", async () => {
@@ -1334,6 +1342,37 @@ test("destroyThread() ends one thread's session: the others stay, a step under w
     native.named("createSession").length,
     3,
     "b went on in its session"
+  )
+
+  // Thread c, let go while its session is still being made: it isn't kept, and ends with its step.
+  native.replies.push(
+    [{ type: "done" as const, text: "Hello there" }],
+    [{ type: "done" as const, text: "Again." }]
+  )
+  const create = native.createSession.bind(native)
+  let made!: () => void
+  const gate = new Promise<void>((resolve) => (made = resolve))
+  native.createSession = async (options) => {
+    await create(options)
+    await gate
+  }
+  const first = run(adapter, { threadId: "c" })
+  while (native.named("createSession").length < 4)
+    await new Promise((resolve) => setTimeout(resolve, 0))
+  await adapter.destroyThread("c")
+  native.createSession = create
+  made()
+  await first
+  const c = native.named("createSession")[3].sessionId
+  assert.ok(
+    native.named("deleteSession").some((d) => d.sessionId === c),
+    "c's session ended with its step"
+  )
+  await run(adapter, { threadId: "c", messages: next })
+  assert.equal(
+    native.named("createSession").length,
+    5,
+    "c's next step starts a new session"
   )
 })
 

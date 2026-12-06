@@ -62,7 +62,7 @@ import {
   draftPrompt,
   keptReply,
   REPLY_PROMPT,
-  RESULTS_REPLY_PROMPT,
+  resultsReplyPrompt,
   thinkingIn,
   thinkingSchema,
   thoughtsPrompt
@@ -236,13 +236,14 @@ const toolCallingModeOf = (options: TextOptions<AfmTextModelOptions>) =>
     ? ("required" as const)
     : undefined
 
-/** What a step without notes prompts its session with: its message, or `RESULTS_REPLY_PROMPT` after a tool's results. */
+/** What a step without notes prompts its session with: its message, or after a tool's results `resultsReplyPrompt`. */
 const askOf = (
   options: TextOptions<AfmTextModelOptions>,
-  prompt: string | undefined
+  prompt: string | undefined,
+  edits: boolean
 ) =>
   !prompt && options.messages.at(-1)?.role === "tool"
-    ? RESULTS_REPLY_PROMPT
+    ? resultsReplyPrompt(edits)
     : (prompt ?? "")
 
 /** The session's instructions: the caller's system prompts, as given (when to call tools is the caller's to say). */
@@ -483,6 +484,11 @@ export class AfmTextAdapter extends BaseTextAdapter<
    * cache retention "none"), by thread: the next step resumes them.
    */
   private readonly paused = new Map<string, Thread>()
+  /**
+   * Sessions still being made for a thread, by its key: `destroyThread()`
+   * marks them, and a marked one isn't kept. It ends with its step.
+   */
+  private readonly opening = new Map<string, Set<{ released: boolean }>>()
   private listening: ReturnType<AfmNative["addListener"]> | undefined
 
   constructor(config: AfmConfig, model: AfmChatModel) {
@@ -664,6 +670,7 @@ export class AfmTextAdapter extends BaseTextAdapter<
     )
     this.threads.delete(threadId)
     this.paused.delete(threadId)
+    for (const open of this.opening.get(threadId) ?? []) open.released = true
     for (const thread of found) {
       if (thread.busy) thread.released = true
       else this.close(thread)
@@ -713,9 +720,9 @@ export class AfmTextAdapter extends BaseTextAdapter<
 
   /**
    * Keeps a thread's session, as many as the threads: none is ended for
-   * another. macOS 27.2 held eight at once, each still holding its own
-   * conversation, eight even waiting on tool calls together. A session the
-   * system refuses fails its step with the system's error.
+   * another. macOS 27.2 held 64 at once, all waiting on tool calls together,
+   * each still holding its own conversation. A session the system refuses
+   * fails its step with the system's error.
    */
   private keep(key: string, thread: Thread) {
     this.threads.set(key, thread)
@@ -874,13 +881,22 @@ export class AfmTextAdapter extends BaseTextAdapter<
     }
     const prompted = last?.role === "user"
     const before = prompted ? options.messages.slice(0, -1) : options.messages
+    // Let go by destroyThread() while it's made: not kept, and it ends with the step.
+    const open = { released: false }
+    const opens = this.opening.get(key) ?? new Set()
+    this.opening.set(key, opens.add(open))
     const thread = await this.open(
       options,
       tools,
       settings,
       toNativeMessages(before)
-    )
-    const kept = retain && !this.threads.get(key)?.busy
+    ).finally(() => {
+      opens.delete(open)
+      if (opens.size === 0 && this.opening.get(key) === opens)
+        this.opening.delete(key)
+    })
+    thread.released = open.released
+    const kept = retain && !open.released && !this.threads.get(key)?.busy
     if (kept) this.keep(key, thread)
     return {
       key,
@@ -1164,7 +1180,7 @@ export class AfmTextAdapter extends BaseTextAdapter<
         }
       } else if (!thinking) {
         await respond(
-          askOf(options, step.prompt),
+          askOf(options, step.prompt, await this.editsTranscript()),
           max,
           toolCallingModeOf(options)
         )
@@ -1232,7 +1248,7 @@ export class AfmTextAdapter extends BaseTextAdapter<
             )
           )
           await respond(
-            askOf(options, step.prompt),
+            askOf(options, step.prompt, await this.editsTranscript()),
             left,
             toolCallingModeOf(options)
           )
