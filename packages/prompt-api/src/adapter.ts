@@ -959,9 +959,17 @@ export class PromptApiTextAdapter extends BaseTextAdapter<
       // What the session holds before this step's prompts.
       const held = session.contextUsage
       const max = this.capOf(options)
+      // A call the step must make (`toolChoice: "required"`, or a tool named), tools by prompt: the reply is the
+      // call itself, its JSON held to the offered tools' schemas.
+      const forced =
+        tools.length > 0 && !native && mustCall(options)
+          ? callConstraint(tools)
+          : undefined
       // With reasoning, the working notes first: streamed as reasoning, then
       // the last message of the reply's prompt. A tool call the draft made is
-      // the step's, and nothing more is asked.
+      // the step's, and nothing more is asked; unless the step must call: the
+      // draft's call isn't held to the schemas, so the notes end before it and
+      // the call is the reply's.
       let draft: ({ input: LanguageModelInput } & Drafted) | undefined
       let input: Array<LanguageModelMessage> = step.input
       // What the session itself reads in this step, for its token counts.
@@ -1024,7 +1032,7 @@ export class PromptApiTextAdapter extends BaseTextAdapter<
                 message ? [...before, message] : before,
                 noted.join("\n\n")
               )
-        const replied = !draft.capped && draft.calls.length === 0
+        const replied = !draft.capped && (draft.calls.length === 0 || !!forced)
         // Nothing where the session read nothing and no reply was asked for (the draft made the call at the first message).
         const reads = appends
           ? [...head, ...(replied ? input : [])]
@@ -1065,10 +1073,6 @@ export class PromptApiTextAdapter extends BaseTextAdapter<
       // the browser's own tool use, the text is all text.
       const reader =
         tools.length > 0 && !native ? toolCallReader(tools) : undefined
-      // A call the step must make (`toolChoice: "required"`, or a tool named), tools by prompt: the reply is the
-      // call itself, its JSON held to the offered tools' schemas.
-      const forced =
-        reader && mustCall(options) ? callConstraint(tools) : undefined
       // The browser's own calls, as they come.
       const nativeCalls: Array<LanguageModelToolCall> = []
       let text = ""
@@ -1106,8 +1110,8 @@ export class PromptApiTextAdapter extends BaseTextAdapter<
         max === undefined ? undefined : max - (draft?.pieces ?? 0)
       )
       let capped = !!draft?.capped
-      // The draft's own tool call ends the step: no reply is asked for.
-      const drafted = draft?.calls.length ? draft.calls : undefined
+      // The draft's own tool call ends the step: no reply is asked for. Not where the step must call (above).
+      const drafted = draft?.calls.length && !forced ? draft.calls : undefined
       // Not text, but written all the same: counted as its JSON.
       if (drafted)
         written = drafted

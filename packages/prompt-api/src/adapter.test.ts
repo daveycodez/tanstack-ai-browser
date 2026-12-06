@@ -1687,6 +1687,72 @@ test("with reasoning high, a call the step must make comes after its notes", asy
   )
 })
 
+test("with reasoning high, a call the draft writes doesn't end a step that must call: the notes end before it, and only the reply's call, held to the schema, is the step's", async () => {
+  const cityWeather = {
+    ...weather,
+    inputSchema: { ...weather.inputSchema, required: ["city"] }
+  }
+  // The draft's call leaves out the required city.
+  const early = '```tool_call\n{"name": "get_weather", "arguments": {}}\n```'
+  for (const toolChoice of [
+    "required",
+    { type: "tool", name: "get_weather" }
+  ] as const) {
+    Object.assign(control, {
+      prompts: [],
+      creates: [],
+      drafts: [["Needs the weather. ", early]],
+      answers: [['{"name": "get_weather", "arguments": {"city": "Paris"}}']]
+    })
+    const chunks = await run({
+      ...high,
+      threadId: `must-call-${typeof toolChoice}`,
+      tools: [cityWeather, clock],
+      toolChoice
+    })
+    assert.equal(reasoningIn(chunks), "Needs the weather. ")
+    const calls = chunks.filter((c) => c.type === "TOOL_CALL_END")
+    assert.equal(calls.length, 1, "one call: the reply's")
+    assert.equal(calls[0].toolCallName, "get_weather")
+    assert.deepEqual(calls[0].input, { city: "Paris" })
+    assert.equal(control.prompts.length, 2, "the draft, then the reply")
+    assert.deepEqual(
+      control.prompts[1].options.responseConstraint,
+      typeof toolChoice === "object"
+        ? callTo(cityWeather)
+        : { anyOf: [callTo(cityWeather), callTo(clock)] }
+    )
+    assert.equal(
+      control.creates.length,
+      1,
+      "no arguments pass for a forced call"
+    )
+  }
+
+  // Without a choice that must call, the draft's call is still the step's: no reply is asked for.
+  Object.assign(control, {
+    prompts: [],
+    creates: [],
+    drafts: [["Needs the weather. ", early]],
+    answer: '{"city":"Paris"}'
+  })
+  const auto = await run({ ...high, threadId: "auto", tools: [cityWeather] })
+  assert.equal(
+    auto.filter((c) => c.type === "TOOL_CALL_END").length,
+    1,
+    "the draft's call"
+  )
+  assert.ok(
+    !control.prompts.some(
+      (p) =>
+        p.kind === "stream" &&
+        !p.options.responseConstraint &&
+        p !== control.prompts[0]
+    ),
+    "no reply"
+  )
+})
+
 test("with the browser's own tool use, toolChoice required isn't held to a schema: the browser's tool use decides", async () => {
   await withToolUse(async () => {
     await run({ tools: [weather], toolChoice: "required" })
