@@ -112,6 +112,18 @@ A step with thinking is two prompts, each to a clone of the thread's session, la
 
    The notes name what the message leaves to the conversation, and what your instructions say about it: asked only what the user is asking, Gemini Nano noted a follow-up ("can you add one?") on its own and planned to ask what was meant, against a system prompt that said not to. After a result, asked "what to do next", it went on to more calls after a result that had answered the question.
 
+   A message that follows a conversation is first asked what it refers to there, on its own: a clone prompted with the message as it is, its answer held with `responseConstraint` to `{"what_in_the_conversation_the_message_refers_to": "…"}` (the schema kept out of the prompt). Where the conversation before the message holds the answer (its messages, its calls' arguments, its tools' results, whatever the case), it goes under the message in the draft's prompt, and so in the reply's:
+
+   ```
+   Message:
+   can you add one?
+
+   It refers to:
+   Thoughtseize
+   ```
+
+   The notes' own ask wasn't enough: at "can you add one?" after a card's lookup, Gemini Nano's notes said to ask which card, while asked alone it named the card (15 times in 16). An answer the conversation doesn't hold is dropped: where the message refers to nothing earlier, the model fills the field with a tool's name or the message's topic (`get_my_location`, after "hi", for the weather where the user is), and under "It refers to:" that once became a call of the wrong tool. The ask is one more short prompt at each such message (1.4 s at the median in Chrome 158 on a Mac), what it writes counts in the step's completion tokens and toward `maxOutputTokens`, and an ask the cap or a runaway of whitespace stops hands nothing on.
+
 2. The reply. At the user's message, the draft's prompt, the notes as the model's own turn, and the user's message again, as a step without notes is prompted. After a tool's result, a user message hands the notes back and asks for it:
 
    ```
@@ -120,7 +132,7 @@ A step with thinking is two prompts, each to a clone of the thread's session, la
    Now reply.
    ```
 
-Gemini Nano (Chrome 158), in a deck builder's three-turn chat ("Hi", "what does thoughtseize do?", "can you add one?") with thinking on, went right all through in 8 of 20 chats laid out this way, against 3 of 20 with the message its own turn, the instruction after it and the notes handed back. Its "Hi" called no tool in 20 of 20. With thinking off it went right in 12 of 20, so for that chat thinking still costs.
+Gemini Nano (Chrome 158), in a deck builder's three-turn chat ("Hi", "what does thoughtseize do?", "can you add one?") with thinking on, went right all through in 8 of 20 chats laid out this way, against 3 of 20 with the message its own turn, the instruction after it and the notes handed back. Its "Hi" called no tool in 20 of 20. With thinking off it went right in 12 of 20, so for that chat thinking still costs. With the ask of what a message refers to, in 30 chats each run side by side, it made the one right add at "can you add one?" in 21, against 13 without; right all through, 19 against 10.
 
 The thread's session reads the step's messages once (`append()`), up to the user's message, which goes in the two prompts. It holds neither the instruction nor the notes: what it has read stays cached from turn to turn, and a later turn doesn't read earlier notes. Where the browser has no `append()`, each clone reads the step's messages itself.
 

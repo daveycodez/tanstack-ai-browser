@@ -12,7 +12,8 @@ import {
   draftInstruction,
   draftPrompt,
   keptNotesReply,
-  withWorkingNotes
+  withWorkingNotes,
+  REFERENCE_CONSTRAINT
 } from "./reasoning.js"
 import { PromptApiVariant } from "./variant.js"
 
@@ -2365,10 +2366,149 @@ const instruction = (messages: Array<unknown>) =>
 const notesMessage = (notes: string) => withWorkingNotes([], notes)[0]
 const asked = { role: "user", content: "Weather in Paris?" }
 /** At a user message: the draft's prompt (the message under the instruction), and the reply's after notes. */
-const notesPrompt = (message: { role: string; content: string }) =>
-  draftPrompt(message as never)
-const keptReply = (message: { role: string; content: string }, notes: string) =>
-  keptNotesReply(notesPrompt(message), notes, message as never)
+const notesPrompt = (
+  message: { role: string; content: string },
+  reference = ""
+) => draftPrompt(message as never, reference)
+const keptReply = (
+  message: { role: string; content: string },
+  notes: string,
+  reference = ""
+) => keptNotesReply(notesPrompt(message, reference), notes, message as never)
+/** An answer to the ask of what a message refers to. */
+const refersTo = (reference: string) =>
+  JSON.stringify({ what_in_the_conversation_the_message_refers_to: reference })
+
+test("a message that follows a conversation is first asked what it refers to: of a clone, with the message as it is, held to the schema; the answer goes under the message in the notes' prompt, and so in the reply's", async () => {
+  const adapter = promptApiText("text")
+  control.drafts = [NOTES, ["Paris, tomorrow."]]
+  const first = await step(adapter, [asked], high)
+  assert.equal(reasoningIn(first), "Needs the weather.")
+  assert.equal(
+    control.prompts.length,
+    2,
+    "a first message refers to nothing: not asked"
+  )
+  assert.deepEqual(control.prompts[0].input, [notesPrompt(asked)])
+
+  control.answers = [[refersTo("paris")]]
+  const tomorrow = { role: "user", content: "And tomorrow?" }
+  const chunks = await step(
+    adapter,
+    [asked, { role: "assistant", content: "Hello there" }, tomorrow],
+    high
+  )
+  const [ask, draft, reply] = control.prompts.slice(2)
+  assert.deepEqual(ask.input, [tomorrow])
+  assert.deepEqual(ask.options.responseConstraint, REFERENCE_CONSTRAINT)
+  assert.equal(ask.options.omitResponseConstraintInput, true)
+  assert.equal(
+    ask.session,
+    control.clones[2],
+    "a clone, which ends with the ask"
+  )
+  assert.ok(control.ended.includes(control.clones[2]))
+  assert.equal(
+    (draft.input as Array<{ content: string }>)[0].content,
+    `${notesPrompt(tomorrow).content}\n\nIt refers to:\nparis`
+  )
+  assert.deepEqual(
+    reply.input,
+    keptReply(tomorrow, "Paris, tomorrow.", "paris")
+  )
+  // The answer isn't reasoning, and isn't text.
+  assert.equal(reasoningIn(chunks), "Paris, tomorrow.")
+  assert.equal(textIn(chunks), "Hello there")
+})
+
+test("an answer that isn't one (no JSON, another key, nothing, text the conversation doesn't hold, a runaway of whitespace) leaves the notes' prompt as it is", async () => {
+  const tomorrow = { role: "user", content: "And tomorrow?" }
+  for (const answer of [
+    ["the weather"],
+    ['{"city":"Paris"}'],
+    [refersTo("  ")],
+    // A tool's name, a topic: not in the conversation before the message.
+    [refersTo("get_weather")],
+    [refersTo("the weather in Paris")],
+    [
+      '{"what_in_the_conversation_the_message_refers_to": "Paris',
+      ...Array(600).fill("\n")
+    ]
+  ]) {
+    control.prompts = []
+    control.drafts = [["Tomorrow now."]]
+    control.answers = [answer]
+    await run({
+      ...high,
+      threadId: JSON.stringify(answer).slice(0, 40),
+      messages: [asked, { role: "assistant", content: "Hello there" }, tomorrow]
+    })
+    assert.deepEqual(control.prompts[1].input, [notesPrompt(tomorrow)])
+    assert.deepEqual(
+      control.prompts[2].input,
+      keptReply(tomorrow, "Tomorrow now.")
+    )
+  }
+})
+
+test("the answer may be text of the conversation's tool calls and results too", async () => {
+  const conversation = [
+    asked,
+    {
+      role: "assistant",
+      content: "",
+      toolCalls: [
+        {
+          id: "c1",
+          type: "function",
+          function: { name: "get_weather", arguments: '{"city":"Lyon"}' }
+        }
+      ]
+    },
+    { role: "tool", toolCallId: "c1", content: '{"forecast":"drizzle"}' },
+    { role: "assistant", content: "Sunny." }
+  ]
+  const tomorrow = { role: "user", content: "And tomorrow?" }
+  for (const reference of ["Lyon", "drizzle"]) {
+    control.prompts = []
+    control.answers = [[refersTo(reference)]]
+    control.drafts = [["Tomorrow now."]]
+    await run({
+      ...high,
+      tools: [weather],
+      threadId: reference,
+      messages: [...conversation, tomorrow]
+    })
+    assert.deepEqual(
+      (control.prompts[1].input as Array<unknown>).at(-1),
+      notesPrompt(tomorrow, reference)
+    )
+  }
+})
+
+test("what the ask of what a message refers to wrote counts toward maxOutputTokens and the step's completion tokens", async () => {
+  const tomorrow = { role: "user", content: "And tomorrow?" }
+  const answer = refersTo("Paris")
+  control.answers = [[answer]]
+  control.drafts = [["Tomorrow now."]]
+  control.pieces = ["Rain ", "tomorrow ", "in ", "Paris."]
+  const chunks = await run({
+    ...high,
+    messages: [asked, { role: "assistant", content: "Hello there" }, tomorrow],
+    // The ask's piece, the notes' and two of the reply's.
+    modelOptions: { maxOutputTokens: 4 }
+  })
+  assert.equal(textIn(chunks), "Rain tomorrow")
+  assert.equal(chunks.at(-1)?.finishReason, "length")
+  const usage = usageOf(chunks.at(-1))
+  assert.equal(
+    usage?.completionTokens,
+    measured(answer + "Rain tomorrow ") -
+      measured("") +
+      measured("Tomorrow now.") -
+      measured("")
+  )
+})
 
 test("at a user message the instruction is above the message, in one prompt, and the reply's prompt keeps the notes as the model's turn, then the message again", () => {
   const above =
@@ -2512,9 +2652,11 @@ test("every step thinks on the thread's kept session, which reads only what's ne
     }
   ])
   const tomorrow = { role: "user", content: "And tomorrow?" }
-  assert.deepEqual(control.prompts[2].input, [notesPrompt(tomorrow)])
+  // A message that follows a conversation is first asked what it refers to (answered with nothing here).
+  assert.deepEqual(control.prompts[2].input, [tomorrow])
+  assert.deepEqual(control.prompts[3].input, [notesPrompt(tomorrow)])
   assert.deepEqual(
-    control.prompts[3].input,
+    control.prompts[4].input,
     keptReply(tomorrow, "Tomorrow now.")
   )
   assert.deepEqual(
@@ -2531,10 +2673,10 @@ test("every step thinks on the thread's kept session, which reads only what's ne
   assert.equal(control.creates.length, 1, "the same session without reasoning")
   // Without reasoning the reply's clone reads the messages itself, and goes on as the thread's session.
   assert.equal(control.appends.length, 1, "nothing more is appended")
-  assert.equal(control.prompts[4].session, control.clones[4])
-  assert.equal(control.parents.get(control.clones[4]), control.sessions[0])
+  assert.equal(control.prompts[5].session, control.clones[5])
+  assert.equal(control.parents.get(control.clones[5]), control.sessions[0])
   assert.deepEqual(
-    control.prompts[4].input,
+    control.prompts[5].input,
     [
       tomorrow,
       { role: "assistant", content: "Hello there" },
@@ -2543,7 +2685,7 @@ test("every step thinks on the thread's kept session, which reads only what's ne
     "what it hasn't read"
   )
   assert.deepEqual(control.ended, [
-    ...control.clones.slice(0, 4),
+    ...control.clones.slice(0, 5),
     control.sessions[0]
   ])
 })
@@ -2575,6 +2717,11 @@ test("where the browser has no append, the clones read the step's messages thems
     )
     assert.deepEqual(
       control.prompts[2].input,
+      second,
+      "asked what the message refers to: the conversation, then the message as it is"
+    )
+    assert.deepEqual(
+      control.prompts[3].input,
       [
         asked,
         { role: "assistant", content: "Hello there" },
@@ -2718,7 +2865,8 @@ test("notes, a tool call, then notes about its result, on the one session", asyn
     ],
     { ...high, tools: [weather] }
   )
-  const later = control.prompts[5].input as Array<{
+  // After the ask of what the message refers to (prompts[5]).
+  const later = control.prompts[6].input as Array<{
     role: string
     content: string
   }>
@@ -2730,7 +2878,7 @@ test("notes, a tool call, then notes about its result, on the one session", asyn
   )
   assert.match(later[0].content, /what they're asking/)
   assert.deepEqual(
-    control.prompts[6].input,
+    control.prompts[7].input,
     keptReply(tomorrow, "A new question.")
   )
 })
@@ -3464,7 +3612,8 @@ test("the notes' tokens are the reply's reasoning tokens; what the kept session 
     { cachedTokens: 300 },
     "what the thread's session held isn't read again"
   )
-  // The session reads what came before the new message (the first message and its reply, which were clones'), and the prompts the rest.
+  // The session reads what came before the new message (the first message and its reply, which were clones'), and the prompts
+  // the rest: the reply's, the notes', and the message again where it was asked what it refers to.
   const tomorrow = second[2] as { role: string; content: string }
   assert.equal(
     next?.promptTokens,
@@ -3473,7 +3622,8 @@ test("the notes' tokens are the reply's reasoning tokens; what the kept session 
         ...second.slice(0, 2),
         ...keptReply(tomorrow, "Tomorrow now.")
       ]) +
-      measured([notesPrompt(tomorrow)])
+      measured([notesPrompt(tomorrow)]) +
+      measured([tomorrow])
   )
 })
 

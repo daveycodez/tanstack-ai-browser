@@ -51,6 +51,8 @@ import {
   draftPrompt,
   earlierNotes,
   keptNotesReply,
+  REFERENCE_CONSTRAINT,
+  referenceOf,
   withWorkingNotes
 } from "./reasoning.js"
 import { RUNAWAY_WHITESPACE, tokenCap, whitespaceRun } from "./runaway.js"
@@ -1170,6 +1172,10 @@ export class PromptApiTextAdapter extends BaseTextAdapter<
       // What a step without notes would prompt the session with: a call's arguments can be asked for again
       // with it (`reasked`), of another clone, or of a new session where the step's own was asked itself.
       let plain: Array<LanguageModelMessage> | undefined
+      // What the asks read, for the step's usage: the prompt each time, and what a new session held.
+      const asks = { times: 0, held: 0 }
+      // What the model wrote when asked what the message refers to: written, though not text.
+      let referred = ""
       if (step.thinking) {
         // The thread's session reads the step's messages once (`append`) and
         // stays the thread's: the draft and the reply each go on from a clone
@@ -1197,8 +1203,46 @@ export class PromptApiTextAdapter extends BaseTextAdapter<
         // after its own messages. (Not their instructions: those were only ever a clone's.)
         const earlier =
           options.messages.at(-1)?.role === "tool" ? (kept?.notes ?? []) : []
+        plain = message ? [...before, message] : withWorkingNotes(before, "")
+        // A message that follows a conversation: what it refers to there is asked first, of a clone prompted
+        // as a step without notes is, and goes under the message in the notes' prompt (`draftPrompt`).
+        let reference = ""
+        let referring = 0
+        if (message && options.messages.length > 1) {
+          const asker = await this.clone(session, life)
+          asks.times++
+          try {
+            const asked = await this.constrained(
+              asker,
+              plain,
+              {
+                responseConstraint: REFERENCE_CONSTRAINT,
+                omitResponseConstraintInput: true
+              },
+              signal,
+              max
+            )
+            referred = asked.text
+            referring = asked.pieces
+            if (!asked.stopped)
+              reference = referenceOf(
+                asked.text,
+                options.messages
+                  .slice(0, -1)
+                  .flatMap((m) => [
+                    contentText(m.content),
+                    ...(m.toolCalls ?? []).map(
+                      (call) => call.function.arguments
+                    )
+                  ])
+                  .join("\n")
+              )
+          } finally {
+            destroySession(asker)
+          }
+        }
         const prompt = message
-          ? draftPrompt(message)
+          ? draftPrompt(message, reference)
           : draftInstruction(options.messages)
         const draftInput = [...before, ...earlierNotes(earlier), prompt]
         const draftReader =
@@ -1209,12 +1253,16 @@ export class PromptApiTextAdapter extends BaseTextAdapter<
             draftInput,
             life,
             step.thinking.budget,
-            max,
+            max === undefined ? undefined : max - referring,
             draftReader
           ),
           signal
         )
-        draft = { input: draftInput, ...ended }
+        draft = {
+          input: draftInput,
+          ...ended,
+          pieces: ended.pieces + referring
+        }
         const noted = draft.notes ? [...earlier, draft.notes] : earlier
         if (kept) kept.notes = noted
         input =
@@ -1228,7 +1276,6 @@ export class PromptApiTextAdapter extends BaseTextAdapter<
                 message ? [...before, message] : before,
                 draft.notes
               )
-        plain = message ? [...before, message] : withWorkingNotes(before, "")
         const replied = !draft.capped && (draft.calls.length === 0 || !!forced)
         // Nothing where the session read nothing and no reply was asked for (the draft made the call at the first message).
         const reads = appends
@@ -1275,8 +1322,6 @@ export class PromptApiTextAdapter extends BaseTextAdapter<
       const itself = !step.thinking && !kept
       if (itself) plain = input
       const { fresh } = step
-      // What the asks read, for the step's usage: the prompt each time, and what a new session held.
-      const asks = { times: 0, held: 0 }
       const ask = async () => {
         const asker = itself ? await fresh() : await this.clone(session, life)
         asks.times++
@@ -1536,7 +1581,7 @@ export class PromptApiTextAdapter extends BaseTextAdapter<
         held,
         goesOn,
         read,
-        written,
+        referred + written,
         undefined,
         draft,
         plain && { input: plain, ...asks }
