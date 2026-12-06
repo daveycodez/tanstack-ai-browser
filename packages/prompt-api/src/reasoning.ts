@@ -24,9 +24,11 @@
  * replied in words).
  *
  * A turn's notes stay for the turn: a step that brings a tool's results reads
- * the notes of the turn's earlier steps (`earlierNotes`), in its draft and in
- * its reply. The next turn reads none of them, and no step reads an earlier
- * step's instruction.
+ * the notes of the turn's earlier steps (`earlierNotes`) in its draft, and its
+ * reply reads that draft's notes alone. Handed the earlier steps' notes too,
+ * plans like "I need the weather tool", Gemini Nano (Chrome) called the tool
+ * again and again after its latest notes said the answer was in hand. The next
+ * turn reads none of them, and no step reads an earlier step's instruction.
  *
  * A structured answer (`chat({ outputSchema })`) thinks first too: its notes
  * are asked for by `answerInstruction`, and the answer, held to the schema, is

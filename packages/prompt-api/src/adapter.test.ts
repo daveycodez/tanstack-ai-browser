@@ -2656,9 +2656,9 @@ test("notes, a tool call, then notes about its result, on the one session", asyn
     /what the tool results above tell you, and whether the message asks for anything not yet done\. Don't call tools/
   )
   assert.doesNotMatch(draft[1].content, /what they're asking/)
-  // The reply reads both steps' notes.
+  // The reply reads this step's notes alone, not the plan of the step before.
   assert.deepEqual(control.prompts[4].input, [
-    notesMessage("I need the weather tool.\n\nIt is 20 degrees.")
+    notesMessage("It is 20 degrees.")
   ])
   // Nothing the thread's own session read was notes or an instruction.
   for (const { input } of control.appends)

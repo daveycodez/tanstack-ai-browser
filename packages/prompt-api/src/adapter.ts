@@ -1200,9 +1200,13 @@ export class PromptApiTextAdapter extends BaseTextAdapter<
         input =
           message && draft.notes
             ? [...before, ...keptNotesReply(prompt, draft.notes, message)]
-            : withWorkingNotes(
+            : // The reply reads this step's notes alone: the earlier steps' were
+              // plans the draft has read and moved past ("I need the weather
+              // tool"), and handed to the reply, Gemini Nano acted on them and
+              // called the tool again after its own notes said it was done.
+              withWorkingNotes(
                 message ? [...before, message] : before,
-                noted.join("\n\n")
+                draft.notes
               )
         plain = message ? [...before, message] : withWorkingNotes(before, "")
         const replied = !draft.capped && (draft.calls.length === 0 || !!forced)
