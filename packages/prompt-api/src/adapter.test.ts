@@ -1416,6 +1416,33 @@ test("destroyThread() closes one thread's session: the others stay, a step under
       control.ended.includes(session),
       "every session of thread c closed"
     )
+
+  // Released at RUN_STARTED: the step keeps no session, and the thread's next step starts anew.
+  const fromD = control.clones.length
+  await step(adapter, [{ role: "user", content: "Hi" }], { threadId: "d" })
+  const follow = [
+    { role: "user", content: "Hi" },
+    { role: "assistant", content: control.pieces.join("") },
+    { role: "user", content: "More" }
+  ]
+  const atStart = adapter
+    .chatStream(chatOptions({ threadId: "d", messages: follow }))
+    [Symbol.asyncIterator]()
+  assert.equal(((await atStart.next()).value as Chunk).type, "RUN_STARTED")
+  await adapter.destroyThread("d")
+  for (let n = await atStart.next(); !n.done; n = await atStart.next());
+  for (const session of control.clones.slice(fromD))
+    assert.ok(
+      control.ended.includes(session),
+      "every session of thread d closed"
+    )
+  const creates = control.creates.length
+  await step(adapter, follow, { threadId: "d" })
+  assert.equal(
+    control.creates.length,
+    creates + 1,
+    "d's next step starts a new session"
+  )
   await adapter.destroy()
 })
 

@@ -181,6 +181,9 @@ type Life = {
   signal: AbortSignal
   abort: AbortController
   sessions: Set<LanguageModelSession>
+  /** The thread the step is for, and whether `destroyThread()` let it go since the step began: then it keeps no session. */
+  key: string
+  released: boolean
 }
 
 /** Sessions already destroyed: each ends once, whichever of a step and `destroy()` gets to it first. */
@@ -628,6 +631,9 @@ export class PromptApiTextAdapter extends BaseTextAdapter<
    * step starts a new session from its messages.
    */
   async destroyThread(threadId: string): Promise<void> {
+    // A step under way for the thread, from before its RUN_STARTED: it keeps no session.
+    for (const life of this.live)
+      if (life.key === threadId) life.released = true
     const kept = this.kept.get(threadId)
     if (!kept) return
     this.kept.delete(threadId)
@@ -655,12 +661,15 @@ export class PromptApiTextAdapter extends BaseTextAdapter<
   }
 
   /** A step's life, under way until `this.live.delete(life)`: its signal is the caller's and `destroy()`'s. */
-  private life(caller: AbortSignal | undefined): Life {
+  private life(options: TextOptions<PromptApiTextModelOptions>): Life {
+    const caller = signalOf(options)
     const abort = new AbortController()
     const life: Life = {
       signal: caller ? AbortSignal.any([caller, abort.signal]) : abort.signal,
       abort,
-      sessions: new Set()
+      sessions: new Set(),
+      key: options.promptCache?.key ?? options.threadId,
+      released: false
     }
     this.live.add(life)
     return life
@@ -735,11 +744,12 @@ export class PromptApiTextAdapter extends BaseTextAdapter<
    */
   private async begin(
     options: TextOptions<PromptApiTextModelOptions>,
-    signal: AbortSignal | undefined
+    life: Life
   ) {
-    const key = options.promptCache?.key ?? options.threadId
+    const { key, signal } = life
     const thinking = thinkingOf(options, this.model)
-    const retain = options.promptCache?.retention !== "none"
+    // A thread let go since the step began keeps no session: the step's ends with it.
+    const retain = options.promptCache?.retention !== "none" && !life.released
     const tools = offeredTools(options)
     // The browser's own tool use where it has it, else tools by prompt.
     const native = tools.length > 0 ? toolClasses() : undefined
@@ -1157,7 +1167,7 @@ export class PromptApiTextAdapter extends BaseTextAdapter<
     // Stops the generation once a tool call is read.
     const stop = new AbortController()
     // Under way from here: destroy() stops a stream paused at RUN_STARTED too, and closing it there unregisters it (finally).
-    const life = this.life(signalOf(options))
+    const life = this.life(options)
     const { signal } = life
     try {
       yield {
@@ -1182,7 +1192,7 @@ export class PromptApiTextAdapter extends BaseTextAdapter<
             options.tools?.map((tool) => tool.name).join(", ") || "none"
           })`
         )
-      step = await this.begin(options, signal)
+      step = await this.begin(options, life)
       const { session, kept, keys, tools, native, goesOn } = step
       // What the session holds before this step's prompts.
       const held = session.contextUsage
@@ -1704,7 +1714,7 @@ export class PromptApiTextAdapter extends BaseTextAdapter<
     const model = this.model
     // Under way from RUN_STARTED to RUN_FINISHED, as a reply's stream is (see chatStream): destroy() stops it at
     // any event, and closing it unregisters it (finally).
-    const life = this.life(signalOf(chatOptions))
+    const life = this.life(chatOptions)
     const { signal } = life
     try {
       yield {
@@ -1821,12 +1831,12 @@ export class PromptApiTextAdapter extends BaseTextAdapter<
     outer?: Life
   ): AsyncGenerator<AdapterYieldChunk, StructuredOutputResult<unknown>> {
     const { chatOptions, outputSchema } = options
-    const life = outer ?? this.life(signalOf(chatOptions))
+    const life = outer ?? this.life(chatOptions)
     const { signal } = life
     let step: Awaited<ReturnType<typeof this.begin>> | undefined
     let failed = false
     try {
-      step = await this.begin(chatOptions, signal)
+      step = await this.begin(chatOptions, life)
       const { session, kept, keys, goesOn } = step
       const held = session.contextUsage
       const max = this.capOf(chatOptions)

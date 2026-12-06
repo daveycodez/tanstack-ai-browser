@@ -237,7 +237,7 @@ const toolCallingModeOf = (options: TextOptions<AfmTextModelOptions>) =>
     : undefined
 
 /** What a step without notes prompts its session with: its message, or after a tool's results `resultsReplyPrompt`. */
-/** A step under way in a thread, from before its first await (see the adapter's `active`). */
+/** A step under way in a thread, from before its RUN_STARTED (see the adapter's `active`). */
 type Active = { released: boolean; thread?: Thread }
 
 /** The thread a step's session is kept for: its `promptCache.key`, else its `threadId`. */
@@ -492,7 +492,7 @@ export class AfmTextAdapter extends BaseTextAdapter<
    */
   private readonly paused = new Map<string, Thread>()
   /**
-   * Steps under way, by thread key, from before their first await to their
+   * Steps under way, by thread key, from before their RUN_STARTED to their
    * end: `destroyThread()` marks each, and its thread once it has one. A
    * marked step's session isn't kept or paused, and ends with the step.
    */
@@ -924,17 +924,8 @@ export class AfmTextAdapter extends BaseTextAdapter<
     const timestamp = () => Date.now()
     // Before the first event: a `destroy()` while the caller holds that event ends this step too (`alive`).
     const since = this.destroyed
-    yield {
-      type: EventType.RUN_STARTED,
-      runId,
-      threadId,
-      model,
-      timestamp: timestamp(),
-      ...(options.parentRunId && { parentRunId: options.parentRunId })
-    }
-
     let step: Awaited<ReturnType<typeof this.begin>> | undefined
-    // Tracked from here, before the step's first await, until it ends: see `active`.
+    // Tracked from here, before its RUN_STARTED, until it ends (closed at RUN_STARTED too): see `active`.
     const key = keyOf(options)
     const active: Active = { released: false }
     this.active.set(key, (this.active.get(key) ?? new Set()).add(active))
@@ -942,6 +933,14 @@ export class AfmTextAdapter extends BaseTextAdapter<
     // A session the step ended itself (see the notes that use the cap up).
     let discarded = false
     try {
+      yield {
+        type: EventType.RUN_STARTED,
+        runId,
+        threadId,
+        model,
+        timestamp: timestamp(),
+        ...(options.parentRunId && { parentRunId: options.parentRunId })
+      }
       // A stopped request starts no native work (and one stopped meanwhile ends here).
       signal?.throwIfAborted()
       this.alive(since)

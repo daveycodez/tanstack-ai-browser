@@ -717,6 +717,44 @@ test("with prompt cache retention none, the step with the tool's result resumes 
   )
 })
 
+test("destroyThread() reaches a step at its RUN_STARTED: the step ends its session, and the thread's next step starts anew", async () => {
+  native.replies = [
+    [{ type: "done", text: "Hello there" }],
+    [{ type: "done", text: "Again." }],
+    [{ type: "done", text: "Once more." }]
+  ]
+  const adapter = afmText({ native })
+  await run(adapter, { threadId: "f" })
+  const next = [
+    ...asked,
+    { role: "assistant", content: "Hello there" },
+    user("And tomorrow?")
+  ]
+  const stream = adapter
+    .chatStream(chatOptions({ threadId: "f", messages: next }))
+    [Symbol.asyncIterator]()
+  const started = await stream.next()
+  assert.equal((started.value as Chunk).type, "RUN_STARTED")
+  await adapter.destroyThread("f")
+  const rest: Array<Chunk> = []
+  for (let c = await stream.next(); !c.done; c = await stream.next())
+    rest.push(c.value as Chunk)
+  assert.equal(textIn(rest), "Again.")
+  const made = native.named("createSession").map((o) => o.sessionId)
+  assert.equal(made.length, 2)
+  for (const id of made)
+    assert.ok(
+      native.named("deleteSession").some((o) => o.sessionId === id),
+      `${id} ended`
+    )
+  await run(adapter, { threadId: "f", messages: next })
+  assert.equal(
+    native.named("createSession").length,
+    3,
+    "the next step starts a new session"
+  )
+})
+
 test("destroyThread() reaches a step while the adapter starts listening: its new session isn't kept", async () => {
   // Let go while the listener is registered: the step's new session isn't kept, and ends with the step.
   const slow = new FakeNative()
