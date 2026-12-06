@@ -72,7 +72,7 @@ import type { LanguageModelMessage } from "./types.js"
  * a tool is needed, and those calls are mostly right (the adapter takes them:
  * its `draft`). Without the ban, or told to end the notes with the call,
  * Gemini Nano (Chrome 158) called a tool for "Hi" in 7 of 12 chats each, against
- * about 1 in 25 with it.
+ * 7 of 81 with it (every one of those a call the notes wrote).
  *
  * After a tool's result it asks whether the message wants anything not yet
  * done, not what to do next: asked that, Gemini Nano went on to more calls
