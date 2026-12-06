@@ -210,3 +210,62 @@ test("calculate: floor division and the remainder of decimals, as Python works t
   assert.equal(calculate("7.5 % -2"), "-0.5")
   assert.equal(calculate("7 // 2.0"), "3")
 })
+
+test("calculate: a step with no finite answer fails there, not in what's built on it", () => {
+  const tooLarge = { message: "The result is too large" }
+  assert.throws(() => calculate("1 / log(0)"), {
+    message: "log needs a number above 0"
+  })
+  assert.throws(() => calculate("log10(-5) * 0"), {
+    message: "log10 needs a number above 0"
+  })
+  assert.throws(() => calculate("min(5, exp(1000))"), tooLarge)
+  assert.throws(() => calculate("1 / (1e308 * 10)"), tooLarge)
+  assert.throws(() => calculate("1 / 1e999"), tooLarge)
+  assert.throws(() => calculate("min(1, round(1.7e308, -308))"), tooLarge)
+  // A whole number past a decimal's range has no decimal to work with, as in Python.
+  assert.throws(() => calculate("atan(10 ** 400)"), tooLarge)
+  assert.throws(() => calculate("1.5 / 10 ** 400"), tooLarge)
+  assert.throws(() => calculate("2 ** -(10 ** 400)"), tooLarge)
+  assert.throws(() => calculate("1 + 0 ** -1"), { message: "division by zero" })
+  assert.throws(() => calculate("min(1, 0.0 ** -2)"), {
+    message: "division by zero"
+  })
+  assert.throws(() => calculate("log(8, 1)"), { message: "division by zero" })
+  assert.throws(() => calculate("max(1, (-8) ** 0.5)"), {
+    message: "The result is not a number"
+  })
+})
+
+test("calculate: floor, ceil and trunc give whole numbers, exact in what follows", () => {
+  assert.equal(calculate("floor(1e16) + 1 - floor(1e16)"), "1")
+  assert.equal(calculate("ceil(1e16) + 1 - ceil(1e16)"), "1")
+  assert.equal(calculate("trunc(1e16) + 1 - trunc(1e16)"), "1")
+  assert.equal(calculate("floor(-2.5)"), "-3")
+  assert.equal(calculate("ceil(-2.5)"), "-2")
+  assert.equal(calculate("trunc(-2.5)"), "-2")
+  assert.equal(calculate("floor(1e22) % 7"), "4")
+  assert.equal(calculate("floor(7)"), "7")
+})
+
+test("calculate: logarithms of whole numbers past a decimal's range, as Python works them out", () => {
+  assert.equal(calculate("log2(2 ** 1024)"), "1024")
+  assert.equal(calculate("log10(10 ** 400)"), "400")
+  assert.equal(calculate("log(10 ** 400)"), "921.0340371976182")
+  assert.equal(calculate("log10(7 ** 900)"), "760.5882360128312")
+  assert.equal(calculate("log2(3 ** 5000)"), "7924.812503605781")
+  assert.equal(calculate("log(3 ** 5000)"), "5493.061443340548")
+  assert.equal(calculate("log(2 ** 2000, 2)"), "1999.9999999999998")
+  assert.equal(calculate("log(2 ** 1023 * 3)"), "710.1881780014921")
+  assert.equal(calculate("log(8, 2)"), "3")
+  assert.equal(calculate("log(100, 10)"), "2")
+  assert.equal(calculate("log2(8)"), "3")
+  assert.equal(calculate("log(e)"), "1")
+})
+
+test("calculate: hypot and gcd of nothing are 0, as Python's are", () => {
+  assert.equal(calculate("hypot()"), "0")
+  assert.equal(calculate("gcd()"), "0")
+  assert.equal(calculate("hypot(3, 4)"), "5")
+  assert.equal(calculate("gcd(12)"), "12")
+})

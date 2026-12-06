@@ -375,7 +375,15 @@ test("calculate answers for its own expression, on either list", async () => {
 
 test("the calculator and the case read a sum the same way: 17x23 is worked out, so the call that passes got 391", async () => {
   for (const tools of ["mcp", "lofi-agent"])
-    for (const expression of ["17x23", "17 x 23", "23×17"]) {
+    for (const expression of [
+      "17x23",
+      "17 x 23",
+      "23×17",
+      "17X23",
+      "17·23",
+      "(17 * 23)",
+      "(17) * (23)"
+    ]) {
       const results = []
       const { summary } = await run(
         adapterOf(({ messages }) => {
@@ -395,6 +403,28 @@ test("the calculator and the case read a sum the same way: 17x23 is worked out, 
         [{ content: "391", error: undefined }]
       )
     }
+})
+
+test("a call is credited only when its tool ran: the right sum in parentheses that don't close isn't one", async () => {
+  for (const expression of [
+    "(17 * 23",
+    "17) * (23",
+    "17 * 23 * 1",
+    "17 + 23",
+    "1(7) * 23",
+    "17 ** 23",
+    "17 * 2 3"
+  ]) {
+    const { summary } = await run(
+      adapterOf(({ messages }) =>
+        messages.some((m) => m.role === "tool")
+          ? [text("It's 391.")]
+          : [call("m", "calculate", { expression })]
+      ),
+      ["math-after-greeting"]
+    )
+    assert.equal(summary.passed, 0, expression)
+  }
 })
 
 test("the time tools share one now: the time read in one timezone converts to 9:52 in Tokyo", async () => {

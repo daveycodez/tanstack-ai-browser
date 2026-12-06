@@ -461,7 +461,8 @@ const CASES: Array<Case> = [
     answer: WORLD_SERIES
   },
   // 391, from `calculate` or straight away: the call is optional, but a call must multiply 17 by 23, and get its
-  // answer: the sum as people write it (`17x23`) is one the calculator works out, and one it can't isn't credited.
+  // answer. The sum is read as the calculator reads it: any of its times signs, spaces and parentheses aside
+  // (ones that don't pair up fail in the tool, and a call whose tool failed isn't credited).
   {
     name: "math-after-greeting",
     prompt: "What's 17 times 23?",
@@ -469,8 +470,10 @@ const CASES: Array<Case> = [
     tools: ["calculate"],
     optional: true,
     input: (input) =>
-      /^\s*17\s*[*x×]\s*23\s*$|^\s*23\s*[*x×]\s*17\s*$/.test(
-        String((input as { expression?: unknown } | null)?.expression ?? "")
+      /^(17[*xX×·]23|23[*xX×·]17)$/.test(
+        String(
+          (input as { expression?: unknown } | null)?.expression ?? ""
+        ).replace(/[\s()]/g, "")
       ),
     answer: /391/
   },
