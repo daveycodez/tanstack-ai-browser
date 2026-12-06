@@ -54,7 +54,12 @@ import {
   withWorkingNotes
 } from "./reasoning.js"
 import { RUNAWAY_WHITESPACE, tokenCap, whitespaceRun } from "./runaway.js"
-import { toolCallReader, toolSystemPrompt } from "./tools.js"
+import {
+  DATA_KEYWORDS,
+  NAMED_SCHEMAS,
+  toolCallReader,
+  toolSystemPrompt
+} from "./tools.js"
 import { PromptApiVariant } from "./variant.js"
 import { toolClasses } from "./types.js"
 import type {
@@ -232,7 +237,7 @@ function callConstraint(tools: ReadonlyArray<Tool>): object {
     type: "object",
     properties: {
       name: { type: "string", enum: [tool.name] },
-      arguments: rescoped(
+      arguments: embedded(
         tool.inputSchema ?? { type: "object", properties: {} },
         `${tools.length === 1 ? "" : `/anyOf/${index}`}/properties/arguments`
       )
@@ -244,44 +249,75 @@ function callConstraint(tools: ReadonlyArray<Tool>): object {
 }
 
 /**
- * A tool's schema placed at `at` (a JSON pointer) in a larger one: its local
- * references (`"$ref": "#/$defs/Label"`) point there, as they pointed at the
- * tool schema's own root. Not inside a schema with its own `$id` (its
- * references resolve against it, wherever it sits), nor in data (`const`,
- * `enum`, `default`, `examples`) rather than schemas.
+ * A tool's schema placed at `at` (a JSON pointer) in a larger one. Its local
+ * references reach what they reached at the tool schema's own root:
+ * - a pointer (`"$ref": "#/$defs/Label"`) points there;
+ * - a named anchor's (`"$ref": "#Label"`, for `"$anchor": "Label"`) becomes
+ *   the pointer to the schema the tool gave that name, and the anchor is left
+ *   out: two tools may each name a `Label`, and one schema holds a name once.
+ *
+ * Not inside a schema with its own `$id` (its references resolve against it,
+ * wherever it sits), nor in data (`const`, `enum`, `default`, `examples`)
+ * rather than schemas.
  */
-function rescoped(schema: unknown, at: string): unknown {
-  if (Array.isArray(schema)) return schema.map((item) => rescoped(item, at))
+function embedded(schema: unknown, at: string): unknown {
+  const anchors = new Map<string, string>()
+  // Once to find the anchors, wherever they are; again for the references to them.
+  const placed = rescoped(schema, at, anchors, "")
+  return anchors.size > 0 ? rescoped(schema, at, anchors, "") : placed
+}
+
+/** `embedded`'s walk: `path` is the pointer to `schema` in the tool's own, and `anchors` the names found so far. */
+function rescoped(
+  schema: unknown,
+  at: string,
+  anchors: Map<string, string>,
+  path: string
+): unknown {
+  if (Array.isArray(schema))
+    return schema.map((item, index) =>
+      rescoped(item, at, anchors, `${path}/${index}`)
+    )
   if (!schema || typeof schema !== "object" || "$id" in schema) return schema
   return Object.fromEntries(
-    Object.entries(schema).map(([key, value]) => [
-      key,
-      key === "$ref" && typeof value === "string" && value.startsWith("#")
-        ? `#${at}${value.slice(1)}`
-        : DATA_KEYWORDS.has(key)
-          ? value
-          : NAMED_SCHEMAS.has(key) && value && typeof value === "object"
-            ? Object.fromEntries(
-                Object.entries(value).map(([name, sub]) => [
-                  name,
-                  rescoped(sub, at)
-                ])
-              )
-            : rescoped(value, at)
-    ])
+    Object.entries(schema).flatMap(([key, value]) => {
+      const under = `${path}/${pointerToken(key)}`
+      if (key === "$anchor" && typeof value === "string") {
+        if (!anchors.has(value)) anchors.set(value, path)
+        return []
+      }
+      if (
+        key === "$ref" &&
+        typeof value === "string" &&
+        value.startsWith("#")
+      ) {
+        const to =
+          value === "#" || value.startsWith("#/")
+            ? value.slice(1)
+            : anchors.get(value.slice(1))
+        return [[key, to === undefined ? value : `#${at}${to}`]]
+      }
+      if (DATA_KEYWORDS.has(key)) return [[key, value]]
+      if (NAMED_SCHEMAS.has(key) && value && typeof value === "object")
+        return [
+          [
+            key,
+            Object.fromEntries(
+              Object.entries(value).map(([name, sub]) => [
+                name,
+                rescoped(sub, at, anchors, `${under}/${pointerToken(name)}`)
+              ])
+            )
+          ]
+        ]
+      return [[key, rescoped(value, at, anchors, under)]]
+    })
   )
 }
 
-/** Keywords whose values are data, not schemas. */
-const DATA_KEYWORDS = new Set(["const", "enum", "default", "examples"])
-/** Keywords whose values map names to schemas: a name there (`"const"`, say) is no keyword. */
-const NAMED_SCHEMAS = new Set([
-  "properties",
-  "patternProperties",
-  "$defs",
-  "definitions",
-  "dependentSchemas"
-])
+/** A key as a JSON pointer's token. */
+const pointerToken = (key: string) =>
+  key.replace(/~/g, "~0").replace(/\//g, "~1")
 
 /** The call in a reply held to `callConstraint(tools)`. */
 function forcedCall(written: string, tools: ReadonlyArray<Tool>): StepCall {
@@ -794,7 +830,7 @@ export class PromptApiTextAdapter extends BaseTextAdapter<
     constraint: LanguageModelPromptOptions,
     signal: AbortSignal | undefined,
     max: number | undefined
-  ): Promise<{ text: string; stopped?: "runaway" | "length" }> {
+  ): Promise<{ text: string; pieces: number; stopped?: "runaway" | "length" }> {
     const stop = new AbortController()
     const generation = signal
       ? AbortSignal.any([signal, stop.signal])
@@ -820,35 +856,37 @@ export class PromptApiTextAdapter extends BaseTextAdapter<
     } catch (error) {
       if (!stop.signal.aborted || signal?.aborted) throw error
     }
-    return { text, ...(stopped && { stopped }) }
+    return { text, pieces: cap.pieces, ...(stopped && { stopped }) }
   }
 
   /**
-   * A call's arguments asked for again, of a clone of the step's session:
-   * the session that read the system prompt, the tools and the conversation,
-   * prompted as a step without notes is (`plain`), its reply held to a call
-   * to that tool (`callConstraint`), as a named `toolChoice` holds it. For a
-   * call the reply wrote after working notes (Gemini Nano's notes read "can
-   * you add one?" as "add any card", and the call followed them), and for a
-   * call that named its tool but couldn't be read. The tool stays the one
-   * the model chose. The call as it was where the ask fails or runs away; an
+   * A call's arguments asked for again, of the step's session: the one that
+   * read the system prompt, the tools and the conversation (`ask` makes a
+   * clone of it, or a new session that reads the whole step), prompted as a
+   * step without notes is (`plain`), its reply held to a call to that tool
+   * (`callConstraint`), as a named `toolChoice` holds it. For a call the
+   * reply wrote after working notes (Gemini Nano's notes read "can you add
+   * one?" as "add any card", and the call followed them), and for a call
+   * that named its tool but couldn't be read. The tool stays the one the
+   * model chose. Returns the call (as it was where the ask fails, runs away
+   * or reaches `max`), with what the ask wrote and the pieces it took; an
    * abort is thrown on.
    */
   private async reasked(
     call: StepCall,
     tools: ReadonlyArray<Tool>,
-    session: LanguageModelSession,
+    ask: () => Promise<LanguageModelSession>,
     plain: Array<LanguageModelMessage>,
-    life: Life,
+    signal: AbortSignal,
     max: number | undefined
-  ): Promise<StepCall> {
+  ): Promise<{ call: StepCall; text: string; pieces: number }> {
     const tool = tools.find((t) => t.name === call.name)
-    if (!tool) return call
-    const { signal } = life
+    if (!tool) return { call, text: "", pieces: 0 }
     let asker: LanguageModelSession | undefined
+    let written: Awaited<ReturnType<typeof this.constrained>> | undefined
     try {
-      asker = await this.clone(session, life)
-      const written = await this.constrained(
+      asker = await ask()
+      written = await this.constrained(
         asker,
         plain,
         {
@@ -858,20 +896,21 @@ export class PromptApiTextAdapter extends BaseTextAdapter<
         signal,
         max
       )
-      if (written.stopped) return call
-      const asked = JSON.parse(written.text) as {
-        name?: unknown
-        arguments?: unknown
+      if (!written.stopped) {
+        const asked = JSON.parse(written.text) as {
+          name?: unknown
+          arguments?: unknown
+        }
+        // Not the call it was held to: the call as it was.
+        if (asked.name === tool.name && asked.arguments !== undefined)
+          call = { ...call, arguments: asked.arguments }
       }
-      // Not the call it was held to: the call as it was.
-      if (asked.name !== tool.name || asked.arguments === undefined) return call
-      return { ...call, arguments: asked.arguments }
     } catch (error) {
       if (signal.aborted) throw error
-      return call
     } finally {
       if (asker) destroySession(asker)
     }
+    return { call, text: written?.text ?? "", pieces: written?.pieces ?? 0 }
   }
 
   /**
@@ -1072,8 +1111,8 @@ export class PromptApiTextAdapter extends BaseTextAdapter<
       let replier = session
       // The reply's clone holds the step's messages too: it goes on as the thread's session if its reply finishes.
       let successor = false
-      // What a step without notes would prompt the session with, where the session itself isn't asked (a clone
-      // is): a call's arguments can then be asked for again of another clone (`reasked`).
+      // What a step without notes would prompt the session with: a call's arguments can be asked for again
+      // with it (`reasked`), of another clone, or of a new session where the step's own was asked itself.
       let plain: Array<LanguageModelMessage> | undefined
       if (step.thinking) {
         // The thread's session reads the step's messages once (`append`) and
@@ -1171,6 +1210,18 @@ export class PromptApiTextAdapter extends BaseTextAdapter<
         successor = true
         plain = input
       }
+      // A session no thread keeps (`promptCache` retention "none", a second step on a busy thread) is asked
+      // itself: it holds the reply, so it can't be asked again. A new one, made as it was, reads the whole step.
+      const itself = !step.thinking && !kept
+      if (itself) plain = input
+      const { fresh } = step
+      const ask = itself
+        ? async () => {
+            const made = await fresh()
+            life.sessions.add(made)
+            return made
+          }
+        : () => this.clone(session, life)
       // Tools by prompt: calls are read out of the text. Without tools, or with
       // the browser's own tool use, the text is all text.
       // A call that names its tool but can't be read gets its arguments written (below).
@@ -1280,36 +1331,49 @@ export class PromptApiTextAdapter extends BaseTextAdapter<
         reader?.call && !forced
           ? { id: nextId("call"), ...reader.call }
           : undefined
-      const calls: Array<StepCall> = drafted ?? [
-        ...nativeCalls.map(stepCall),
-        ...(forced
-          ? finished
-            ? [forcedCall(written, tools)]
-            : []
-          : readerCall
-            ? [readerCall]
-            : [])
-      ]
-      // Tools by prompt: the model chose the tool. A call written after working notes, and one that named its tool
-      // but couldn't be read, get their arguments from the step's session without notes (`reasked`). A call a
-      // reply without notes wrote is the model's as written. Not a forced call: it was held to the schema already.
       const unread = !drafted && reader?.unread
-      if (reader && !forced && plain && (step.thinking || unread))
-        try {
-          for (const [index, call] of calls.entries())
-            calls[index] = await this.reasked(
+      let calls: Array<StepCall>
+      try {
+        calls = drafted ?? [
+          ...nativeCalls.map(stepCall),
+          ...(forced
+            ? finished
+              ? [forcedCall(written, tools)]
+              : []
+            : readerCall
+              ? [readerCall]
+              : [])
+        ]
+        // Tools by prompt: the model chose the tool. A call written after working notes, and one that named its
+        // tool but couldn't be read, get their arguments from the step's session without notes (`reasked`). A call
+        // a reply without notes wrote is the model's as written. Not a forced call: it was held to the schema
+        // already. What the ask writes is the step's too: within the cap, and in its usage.
+        if (reader && !forced && plain && (step.thinking || unread)) {
+          let left =
+            max === undefined
+              ? undefined
+              : max - (draft?.pieces ?? 0) - cap.pieces
+          for (const [index, call] of calls.entries()) {
+            if (left !== undefined && left <= 0) break
+            const asked = await this.reasked(
               call,
               tools,
-              session,
+              ask,
               plain,
-              life,
-              max
+              signal,
+              left
             )
-        } catch (error) {
-          // Stopped while the arguments were asked for: a finished reply's clone, kept for the thread above, ends here.
-          if (replier !== session) destroySession(replier)
-          throw error
+            calls[index] = asked.call
+            written += asked.text
+            if (left !== undefined) left -= asked.pieces
+          }
         }
+      } catch (error) {
+        // A forced reply that isn't a call, or a stop while the arguments were asked for: a finished reply's
+        // clone, kept for the thread above, ends here.
+        if (replier !== session) destroySession(replier)
+        throw error
+      }
       // A call that named its tool but couldn't be read, whose arguments couldn't be written either: its fence is text.
       if (unread && calls.at(-1) === readerCall) {
         calls.pop()

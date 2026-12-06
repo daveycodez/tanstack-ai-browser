@@ -22,7 +22,8 @@ export function whitespaceRun() {
           if (escaped) escaped = false
           else if (ch === "\\") escaped = true
           else if (ch === '"') inString = false
-        } else if (ch === " " || ch === "\n" || ch === "\r" || ch === "\t") run++
+        } else if (ch === " " || ch === "\n" || ch === "\r" || ch === "\t")
+          run++
         else {
           run = 0
           if (ch === '"') inString = true
@@ -48,6 +49,10 @@ export function tokenCap(max: number | undefined) {
     reached() {
       pieces++
       return max !== undefined && pieces >= max
+    },
+    /** The pieces counted so far. */
+    get pieces() {
+      return pieces
     }
   }
 }

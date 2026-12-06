@@ -2730,7 +2730,7 @@ test("a tool call the draft writes is the step's call: the notes end before it, 
     2,
     "the draft's clone and the one asked for the arguments: none for a reply"
   )
-  // The notes are the reasoning tokens, the call is written too, and no reply prompt was read.
+  // The notes are the reasoning tokens, the call is written too (and its arguments again), and no reply prompt was read.
   const usage = usageOf(chunks.at(-1)) as ReturnType<typeof usageOf> & {
     completionTokensDetails?: { reasoningTokens?: number }
   }
@@ -2742,7 +2742,8 @@ test("a tool call the draft writes is the step's call: the notes end before it, 
     usage?.completionTokens,
     reasoning +
       measured(
-        JSON.stringify({ name: "get_weather", arguments: { city: "Paris" } })
+        JSON.stringify({ name: "get_weather", arguments: { city: "Paris" } }) +
+          control.answer
       ) -
       measured("")
   )
@@ -3032,6 +3033,132 @@ test("an abort while a call's arguments are asked for again ends the reply's clo
     "aborted"
   )
   assert.ok(control.ended.includes(control.clones[0]), "the reply's clone ends")
+})
+
+test("promptCache retention none: a call that can't be read is asked for again of a new session, made as the step's was, that reads the whole step", async () => {
+  // The step's own session was asked itself: it holds the reply, so it can't be asked again.
+  control.pieces = [
+    '```tool_call\n{"name": "get_weather", "arguments": {"city": "Paris"]}\n```'
+  ]
+  control.answer = '{"name":"get_weather","arguments":{"city":"Paris"}}'
+  const chunks = await run({
+    tools: [weather],
+    systemPrompts: ["Be brief."],
+    promptCache: { retention: "none" }
+  })
+  const end = chunks.find((c) => c.type === "TOOL_CALL_END")
+  assert.equal(end?.toolCallName, "get_weather")
+  assert.deepEqual(end?.input, { city: "Paris" })
+  assert.equal(textIn(chunks), "")
+  const [made, fresh] = control.sessions
+  assert.equal(control.clones.length, 0)
+  assert.equal(control.creates.length, 2, "a new session for the arguments")
+  assert.deepEqual(
+    control.creates[1].initialPrompts,
+    control.creates[0].initialPrompts,
+    "with the system prompt and the tools"
+  )
+  assert.equal(control.prompts[1].session, fresh)
+  assert.deepEqual(control.prompts[1].input, control.prompts[0].input)
+  assert.deepEqual(
+    control.prompts[1].options.responseConstraint,
+    callTo(weather)
+  )
+  assert.ok(control.ended.includes(fresh) && control.ended.includes(made))
+})
+
+test("a call's arguments asked for again stay within maxOutputTokens, and count in the step's usage", async () => {
+  const fence = [
+    '```tool_call\n{"name": "get_weather", ',
+    '"arguments": {"city": "Paris"]}\n```'
+  ]
+  const answer = [
+    '{"name":"get_weather",',
+    '"arguments":',
+    '{"city":',
+    '"Paris"}}'
+  ]
+  // Two pieces of five went to the reply: three are left, and the arguments take four.
+  control.pieces = fence
+  control.answers = [[...answer]]
+  const cut = await run({
+    tools: [weather],
+    modelOptions: { maxOutputTokens: 5 }
+  })
+  assert.ok(!cut.some((c) => c.type === "TOOL_CALL_END"), "no call")
+  assert.equal(textIn(cut), fence.join(""))
+
+  control.answers = [[...answer]]
+  const whole = await run({
+    tools: [weather],
+    threadId: "whole",
+    modelOptions: { maxOutputTokens: 7 }
+  })
+  assert.deepEqual(whole.find((c) => c.type === "TOOL_CALL_END")?.input, {
+    city: "Paris"
+  })
+  assert.equal(
+    usageOf(whole.at(-1))?.completionTokens,
+    measured(fence.join("") + answer.join("")) - measured("")
+  )
+})
+
+test("a forced call's constraint points a named anchor's reference at its own tool's schema", async () => {
+  const anchored = (name: string, type: string) => ({
+    name,
+    description: "",
+    inputSchema: {
+      type: "object",
+      properties: { label: { $ref: "#Label" } },
+      $defs: { Label: { $anchor: "Label", type } }
+    }
+  })
+  const resolve = (root: unknown, ref: string) =>
+    ref
+      .slice(2)
+      .split("/")
+      .reduce<unknown>(
+        (node, key) => (node as Record<string, unknown> | undefined)?.[key],
+        root
+      )
+  const refsIn = (node: unknown): Array<string> =>
+    node && typeof node === "object"
+      ? Object.entries(node).flatMap(([key, value]) =>
+          key === "$ref" && typeof value === "string" ? [value] : refsIn(value)
+        )
+      : []
+  control.answers = [['{"name": "set_label", "arguments": {"label": "x"}}']]
+  await run({
+    tools: [anchored("set_label", "string"), anchored("set_count", "number")],
+    toolChoice: "required"
+  })
+  const constraint = control.prompts[0].options.responseConstraint
+  const refs = refsIn(constraint)
+  assert.equal(refs.length, 2)
+  // Each tool's own `Label`: one schema can't hold the name twice, so the references are pointers.
+  assert.deepEqual(resolve(constraint, refs[0]), { type: "string" }, refs[0])
+  assert.deepEqual(resolve(constraint, refs[1]), { type: "number" }, refs[1])
+  assert.doesNotMatch(JSON.stringify(constraint), /\$anchor/)
+})
+
+test("a forced reply that isn't a call fails the step and ends the reply's clone", async () => {
+  for (const [threadId, answer] of [
+    ["not JSON", "not JSON"],
+    ["another tool", '{"name": "get_time", "arguments": {}}']
+  ]) {
+    Object.assign(control, { clones: [], ended: [], answers: [[answer]] })
+    const chunks = await run({
+      tools: [weather],
+      toolChoice: { type: "tool", name: "get_weather" },
+      threadId
+    })
+    assert.equal(chunks.at(-1)?.type, "RUN_ERROR")
+    assert.ok(!chunks.some((c) => c.type === "TOOL_CALL_END"), "no call")
+    assert.ok(
+      control.ended.includes(control.clones[0]),
+      "the reply's clone ends"
+    )
+  }
 })
 
 test("a call in a fence the draft leaves open is the step's too; a call to a tool the step doesn't offer is notes", async () => {

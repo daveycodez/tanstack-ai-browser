@@ -624,6 +624,26 @@ test("the system prompt is the tools and their format, then the caller's, with n
     type: "object",
     additionalProperties: { type: "string" }
   })
+  // Only schemas are shortened: a literal value (`const`, `enum`, `default`, `examples`) is shown as it is, or the
+  // prompt would show an argument the schema rejects. A property named like one of those is a schema.
+  const closed = { type: "object", additionalProperties: false }
+  const literal = {
+    ...weather,
+    inputSchema: {
+      type: "object",
+      properties: {
+        shape: { const: closed },
+        kinds: { enum: [closed], default: closed, examples: [closed] },
+        const: closed
+      }
+    }
+  }
+  const [, literals] = toolSystemPrompt("", [literal]).split("\n")
+  assert.deepEqual(JSON.parse(literals!).parameters.properties, {
+    shape: { const: closed },
+    kinds: { enum: [closed], default: closed, examples: [closed] },
+    const: { type: "object" }
+  })
   assert.deepEqual(JSON.parse(shown!).parameters.properties.days.items, {
     type: "object",
     properties: { n: { type: "integer" } }

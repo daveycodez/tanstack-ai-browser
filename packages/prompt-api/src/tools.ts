@@ -151,7 +151,23 @@ function parametersOf(tool: Pick<Tool, "inputSchema">): Array<string> {
  * against 36). "Start your reply with" the call instead had it call a tool to
  * answer a greeting (9 of 40 on Gemini Nano, and Aion every time).
  */
-/** A schema as the prompt shows it: without `additionalProperties: false`, at any depth. */
+/** Keywords whose values are data, not schemas. */
+export const DATA_KEYWORDS = new Set(["const", "enum", "default", "examples"])
+/** Keywords whose values map names to schemas: a name there (`"const"`, say) is no keyword. */
+export const NAMED_SCHEMAS = new Set([
+  "properties",
+  "patternProperties",
+  "$defs",
+  "definitions",
+  "dependentSchemas"
+])
+
+/**
+ * A schema as the prompt shows it: without `additionalProperties: false`, at
+ * any depth. Only in schemas: a literal value (`const`, `enum`, `default`,
+ * `examples`) is shown as it is, or the prompt would show an argument the
+ * schema rejects.
+ */
 function shownSchema(schema: unknown): unknown {
   if (Array.isArray(schema)) return schema.map(shownSchema)
   if (!isObject(schema)) return schema
@@ -160,7 +176,19 @@ function shownSchema(schema: unknown): unknown {
       .filter(
         ([key, value]) => !(key === "additionalProperties" && value === false)
       )
-      .map(([key, value]) => [key, shownSchema(value)])
+      .map(([key, value]) => [
+        key,
+        DATA_KEYWORDS.has(key)
+          ? value
+          : NAMED_SCHEMAS.has(key) && isObject(value)
+            ? Object.fromEntries(
+                Object.entries(value).map(([name, sub]) => [
+                  name,
+                  shownSchema(sub)
+                ])
+              )
+            : shownSchema(value)
+      ])
   )
 }
 
