@@ -523,19 +523,25 @@ test("a resumed step whose text comes only with done doesn't show the text befor
   assert.equal(textIn(second), " Sunny in Paris.")
 })
 
-test("a caller that stops reading at a written call's TOOL_CALL_END leaves no session running", async () => {
-  native.replies = [
-    [
-      { type: "delta", text: "Call get_weather{city:<ctrl46>Paris<ctrl46>}" },
-      { type: "delta", text: " It is sunny!" }
+test("a caller that stops reading at a written call's events, or at the text before it, leaves no session running", async () => {
+  for (const stop of ["TOOL_CALL_END", "TEXT_MESSAGE_CONTENT"]) {
+    native.replies = [
+      [
+        {
+          type: "delta",
+          text: "Checking. Call get_weather{city:<ctrl46>Paris<ctrl46>}"
+        },
+        { type: "delta", text: " It is sunny!" }
+      ]
     ]
-  ]
-  const adapter = afmText({ native })
-  for await (const chunk of adapter.chatStream(
-    chatOptions({ tools: [weather] })
-  ))
-    if ((chunk as Chunk).type === "TOOL_CALL_END") break
-  assert.equal(native.named("deleteSession").length, 1)
+    const before = native.named("deleteSession").length
+    const adapter = afmText({ native })
+    for await (const chunk of adapter.chatStream(
+      chatOptions({ tools: [weather] })
+    ))
+      if ((chunk as Chunk).type === stop) break
+    assert.equal(native.named("deleteSession").length, before + 1, stop)
+  }
 })
 
 test("an assistant message's text goes to the next session as it was, a call written in it and all", async () => {
@@ -557,7 +563,9 @@ test("an assistant message's text goes to the next session as it was, a call wri
   ]
   native.replies = [[{ type: "done", text: "Sunny." }]]
   await run(afmText({ native }), { tools: [weather], messages })
-  const [session] = native.named("createSession")
+  const [session] = native.named("createSession") as Array<{
+    messages: Array<{ text: string }>
+  }>
   assert.equal(session?.messages[1]?.text, text)
 })
 

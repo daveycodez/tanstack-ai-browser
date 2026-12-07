@@ -15,25 +15,23 @@
  * The same requests on a Mac (AFM 3 Core Advanced) and an iPad (AFM 2 Core)
  * made real calls.
  *
- * A reply's text is often a call shown on purpose (an example the user asked
- * for), so only what can't be one is read back as a call:
+ * A reply's text is often a call shown on purpose: an example the user asked
+ * for, a call quoted or negated ("Do not call refresh{} yet"). So the one
+ * signal taken is the model's own call format with its strings between
+ * control tokens (`<ctrl46>…<ctrl46>`), which only its call grammar writes.
+ * JSON (`{"tool_calls": […]}` included), the format with ordinary quoted
+ * strings (`add_label{label:"Draft"}`), and a call with no strings to delimit
+ * (`Call refresh{}`) stay text: nothing in them tells an example from a call.
+ * So does a call to a tool the step doesn't offer, or one whose arguments
+ * TanStack AI's own validator (`validateJsonSchema`, as `chat()` checks a
+ * tool's input) turns away.
  *
- * - the model's own format with its strings between control tokens, which
- *   text doesn't hold (or, with no strings at all, opened by "Call");
- * - a `tool_calls` (or `tool_call`) list, each call with its name and its
- *   arguments written out.
- *
- * A bare `{"name": …, "arguments": …}`, arguments with no tool named, or the
- * model's format with ordinary quoted strings (`add_label{label:"Draft"}`)
- * stay text. So does a call to a tool the step doesn't offer, or one whose
- * arguments don't fit the tool's whole input schema (a schema keyword the
- * check doesn't know counts as not fitting). The reply is read with one
- * cursor: text inside a value (a call written in a note's body) is part of
- * that value, never a call of its own.
+ * The reply is read with one cursor: text inside a value (a call written in a
+ * note's body) is part of that value, never a call of its own, and a value
+ * the reply leaves unfinished is text to its end.
  */
+import { validateJsonSchema } from "@tanstack/ai"
 import type { Tool } from "@tanstack/ai"
-
-import { conforms } from "./repair.js"
 
 export type WrittenCall = { name: string; arguments: Record<string, unknown> }
 
@@ -73,17 +71,16 @@ function closing(text: string, from: number): number {
   return -1
 }
 
-type Read = { value: unknown; end: number; tokens: number; quoted: number }
+type Read = { value: unknown; end: number; tokens: number }
 
 /**
  * A value in the model's own call format, read from `at` to its end: its
  * value, where it ends, and how many of its strings were between control
- * tokens or in quotes. Undefined where it isn't one (a key or string that
+ * tokens. Undefined where it isn't one (a key or string that
  * doesn't decode included).
  */
 function readValue(text: string, at: number): Read | undefined {
   let tokens = 0
-  let quoted = 0
   const skip = (i: number) => {
     while (i < text.length && /\s/.test(text[i] as string)) i++
     return i
@@ -145,122 +142,18 @@ function readValue(text: string, at: number): Read | undefined {
     if (literal === undefined) return undefined
     const parsed = parseJson(literal)
     if (!parsed) return undefined
-    if (typeof parsed.value === "string") quoted++
     return { value: parsed.value, end: i + literal.length }
   }
   const read = value(at)
-  return read && { ...read, tokens, quoted }
+  return read && { ...read, tokens }
 }
 
-/** A call in a `tool_calls` list: its name, and its arguments written out (an object, or JSON of one). */
-function listedCall(item: unknown): WrittenCall | undefined {
-  if (!isRecord(item)) return undefined
-  const call = isRecord(item.function) ? item.function : item
-  if (typeof call.name !== "string") return undefined
-  const key = ["arguments", "parameters"].find((k) => Object.hasOwn(call, k))
-  if (!key) return undefined
-  const args =
-    typeof call[key] === "string" ? parseJson(call[key])?.value : call[key]
-  return isRecord(args) ? { name: call.name, arguments: args } : undefined
-}
-
-/** The calls a JSON value lists: `{"tool_calls": […]}` or `{"tool_call": {…}}`, every one a call. None for any other value. */
-function listedCalls(value: unknown): Array<WrittenCall> {
-  if (!isRecord(value)) return []
-  const list = Array.isArray(value.tool_calls)
-    ? value.tool_calls
-    : value.tool_call !== undefined
-      ? [value.tool_call]
-      : undefined
-  if (!list || list.length === 0) return []
-  const calls = list.map(listedCall)
-  return calls.every((call) => call !== undefined)
-    ? (calls as Array<WrittenCall>)
-    : []
-}
-
-/** Annotations, which constrain nothing. */
-const ANNOTATIONS = new Set([
-  "title",
-  "description",
-  "default",
-  "examples",
-  "$schema",
-  "$id",
-  "$comment",
-  "deprecated",
-  "readOnly",
-  "writeOnly"
-])
-/** What `conforms` checks. */
-const CHECKED = new Set([
-  "type",
-  "enum",
-  "const",
-  "properties",
-  "required",
-  "additionalProperties",
-  "minProperties",
-  "maxProperties",
-  "items",
-  "prefixItems",
-  "additionalItems",
-  "minItems",
-  "maxItems",
-  "uniqueItems",
-  "minimum",
-  "maximum",
-  "exclusiveMinimum",
-  "exclusiveMaximum",
-  "multipleOf",
-  "minLength",
-  "maxLength",
-  "pattern",
-  "anyOf",
-  "oneOf",
-  "allOf",
-  "not",
-  "$ref",
-  "$defs",
-  "definitions"
-])
-
-/** Whether every keyword of a schema, and of the schemas in it, is one `conforms` checks or constrains nothing. */
-function checkable(schema: unknown): boolean {
-  if (typeof schema === "boolean") return true
-  if (!isRecord(schema)) return false
-  for (const [key, value] of Object.entries(schema)) {
-    if (ANNOTATIONS.has(key)) continue
-    if (!CHECKED.has(key)) return false
-    const inner =
-      key === "properties" || key === "$defs" || key === "definitions"
-        ? isRecord(value)
-          ? Object.values(value)
-          : []
-        : key === "items" ||
-            key === "prefixItems" ||
-            key === "anyOf" ||
-            key === "oneOf" ||
-            key === "allOf"
-          ? Array.isArray(value)
-            ? value
-            : [value]
-          : key === "additionalProperties" ||
-              key === "additionalItems" ||
-              key === "not"
-            ? [value]
-            : []
-    if (!inner.every(checkable)) return false
-  }
-  return true
-}
-
-/** Whether a call names one of `tools` and its arguments fit that tool's whole input schema. */
+/** Whether a call names one of `tools` and its arguments pass that tool's input schema, as `chat()` checks them. */
 function fits(call: WrittenCall, tools: ReadonlyMap<string, Tool>): boolean {
   const tool = tools.get(call.name)
   if (!tool) return false
   const schema = tool.inputSchema ?? { type: "object", properties: {} }
-  return checkable(schema) && conforms(call.arguments, schema)
+  return !validateJsonSchema(schema, call.arguments).issues
 }
 
 /**
@@ -310,10 +203,22 @@ export class WrittenCallStream {
     const show = (to: number, calls: Array<WrittenCall> = []) => {
       const piece = text.slice(start, Math.max(start, to))
       this.shown = Math.max(start, to)
-      return { text: calls.length > 0 ? piece.trimEnd() : piece, calls }
+      // Before a call, the whitespace and an inline code span's opening backtick (`name{…}`) go with it.
+      return {
+        text:
+          calls.length > 0
+            ? piece
+                .trimEnd()
+                .replace(/(?<!`)`$/, "")
+                .trimEnd()
+            : piece,
+        calls
+      }
     }
-    // Where text held from `i` on starts: the whitespace before it waits with it.
+    // Where text held from `i` on starts: an inline code span's opening backtick and the whitespace before it
+    // wait with it.
     const back = (i: number) => {
+      if (i - 1 >= start && text[i - 1] === "`" && text[i - 2] !== "`") i--
       while (i > start && /\s/.test(text[i - 1] as string)) i--
       return i
     }
@@ -344,36 +249,26 @@ export class WrittenCallStream {
         const match = own.exec(text)
         if (match && this.tools.has(match[2] as string)) {
           const brace = i + match[0].length - 1
-          if (closing(text, brace) === -1) {
-            if (!final) return show(back(i))
-          } else {
-            const read = readValue(text, brace)
-            if (read) {
-              // The signal that it's a call: its strings between control tokens, or "Call" and no strings at all.
-              const signal =
-                read.tokens > 0 || (match[1] !== undefined && read.quoted === 0)
-              const calls =
-                isRecord(read.value) && signal
-                  ? [{ name: match[2] as string, arguments: read.value }]
-                  : []
-              if (found(calls)) return show(i, calls)
-              i = read.end
-              continue
-            }
+          // Unfinished: it waits, and at the reply's end it's text to the end, nothing in it read as a call.
+          if (closing(text, brace) === -1)
+            return final ? show(text.length) : show(back(i))
+          const read = readValue(text, brace)
+          if (read) {
+            // The signal that it's a call: its strings between control tokens.
+            const calls =
+              isRecord(read.value) && read.tokens > 0
+                ? [{ name: match[2] as string, arguments: read.value }]
+                : []
+            if (found(calls)) return show(i, calls)
+            i = read.end
+            continue
           }
         }
       }
       const char = text[i]
       if (char === "{" || char === "[") {
         const close = closing(text, i)
-        if (close === -1) {
-          if (!final) return show(back(i))
-          i++
-          continue
-        }
-        const parsed = parseJson(text.slice(i, close + 1))
-        const calls = parsed ? listedCalls(parsed.value) : []
-        if (found(calls)) return show(i, calls)
+        if (close === -1) return final ? show(text.length) : show(back(i))
         // Whatever the value holds is its own: nothing inside it is read as a call.
         i = close + 1
         continue

@@ -1362,17 +1362,19 @@ export class AfmTextAdapter extends BaseTextAdapter<
       const writtenEnd = function* (
         this: AfmTextAdapter,
         written: ReadonlyArray<WrittenCall>,
-        nativeUsage: NativeUsage | undefined
+        nativeUsage: NativeUsage | undefined,
+        before: string
       ): Generator<AdapterYieldChunk> {
         // The session holds the calls as text (or is still writing after them): it ends, which stops its
-        // response, and the next step's session holds them as calls. It ends before anything is yielded, so a
-        // caller that stops reading at the calls leaves no response running.
+        // response, and the next step's session holds them as calls. It ends before anything is yielded, the text
+        // before the calls included, so a caller that stops reading leaves no response running.
         thread.thought = undefined
         thread.handed.clear()
         this.close(thread)
         if (this.threads.get(stepKey) === thread) this.threads.delete(stepKey)
         if (this.paused.get(stepKey) === thread) this.paused.delete(stepKey)
         discarded = true
+        yield* textEvents(before)
         yield* endText()
         const calls = written.map((call) => ({
           id: nextId("call"),
@@ -1402,11 +1404,11 @@ export class AfmTextAdapter extends BaseTextAdapter<
             continue
           }
           const shown = stream.push(thread.native)
-          yield* textEvents(shown.text)
           if (shown.calls.length > 0) {
-            yield* writtenEnd(shown.calls, undefined)
+            yield* writtenEnd(shown.calls, undefined, shown.text)
             return
           }
+          yield* textEvents(shown.text)
         } else if (event.type === "toolCalls") {
           // Text held back as a possible written call wasn't one: the real calls follow it.
           if (stream) yield* textEvents(stream.end(thread.native).text)
@@ -1459,13 +1461,13 @@ export class AfmTextAdapter extends BaseTextAdapter<
           } else {
             if (event.text.startsWith(thread.native)) thread.native = event.text
             const shown = stream.end(thread.native)
-            yield* textEvents(shown.text)
             if (shown.calls.length > 0) {
               thread.queue = undefined
               this.queues.delete(thread.sessionId)
-              yield* writtenEnd(shown.calls, event.usage)
+              yield* writtenEnd(shown.calls, event.usage, shown.text)
               return
             }
+            yield* textEvents(shown.text)
           }
           yield* endText()
           thread.queue = undefined
