@@ -70,6 +70,8 @@ import {
 import { answerIn, jsonAsk, underLabel } from "./repair.js"
 import { toNativeSchema } from "./schema.js"
 import * as SystemLanguageModel from "./system-language-model.js"
+import { WrittenCallStream } from "./written-calls.js"
+import type { WrittenCall } from "./written-calls.js"
 
 export type AfmConfig = {
   /**
@@ -951,7 +953,7 @@ export class AfmTextAdapter extends BaseTextAdapter<
       active.thread = step.thread
       if (active.released) step.thread.released = true
       signal?.throwIfAborted()
-      const { thread, keys } = step
+      const { thread, keys, key: stepKey } = step
       // A thinking step's draft: its tokens, and a tool call it ended with, read first below.
       let draftUsage: NativeUsage | undefined
       let first: NativeEvent | undefined
@@ -1343,13 +1345,63 @@ export class AfmTextAdapter extends BaseTextAdapter<
             timestamp: timestamp()
           }
       }
+      // Calls the reply writes out as text, not made (written-calls.ts): call-shaped text waits until it's known,
+      // and a complete written call is the step's call, the reply ending there. `raw` is the reply as the native
+      // side wrote it; `text`, what was shown of it.
+      const writing = offeredTools(options)
+      const stream =
+        writing.length > 0 ? new WrittenCallStream(writing) : undefined
+      let raw = ""
+      const writtenEnd = function* (
+        this: AfmTextAdapter,
+        written: ReadonlyArray<WrittenCall>,
+        nativeUsage: NativeUsage | undefined
+      ): Generator<AdapterYieldChunk> {
+        yield* endText()
+        const calls = written.map((call) => ({
+          id: nextId("call"),
+          name: call.name,
+          arguments: JSON.stringify(call.arguments)
+        }))
+        yield* toolCallChunks(calls, messageId, model)
+        // The session holds the calls as text (or is still writing after them): it ends, which stops its
+        // response, and the next step's session holds them as calls.
+        thread.thought = undefined
+        thread.handed.clear()
+        this.close(thread)
+        if (this.threads.get(stepKey) === thread) this.threads.delete(stepKey)
+        if (this.paused.get(stepKey) === thread) this.paused.delete(stepKey)
+        discarded = true
+        const usage = thinkingUsageOf(draftUsage, nativeUsage)
+        yield {
+          type: EventType.RUN_FINISHED,
+          runId,
+          threadId,
+          model,
+          timestamp: timestamp(),
+          finishReason: "tool_calls",
+          ...(usage && { usage })
+        }
+      }.bind(this)
       const queue = thread.queue as EventQueue
       for (;;) {
         const event: NativeEvent = first ?? (await queue.next(signal))
         first = undefined
         if (event.type === "delta") {
-          yield* textEvents(event.text)
+          if (!stream) {
+            yield* textEvents(event.text)
+            continue
+          }
+          raw += event.text
+          const shown = stream.push(raw)
+          yield* textEvents(shown.text)
+          if (shown.calls.length > 0) {
+            yield* writtenEnd(shown.calls, undefined)
+            return
+          }
         } else if (event.type === "toolCalls") {
+          // Text held back as a possible written call wasn't one: the real calls follow it.
+          if (stream) yield* textEvents(stream.end(raw).text)
           yield* endText()
           for (const call of event.calls) thread.waiting.add(call.id)
           // In a turn with notes, the calls' arguments without the control tokens the notes leaked (control-tokens.ts):
@@ -1393,8 +1445,20 @@ export class AfmTextAdapter extends BaseTextAdapter<
           return
         } else if (event.type === "done") {
           // Any of the response not sent as deltas.
-          if (event.text.startsWith(thread.written))
-            yield* textEvents(event.text.slice(thread.written.length))
+          if (!stream) {
+            if (event.text.startsWith(thread.written))
+              yield* textEvents(event.text.slice(thread.written.length))
+          } else {
+            if (event.text.startsWith(raw)) raw = event.text
+            const shown = stream.end(raw)
+            yield* textEvents(shown.text)
+            if (shown.calls.length > 0) {
+              thread.queue = undefined
+              this.queues.delete(thread.sessionId)
+              yield* writtenEnd(shown.calls, event.usage)
+              return
+            }
+          }
           yield* endText()
           thread.queue = undefined
           this.queues.delete(thread.sessionId)
