@@ -1538,6 +1538,9 @@ export class PromptApiTextAdapter extends BaseTextAdapter<
       let prompted = false
       // The reply ran to its own end: not stopped at a call or the cap, nor failed.
       let finished = false
+      // A reply held to the tools' calls is JSON: whitespace without end outside its strings means it's stuck (see runaway.ts).
+      const whitespace = whitespaceRun()
+      let runaway = false
       // The step's session is unasked yet, its own one too (`itself`): a clone of it reads what the reply would.
       const decidedInput =
         reader && !forced && !drafted && !capped ? input : undefined
@@ -1607,6 +1610,11 @@ export class PromptApiTextAdapter extends BaseTextAdapter<
           }
           const piece = pieceText(raw)
           written += piece
+          if (callOnly && whitespace.push(piece) > RUNAWAY_WHITESPACE) {
+            runaway = true
+            stop.abort()
+            break
+          }
           // A call the step must make is JSON, not text: read once it's whole.
           if (!callOnly)
             yield* textEvents(
@@ -1638,6 +1646,13 @@ export class PromptApiTextAdapter extends BaseTextAdapter<
       }
       // Stopped (by the caller, or `destroy()`) while the stream was left unread: no call.
       signal.throwIfAborted()
+      if (runaway)
+        throw Object.assign(
+          new Error(
+            `The browser's model wrote whitespace without end (more than ${RUNAWAY_WHITESPACE} characters of it outside strings) in a tool call held to the tools' schemas`
+          ),
+          { code: "runaway" }
+        )
       // A reply the ask chose that opened with a call fence, so nothing was shown: asked once more, of a session
       // that never read it, its first character held off a fence's. What it writes is read as that reply was,
       // within what the cap leaves.
@@ -1699,8 +1714,8 @@ export class PromptApiTextAdapter extends BaseTextAdapter<
               }
             }
           } catch (error) {
-            // A stop is the step's; any other failure leaves the reply as it is.
-            if (signal.aborted) throw error
+            // Stopped here at a fence or the cap: the reply ends there. Any other failure is the step's.
+            if (signal.aborted || !ended.signal.aborted) throw error
           } finally {
             if (asker) destroySession(asker)
           }
@@ -1892,13 +1907,20 @@ export class PromptApiTextAdapter extends BaseTextAdapter<
         source: "prompt-api.chatStream"
       })
       const message = error instanceof Error ? error.message : String(error)
+      // The adapter's own codes ("runaway"); a DOMException's numeric `code` isn't one.
+      const own = (error as { code?: unknown } | undefined)?.code
+      const code = aborted
+        ? "aborted"
+        : typeof own === "string"
+          ? own
+          : undefined
       yield {
         type: EventType.RUN_ERROR,
         runId,
         model,
         timestamp: timestamp(),
         message,
-        error: { message, ...(aborted && { code: "aborted" }) }
+        error: { message, ...(code && { code }) }
       }
     } finally {
       this.live.delete(life)

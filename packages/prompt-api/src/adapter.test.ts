@@ -445,6 +445,44 @@ test("a reply the ask chose that opens with a call fence all the same shows none
   assert.equal("responseConstraint" in undecided()[2].options, false)
 })
 
+test("a reply asked again that fails ends the step with the browser's error, not an empty reply", async () => {
+  control.decisions = ["reply"]
+  control.pieces = [
+    '```tool_call\n{"name": "get_weather", "arguments": {"city": "Paris"}}\n```'
+  ]
+  control.answerFailures = [new DOMException("busy", "UnknownError")]
+  const chunks = await run({ tools: [weather] })
+  const last = chunks.at(-1)
+  assert.equal(last?.type, "RUN_ERROR")
+  assert.equal(last?.message, "busy")
+  assert.ok(!chunks.some((c) => c.type.startsWith("TOOL_CALL")))
+  assert.ok(control.ended.includes(undecided()[1].session))
+})
+
+test("a call held to the tools' schemas that runs away into whitespace is stopped and ends the step with a runaway error", async () => {
+  const spaces = Array.from({ length: 4096 }, () => " ")
+  for (const [decisions, toolChoice] of [
+    [["call a tool"], undefined],
+    [[], "required"]
+  ] as const) {
+    control.decisions = [...decisions]
+    control.answers = [['{"name": "get_weather", "arguments": {', ...spaces]]
+    control.written = 0
+    const chunks = await run({
+      tools: [weather],
+      ...(toolChoice && { toolChoice }),
+      threadId: String(toolChoice)
+    })
+    const last = chunks.at(-1)
+    assert.equal(last?.type, "RUN_ERROR", String(toolChoice))
+    assert.equal(
+      (last?.error as { code?: string } | undefined)?.code,
+      "runaway"
+    )
+    assert.ok(control.written < 200, `wrote ${control.written} pieces`)
+  }
+})
+
 test("a reply the ask chose that writes a call fence after its text ends at its text: the fence is never shown, whatever it holds, nor its call run", async () => {
   control.decisions = ["reply"]
   control.pieces = [
