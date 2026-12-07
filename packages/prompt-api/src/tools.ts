@@ -367,6 +367,28 @@ export function toolSystemPrompt(
 }
 
 /**
+ * The key of `callDecision`'s answer: its name is the question the model
+ * reads.
+ */
+export const DECIDES = "reply_or_call_a_tool"
+
+/**
+ * Whether a reply calls a tool, asked before it's streamed: "reply" or "call
+ * a tool", the model shown the schema. Which tool is the call's own choice
+ * (held to the tools' calls). Gemini Nano (Chrome 158) asked for a tool's name
+ * or "none" named a tool nearly every time, "Hi" included; asked yes or no
+ * ("needs_a_tool_call"), it called a tool for "Hi" too.
+ */
+export const callDecision = {
+  type: "object",
+  properties: {
+    [DECIDES]: { type: "string", enum: ["reply", "call a tool"] }
+  },
+  required: [DECIDES],
+  additionalProperties: false
+} as const
+
+/**
  * Earlier tool calls in the conversation: JSON lines in a ```tool_call fence,
  * without their ids, as the results and the tools block's example are: shown
  * them, Gemini Nano (Chrome) wrote an `"id"` into a call of its own, which a
@@ -680,10 +702,10 @@ function pythonEnd(text: string, open: number) {
   return text[after] === "]" ? after + 1 : close + 1
 }
 
-/** Characters at the end of `text` that could start a fence, or a Python-style call (`[`, then a name). */
-function partialFenceStart(text: string) {
-  const python = /\[\w*$/.exec(text)
-  if (python) return text.length - python.index
+/** Characters at the end of `text` that could start a fence, or with `python` a Python-style call (`[`, then a name). */
+function partialFenceStart(text: string, python: boolean) {
+  const opened = python ? /\[\w*$/.exec(text) : null
+  if (opened) return text.length - opened.index
   for (
     let size = Math.min(
       text.length,
@@ -697,6 +719,58 @@ function partialFenceStart(text: string) {
   }
   return 0
 }
+
+/**
+ * Reads a reply that's text, not a call (the ask whether to call said
+ * "reply"): `push` each piece and get back the text that can be shown now. A
+ * call's fence or delimiters (```tool_call, ```tool-call, ```tool_code,
+ * `<tool_call>`, `<|tool_call>`, `<|tool_call_start|>`) end it, whatever they
+ * hold, a tool that doesn't exist or JSON that doesn't parse too: `fenced`
+ * says so (stop generating then), and nothing from them on is shown. Text
+ * that could start one is held back until it can't; `end` gives what's held.
+ * Other fences (```json too), `[name(…)]` and all other Markdown are text.
+ */
+export function replyReader() {
+  let buffer = ""
+  let fenced = false
+  return {
+    get fenced() {
+      return fenced
+    },
+    push(piece: string): string {
+      if (fenced) return ""
+      buffer += piece
+      const at = Math.min(
+        ...DELIMITERS.map((d) => buffer.indexOf(d.start)).filter(
+          (i) => i !== -1
+        )
+      )
+      if (Number.isFinite(at)) {
+        fenced = true
+        const shown = buffer.slice(0, at)
+        buffer = ""
+        return shown
+      }
+      const keep = partialFenceStart(buffer, false)
+      const shown = buffer.slice(0, buffer.length - keep)
+      buffer = buffer.slice(buffer.length - keep)
+      return shown
+    },
+    end(): string {
+      const rest = buffer
+      buffer = ""
+      return rest
+    }
+  }
+}
+
+/**
+ * A reply's text held off a call fence's start: its first character other
+ * than whitespace is neither a backtick nor `<`, and the rest is free (a
+ * `responseConstraint`). For a reply asked again after one the ask said was
+ * text opened with a fence all the same.
+ */
+export const textStart = /\s*[^`<\s][\s\S]*/
 
 /**
  * Reads a streamed reply: `push` each piece and get back the text that can
@@ -785,7 +859,7 @@ export function toolCallReader(
           .filter((f) => f.at !== -1)
           .sort((a, b) => a.at - b.at)[0]
         if (!found) {
-          const keep = partialFenceStart(buffer)
+          const keep = partialFenceStart(buffer, true)
           shown += buffer.slice(0, buffer.length - keep)
           buffer = buffer.slice(buffer.length - keep)
           return shown

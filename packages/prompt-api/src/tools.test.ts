@@ -2,6 +2,8 @@ import assert from "node:assert/strict"
 import { test } from "node:test"
 
 import {
+  callDecision,
+  DECIDES,
   filledArguments,
   parseToolCall,
   pinnedTool,
@@ -1327,4 +1329,16 @@ test("a closing delimiter inside a call's quoted string doesn't close it", () =>
     for (const pieces of cuts(reply))
       assert.deepEqual(readPieces(pieces), whole, JSON.stringify(pieces))
   }
+})
+
+test("callDecision: reply, or call a tool, its key the question", () => {
+  assert.equal(DECIDES, "reply_or_call_a_tool")
+  assert.deepEqual(callDecision, {
+    type: "object",
+    properties: {
+      [DECIDES]: { type: "string", enum: ["reply", "call a tool"] }
+    },
+    required: [DECIDES],
+    additionalProperties: false
+  })
 })
