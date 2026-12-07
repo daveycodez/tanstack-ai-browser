@@ -1,3 +1,24 @@
+## 0.3.12 (2026-12-07)
+
+### 🩹 Fixes
+
+- **afm:** CRLF ends a line for turn headers, fences and written calls, as a line feed does ([f428f3f](https://github.com/daveycodez/tanstack-ai-browser/commit/f428f3f))
+- **afm:** a reply ends at a turn header the model writes, before the turn it makes up after it ([5ad32d5](https://github.com/daveycodez/tanstack-ai-browser/commit/5ad32d5))
+- **afm:** the written-call scanner reads only the step's own text, so a call right after tool results stands alone ([4e99d7f](https://github.com/daveycodez/tanstack-ai-browser/commit/4e99d7f))
+- **afm:** only a call that stands alone is made, and the scanner never rewinds into what it read ([561bc0c](https://github.com/daveycodez/tanstack-ai-browser/commit/561bc0c))
+- **afm:** escapes kept across stream pieces, Markdown fences and code spans read as Markdown ([d3922ab](https://github.com/daveycodez/tanstack-ai-browser/commit/d3922ab))
+- **afm:** a quoted string is one value, and a fence closes on a run at least as long ([485b32f](https://github.com/daveycodez/tanstack-ai-browser/commit/485b32f))
+- **afm:** a fence is a call only where its whole body is one call ([bf057c2](https://github.com/daveycodez/tanstack-ai-browser/commit/bf057c2))
+- **afm:** any value in a fence's body is one unit, so backticks in its strings don't close it ([eac94fd](https://github.com/daveycodez/tanstack-ai-browser/commit/eac94fd))
+- **afm:** echoed control tokens aren't a call signal, fences close outside a call's value ([e12491f](https://github.com/daveycodez/tanstack-ai-browser/commit/e12491f))
+- **afm:** only control-token calls are made, unfinished values stay text, TanStack's validator ([4de4119](https://github.com/daveycodez/tanstack-ai-browser/commit/4de4119))
+- **afm:** stricter written-call reading, full schema check, and the plugin's events on the bridge queue ([6853ccf](https://github.com/daveycodez/tanstack-ai-browser/commit/6853ccf))
+- **afm:** a tool call the model writes out as text is made, and never shown ([ff4291c](https://github.com/daveycodez/tanstack-ai-browser/commit/ff4291c))
+
+### ❤️ Thank You
+
+- daveycodez
+
 ## 0.3.11 (2026-12-06)
 
 ### 🩹 Fixes
