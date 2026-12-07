@@ -494,6 +494,29 @@ test("a json fence holding a string that describes a call runs nothing, one piec
     }
 })
 
+test("a bare quoted string, and a fence inside a four-backtick fence, run nothing and arrive byte for byte", async () => {
+  for (const reply of [
+    '"Example: get_weather{city:<ctrl46>Paris<ctrl46>}"',
+    "````markdown\n```bash\nget_weather{city:<ctrl46>Paris<ctrl46>}\n```\n````"
+  ])
+    for (const pieces of [[...reply], [reply]]) {
+      native.replies = [
+        [
+          ...pieces.map((text) => ({ type: "delta" as const, text })),
+          { type: "done", text: reply }
+        ]
+      ]
+      const chunks = await run(afmText({ native }), { tools: [weather] })
+      assert.equal(
+        chunks.some((c) => c.type === "TOOL_CALL_START"),
+        false,
+        reply
+      )
+      assert.equal(textIn(chunks), reply)
+      assert.equal(chunks.at(-1)?.finishReason, "stop")
+    }
+})
+
 test("a written call to a tool the step doesn't offer stays text", async () => {
   const reply = "Call get_weather{city:<ctrl46>Paris<ctrl46>}"
   native.replies = [[{ type: "done", text: reply }]]

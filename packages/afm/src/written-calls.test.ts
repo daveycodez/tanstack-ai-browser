@@ -326,6 +326,36 @@ test("a fence is a call only where its whole body is one: a JSON string, or pros
   )
 })
 
+test("a bare string in double quotes, and a fence inside a longer fence, show what they quote: nothing runs, the reply byte for byte", () => {
+  for (const reply of [
+    '"Example: add_label{label:<ctrl46>Draft<ctrl46>}"',
+    'Write it as "add_label{label:<ctrl46>Draft<ctrl46>}" in the docs.',
+    // A quote that never closes: nothing after it is a call.
+    'It is 5" long. add_label{label:<ctrl46>Draft<ctrl46>}',
+    "````markdown\nHow to label:\n```bash\nadd_label{label:<ctrl46>Draft<ctrl46>}\n```\n````\n\nDone.",
+    "````\n```\n````"
+  ]) {
+    assert.deepEqual(writtenCalls(reply, labels), [], reply)
+    for (const size of [1, 2, 7, reply.length]) {
+      const { shown, calls } = streamed(reply, size, labels)
+      assert.deepEqual(calls, [], `${size}: ${reply}`)
+      assert.equal(shown, reply, `${size}: ${reply}`)
+    }
+  }
+  // Text in quotes before a call isn't held back, and the call after them is still made.
+  const reply =
+    'I named it "Draft"!\n\nCall add_label{label:<ctrl46>Draft<ctrl46>}'
+  for (const size of [1, 3, reply.length]) {
+    const { shown, calls } = streamed(reply, size, labels)
+    assert.deepEqual(calls, [
+      { name: "add_label", arguments: { label: "Draft" } }
+    ])
+    assert.equal(shown, 'I named it "Draft"!', `${size}`)
+  }
+  const stream = new WrittenCallStream(labels)
+  assert.equal(stream.push('Say "add_label{lab').text, 'Say "add_label{lab')
+})
+
 test("a quoted value that doesn't decode is no call, and the reply streams whole", () => {
   for (const reply of [
     'Call add_label{label:"bad \\q escape"}',

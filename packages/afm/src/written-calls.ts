@@ -30,9 +30,12 @@
  *
  * The reply is read with one cursor: text inside a value (a call written in a
  * note's body) is part of that value, never a call of its own, and a value
- * the reply leaves unfinished is text to its end. A code fence is a call only
- * where its whole body is one call; any other fence (a JSON example, a string
- * that mentions a call) is display-only, and nothing in it is read again.
+ * the reply leaves unfinished is text to its end. A string in double quotes
+ * is one value too: what it quotes is text. A code fence is a call only where
+ * its whole body is one call; any other fence (a JSON example, a string that
+ * mentions a call) is display-only, and nothing in it is read again. A fence
+ * closes on a run of at least as many backticks as opened it, so a shorter
+ * fence inside it stays part of what it shows.
  */
 import { validateJsonSchema } from "@tanstack/ai"
 import type { Tool } from "@tanstack/ai"
@@ -165,6 +168,20 @@ function fits(call: WrittenCall, tools: ReadonlyMap<string, Tool>): boolean {
   return !validateJsonSchema(schema, call.arguments).issues
 }
 
+/** Where the string in double quotes whose body starts at `from` closes, or -1 where it doesn't yet. */
+function quoteEnd(text: string, from: number): number {
+  let i = from
+  while (i < text.length && text[i] !== '"') i += text[i] === "\\" ? 2 : 1
+  return i < text.length ? i : -1
+}
+
+/** How many backticks run from `i`. */
+function backticks(text: string, i: number): number {
+  let n = 0
+  while (text[i + n] === "`") n++
+  return n
+}
+
 /**
  * A reply as it streams, with the calls it writes out as text kept off the
  * screen. Text streams as it comes, but for what could be the start of a
@@ -184,6 +201,8 @@ function fits(call: WrittenCall, tools: ReadonlyMap<string, Tool>): boolean {
  */
 export class WrittenCallStream {
   private shown: number
+  /** Whether the text shown so far ends inside a string in double quotes, which holds no call. */
+  private quoted = false
   private readonly tools: ReadonlyMap<string, Tool>
   private readonly openers: ReadonlyArray<string>
 
@@ -241,32 +260,45 @@ export class WrittenCallStream {
   }
 
   /**
-   * Where the fence whose body starts at `from` closes, or -1 where it doesn't
-   * yet. A value in the body (`{…}` or `[…]`, a call's arguments or plain
-   * JSON) and a string in double quotes are each one unit: backticks in them
-   * (a note or an example that documents code) don't close the fence. One
-   * that never closes leaves the fence open, and at the reply's end it's text.
+   * Where the fence opened by `size` backticks, whose body starts at `from`,
+   * closes: a run of at least as many backticks, as Markdown closes one (a
+   * shorter run is part of the example the fence shows). Undefined where it
+   * doesn't yet. A value in the body (`{…}` or `[…]`, a call's arguments or
+   * plain JSON) and a string in double quotes are each one unit: backticks in
+   * them (a note or an example that documents code) don't close the fence.
+   * One that never closes leaves the fence open, and at the reply's end it's
+   * text.
    */
-  private fenceEnd(text: string, from: number): number {
+  private fenceEnd(
+    text: string,
+    from: number,
+    size: number
+  ): { at: number; size: number } | undefined {
     let i = from
     while (i < text.length) {
-      if (text.startsWith("```", i)) return i
+      if (text[i] === "`") {
+        const run = backticks(text, i)
+        if (run >= size) return { at: i, size: run }
+        // A shorter run at the end could still grow into the close.
+        if (i + run === text.length) return undefined
+        i += run
+        continue
+      }
       if (text[i] === '"') {
-        i++
-        while (i < text.length && text[i] !== '"') i += text[i] === "\\" ? 2 : 1
-        if (i >= text.length) return -1
-        i++
+        const close = quoteEnd(text, i + 1)
+        if (close === -1) return undefined
+        i = close + 1
         continue
       }
       if (text[i] === "{" || text[i] === "[") {
         const close = closing(text, i)
-        if (close === -1) return -1
+        if (close === -1) return undefined
         i = close + 1
         continue
       }
       i++
     }
-    return -1
+    return undefined
   }
 
   private scan(
@@ -300,19 +332,44 @@ export class WrittenCallStream {
       calls.length > 0 && calls.every((call) => fits(call, this.tools))
     if (this.tools.size === 0) return show(text.length)
     let i = start
+    // Text that goes on a string in double quotes from an earlier piece: nothing in it is a call.
+    if (this.quoted) {
+      const close = quoteEnd(text, start)
+      if (close === -1) return show(text.length)
+      this.quoted = false
+      i = close + 1
+    }
     while (i < text.length) {
-      if (text.startsWith("```", i)) {
+      if (text[i] === "`") {
+        const size = backticks(text, i)
+        // A run at the end could still grow (into a fence, or a longer one).
+        if (i + size === text.length && !final) return show(back(i))
+        if (size < 3) {
+          i += size
+          continue
+        }
         // The body starts after the fence's language line (or at once, in a fence on one line).
-        const line = text.indexOf("\n", i + 3)
-        const inline = text.indexOf("```", i + 3)
+        const line = text.indexOf("\n", i + size)
+        const same = this.fenceEnd(text, i + size, size)
         const body =
-          line !== -1 && (inline === -1 || line < inline) ? line + 1 : i + 3
-        const close = this.fenceEnd(text, body)
-        if (close === -1) return final ? show(text.length) : show(back(i))
-        const calls = this.fencedCall(text.slice(body, close))
+          line !== -1 && (!same || line < same.at) ? line + 1 : i + size
+        const close = body === i + size ? same : this.fenceEnd(text, body, size)
+        if (!close) return final ? show(text.length) : show(back(i))
+        const calls = this.fencedCall(text.slice(body, close.at))
         if (found(calls)) return show(i, calls)
         // Display-only: the fence is passed whole, nothing in it read again.
-        i = close + 3
+        i = close.at + close.size
+        continue
+      }
+      // A string in double quotes is one value: what it quotes, a call included, is text. Its text streams as
+      // it comes.
+      if (text[i] === '"') {
+        const close = quoteEnd(text, i + 1)
+        if (close === -1) {
+          this.quoted = true
+          return show(text.length)
+        }
+        i = close + 1
         continue
       }
       // The model's own call: a tool's name (with "Call" before it) and its arguments' brace, at a word's start.
