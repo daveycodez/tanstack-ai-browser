@@ -1920,6 +1920,7 @@ export class PromptApiTextAdapter extends BaseTextAdapter<
         model,
         timestamp: timestamp(),
         message,
+        ...(code && { code }),
         error: { message, ...(code && { code }) }
       }
     } finally {

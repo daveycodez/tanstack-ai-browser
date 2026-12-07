@@ -445,6 +445,29 @@ test("a reply the ask chose that opens with a call fence all the same shows none
   assert.equal("responseConstraint" in undecided()[2].options, false)
 })
 
+test("chat() keeps a runaway call's code on its RUN_ERROR event", async () => {
+  control.decisions = ["call a tool"]
+  control.answers = [
+    [
+      '{"name": "get_weather", "arguments": {',
+      ...Array.from({ length: 4096 }, () => " ")
+    ]
+  ]
+  const chunks: Array<Chunk> = []
+  for await (const chunk of chat({
+    adapter: promptApiText("text"),
+    threadId: "chat-runaway",
+    messages: [{ role: "user", content: "Weather in Paris?" }],
+    tools: [weather],
+    stream: true
+  } as never) as unknown as AsyncIterable<Chunk>)
+    chunks.push(chunk)
+  const error = chunks.find((c) => c.type === "RUN_ERROR")
+  // chat() makes the event's `error` from the message alone: the code is the event's own.
+  assert.equal(errorCode(error)[0], "runaway")
+  assert.match(String(error?.message), /whitespace without end/)
+})
+
 test("a reply asked again that fails ends the step with the browser's error, not an empty reply", async () => {
   control.decisions = ["reply"]
   control.pieces = [
