@@ -41,6 +41,24 @@ test("run 3's reply ends where its turn header starts, however it's split", () =
   }
 })
 
+test("run 3 with CRLF line endings ends at its header too, a CR at a piece's end waiting for what follows", () => {
+  const crlf = (text: string) => text.replaceAll("\n", "\r\n")
+  for (const pieces of splits(crlf(RUN_3))) {
+    const { shown, ended } = streamed(pieces)
+    assert.equal(ended, true, JSON.stringify(pieces.slice(0, 1)))
+    assert.equal(shown, crlf(RUN_3_BEFORE))
+  }
+  assert.deepEqual(turnBoundary(`Done!\r\n${TURN_HEADER}\r`, false), {
+    safe: 7
+  })
+  assert.deepEqual(turnBoundary(`Done!\r\n${TURN_HEADER}\r\nMade up.`, false), {
+    at: 7
+  })
+  assert.deepEqual(turnBoundary(`Done!\r\n${TURN_HEADER}\rx`, false), {
+    safe: 29
+  })
+})
+
 test("a header on its own line outside code ends the reply; text before it streams", () => {
   const reply = `Done!\n${TURN_HEADER}\nIt worked.`
   assert.deepEqual(turnBoundary(reply, false), { at: 6 })

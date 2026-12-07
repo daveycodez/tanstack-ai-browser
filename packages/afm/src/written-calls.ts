@@ -188,6 +188,22 @@ export function run(text: string, i: number, char: string): number {
   return n
 }
 
+/**
+ * How `text` goes on at `i` after something on a line: "end" where its line ends there (a line feed, CR LF
+ * as Markdown reads it too, or the text's end), "open" where a CR at the end of unfinished text could still
+ * become one, else undefined.
+ */
+export function lineEnds(
+  text: string,
+  i: number,
+  final: boolean
+): "end" | "open" | undefined {
+  if (i === text.length) return final ? "end" : "open"
+  if (text[i] === "\n" || text.startsWith("\r\n", i)) return "end"
+  if (text[i] === "\r" && i + 1 === text.length) return final ? "end" : "open"
+  return undefined
+}
+
 /** Whether `i` starts a line, after up to three spaces, as a Markdown fence does. */
 export function startsLine(text: string, i: number): boolean {
   let j = i
@@ -325,7 +341,10 @@ export class WrittenCallStream {
     size: number,
     final: boolean
   ): { at: number; end: number } | undefined {
-    const closer = new RegExp(` {0,3}${char}{${size},}[ \\t]*(?:\\n|$)`, "y")
+    const closer = new RegExp(
+      ` {0,3}${char}{${size},}[ \\t]*(?:\\r?\\n|\\r?$)`,
+      "y"
+    )
     let i = from
     while (i < text.length) {
       if (i === from || text[i - 1] === "\n") {
@@ -443,10 +462,9 @@ export class WrittenCallStream {
           // nothing after it on its line. One in a sentence is an example.
           let after = read.end
           while (text[after] === " " || text[after] === "\t") after++
-          if (after === text.length && !final) return show(back(i))
-          const alone =
-            startsLine(text, i) &&
-            (after === text.length || text[after] === "\n")
+          const ends = lineEnds(text, after, final)
+          if (ends === "open") return show(back(i))
+          const alone = startsLine(text, i) && ends === "end"
           // The signal that it's a call: its strings between control tokens.
           const calls =
             alone && isRecord(read.value) && read.tokens > 0

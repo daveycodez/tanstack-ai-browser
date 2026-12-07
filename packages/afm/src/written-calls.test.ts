@@ -482,6 +482,30 @@ test("streamed in any pieces, a written call never shows, nor what follows it", 
     }
 })
 
+test("CRLF line endings read as line feeds do: a call alone on its line or a fence's whole body is made, one in an example fence or a sentence isn't", () => {
+  const crlf = (text: string) => text.replaceAll("\n", "\r\n")
+  const made = [
+    "Removing it!\n\nCall remove_cards_from_deck_by_name{cards:[{board:<ctrl46>deck<ctrl46>,card_name:<ctrl46>Searing Blood<ctrl46>,quantity:1}]}\n\nDone!",
+    "Renaming!\n\n```bash\nupdate_deck_settings{deck_name:<ctrl46>Azorius Pauper<ctrl46>}\n```\n\nDone!"
+  ]
+  for (const reply of made.map(crlf))
+    for (const size of [1, 2, 5, 1000]) {
+      const { shown, calls } = streamed(reply, size)
+      assert.equal(calls.length, 1, `${size}: ${JSON.stringify(reply)}`)
+      assert.equal(shown, reply.slice(0, reply.indexOf("\r\n\r\n")))
+    }
+  const examples = [
+    "Like this:\n\n```\nCall lookup_similar_cards{card_name:<ctrl46>Thoughtseize<ctrl46>}\nThen it answers.\n```\n\nThat's the format.",
+    "You'd write lookup_similar_cards{card_name:<ctrl46>Thoughtseize<ctrl46>} for that.\nOk?"
+  ]
+  for (const reply of examples.map(crlf))
+    for (const size of [1, 2, 5, 1000]) {
+      const { shown, calls } = streamed(reply, size)
+      assert.deepEqual(calls, [], `${size}: ${JSON.stringify(reply)}`)
+      assert.equal(shown, reply)
+    }
+})
+
 test("streamed in any pieces, a reply with no written call shows whole", () => {
   for (const reply of [
     "Hello! I can call lookup_similar_cards or add cards for you. ✨",

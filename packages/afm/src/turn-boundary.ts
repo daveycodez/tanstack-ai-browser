@@ -19,7 +19,14 @@
  * example) is text. So is every header in a conversation that holds the text
  * `<start_of_turn>` itself: the adapter doesn't look for one there.
  */
-import { closing, quoteEnd, run, spanEnd, startsLine } from "./written-calls.js"
+import {
+  closing,
+  lineEnds,
+  quoteEnd,
+  run,
+  spanEnd,
+  startsLine
+} from "./written-calls.js"
 
 /** The turn header a reply ends at. */
 export const TURN_HEADER = "<start_of_turn>model"
@@ -41,14 +48,14 @@ export function turnBoundary(
   let open = false
   // A header that could start at line start `i`: undefined where it can't, else whether it's whole.
   const header = (i: number): "whole" | "partial" | undefined => {
-    const rest = text.slice(i, i + TURN_HEADER.length + 1)
-    if (rest.startsWith(TURN_HEADER)) {
-      const after = rest[TURN_HEADER.length]
-      if (after === "\n") return "whole"
-      if (after === undefined) return final ? "whole" : "partial"
-      return undefined
+    if (text.startsWith(TURN_HEADER, i)) {
+      // Its line ends after it (a line feed or CR LF); a CR at the end waits for what follows.
+      const ends = lineEnds(text, i + TURN_HEADER.length, final)
+      return ends === "end" ? "whole" : ends === "open" ? "partial" : undefined
     }
-    return !final && TURN_HEADER.startsWith(rest) ? "partial" : undefined
+    return !final && TURN_HEADER.startsWith(text.slice(i))
+      ? "partial"
+      : undefined
   }
   let i = 0
   while (i < text.length) {
@@ -57,12 +64,14 @@ export function turnBoundary(
       // In a fence, only a line's start matters: a closing line, or a header just after the body's one value.
       if (lineStart) {
         const closer = new RegExp(
-          ` {0,3}${fence.char}{${fence.size},}[ \\t]*(?:\\n|$)`,
+          ` {0,3}${fence.char}{${fence.size},}[ \\t]*(?:\\r?\\n|\\r?$)`,
           "y"
         )
         closer.lastIndex = i
         const line = closer.exec(text)
         if (line) {
+          // A closing line at the end of unfinished text could still go on: nothing after it has come.
+          if (!line[0].endsWith("\n") && !final) return { safe: text.length }
           fence = undefined
           i += line[0].length
           continue
@@ -139,5 +148,6 @@ function valueThen(text: string, body: number): number {
   if (close === -1) return -1
   let j = close + 1
   while (text[j] === " " || text[j] === "\t") j++
-  return text[j] === "\n" ? j + 1 : -1
+  if (text[j] === "\n") return j + 1
+  return text.startsWith("\r\n", j) ? j + 2 : -1
 }

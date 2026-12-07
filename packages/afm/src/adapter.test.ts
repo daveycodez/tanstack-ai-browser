@@ -777,6 +777,20 @@ const finishOf = (chunks: Array<Chunk>) =>
   (chunks.at(-1) as { metadata?: { tanstack?: { finishReason?: string } } })
     ?.metadata?.tanstack?.finishReason
 
+const note = (ran: Array<unknown>) => ({
+  name: "save_note",
+  description: "Saves a note.",
+  inputSchema: {
+    type: "object",
+    properties: { text: { type: "string" } },
+    required: ["text"]
+  },
+  execute: async (input: unknown) => {
+    ran.push(input)
+    return { saved: true }
+  }
+})
+
 async function chatted(
   adapter: ReturnType<typeof afmText>,
   messages: Array<Record<string, unknown>>,
@@ -794,21 +808,29 @@ async function chatted(
   return chunks
 }
 
-test("run 3 through chat() ends at its turn header, however it arrives: the text before it shows, the made-up turn doesn't, and the next turn starts clean", async () => {
+test("run 3 through chat() ends at its turn header, however it arrives and with LF or CRLF line endings: the text before it shows, the made-up turn doesn't, and the next turn starts clean", async () => {
   // A call written in the made-up turn would be one, alone on its line with control tokens: none runs.
-  const call =
-    "\nCall lookup_similar_cards{card_name:<ctrl46>Thoughtseize<ctrl46>}\n"
-  for (const after of [RUN_3_AFTER, RUN_3_AFTER + call]) {
-    for (const events of deliveries(RUN_3_BEFORE + after)) {
+  const calls = [
+    "\nCall lookup_similar_cards{card_name:<ctrl46>Thoughtseize<ctrl46>}\n",
+    "\nCall save_note{text:<ctrl46>Nothing like it.<ctrl46>}\n"
+  ]
+  const cases = ["\n", "\r\n"].flatMap((eol) =>
+    ["", ...calls].map((call) => ({
+      before: RUN_3_BEFORE.replaceAll("\n", eol),
+      reply: (RUN_3_BEFORE + RUN_3_AFTER + call).replaceAll("\n", eol)
+    }))
+  )
+  for (const { before, reply } of cases) {
+    for (const events of deliveries(reply)) {
       native = new FakeNative()
       native.replies = [events, [{ type: "done", text: "Here you go." }]]
       const ran: Array<unknown> = []
-      const tools = [similar(ran)]
+      const tools = [similar(ran), note(ran)]
       const adapter = afmText({ native })
       const ask = user("are there any cards like [[Thoughtseize]]?")
-      const label = `${events.length} events`
+      const label = `${JSON.stringify(reply.slice(-12))}, ${events.length} events`
       const first = await chatted(adapter, [ask], tools)
-      assert.equal(textIn(first), RUN_3_BEFORE, label)
+      assert.equal(textIn(first), before, label)
       assert.equal(ran.length, 0, label)
       assert.equal(
         first.some((c) => c.type === "TOOL_CALL_START"),
