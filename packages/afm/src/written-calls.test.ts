@@ -499,24 +499,43 @@ test("streamed in any pieces, a reply with no written call shows whole", () => {
     }
 })
 
-test("a call written in inline code shows no backtick before it", () => {
-  const reply =
-    "I'll clear the sideboard! 🌟\n\nCalling the tidy spell: `remove_cards_from_deck_by_name{cards:[{board:<ctrl46>sideboard<ctrl46>,card_name:<ctrl46>Opt<ctrl46>,quantity:1}]}`"
-  for (const size of [1, 2, 7, 1000]) {
-    const { shown, calls } = streamed(reply, size)
-    assert.equal(calls.length, 1)
-    assert.equal(
-      shown,
-      "I'll clear the sideboard! 🌟\n\nCalling the tidy spell:",
-      `${size}`
-    )
+test("only a call that stands alone is made: one in a sentence, in inline code, or in indented code is an example", () => {
+  for (const reply of [
+    "For example, you could use `add_label{label:<ctrl46>Draft<ctrl46>}` to add a label,",
+    "Calling the tidy spell: `add_label{label:<ctrl46>Draft<ctrl46>}`",
+    "Then add_label{label:<ctrl46>Draft<ctrl46>} labels it.",
+    "add_label{label:<ctrl46>Draft<ctrl46>} labels it.",
+    "An example:\n\n    add_label{label:<ctrl46>Draft<ctrl46>}\n\nThat's all."
+  ]) {
+    assert.deepEqual(writtenCalls(reply, labels), [], reply)
+    for (let at = 1; at < reply.length; at++) {
+      const stream = new WrittenCallStream(labels)
+      const first = stream.push(reply.slice(0, at))
+      const rest = stream.end(reply)
+      assert.deepEqual([...first.calls, ...rest.calls], [], `${at}: ${reply}`)
+      assert.equal(first.text + rest.text, reply, `${at}: ${reply}`)
+    }
   }
-  // Inline code that holds no call shows whole.
-  for (const size of [1, 1000])
-    assert.equal(
-      streamed("Try `remove_cards` later.", size).shown,
-      "Try `remove_cards` later."
-    )
+})
+
+test("a call after inline code is made however the reply is split", () => {
+  const reply =
+    "Setting `Draft`\n\nCall add_label{label:<ctrl46>Draft<ctrl46>}\n\nDone!"
+  const call = [{ name: "add_label", arguments: { label: "Draft" } }]
+  assert.deepEqual(writtenCalls(reply, labels), call)
+  for (let at = 1; at < reply.length; at++) {
+    const stream = new WrittenCallStream(labels)
+    const first = stream.push(reply.slice(0, at))
+    const rest = first.calls.length > 0 ? first : stream.end(reply)
+    const shown = first.calls.length > 0 ? first.text : first.text + rest.text
+    assert.deepEqual(rest.calls, call, `${at}`)
+    assert.equal(shown, "Setting `Draft`", `${at}`)
+  }
+  for (const size of [1, 2, 5]) {
+    const { shown, calls } = streamed(reply, size, labels)
+    assert.deepEqual(calls, call, `${size}`)
+    assert.equal(shown, "Setting `Draft`", `${size}`)
+  }
 })
 
 test("a stream that starts after an earlier step's text shows only its own", () => {

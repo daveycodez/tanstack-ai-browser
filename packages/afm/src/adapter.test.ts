@@ -540,6 +540,41 @@ test("an escaped quote split across pieces, and a tilde fence documenting a call
     }
 })
 
+test("a call in an explanation's inline code runs nothing, and a call after inline code is made however the reply is split", async () => {
+  const example =
+    "For example, you could use `get_weather{city:<ctrl46>Paris<ctrl46>}` to check."
+  const real = "Setting `Paris`\n\nCall get_weather{city:<ctrl46>Paris<ctrl46>}"
+  for (const pieces of [[...example], [example]]) {
+    native.replies = [
+      [
+        ...pieces.map((text) => ({ type: "delta" as const, text })),
+        { type: "done", text: example }
+      ]
+    ]
+    const chunks = await run(afmText({ native }), { tools: [weather] })
+    assert.equal(
+      chunks.some((c) => c.type === "TOOL_CALL_START"),
+      false
+    )
+    assert.equal(textIn(chunks), example)
+  }
+  for (const pieces of [[...real], [real]]) {
+    native.replies = [
+      [
+        ...pieces.map((text) => ({ type: "delta" as const, text })),
+        { type: "done", text: real }
+      ]
+    ]
+    const chunks = await run(afmText({ native }), { tools: [weather] })
+    assert.equal(
+      chunks.filter((c) => c.type === "TOOL_CALL_END").length,
+      1,
+      `${pieces.length} pieces`
+    )
+    assert.equal(textIn(chunks), "Setting `Paris`")
+  }
+})
+
 test("a written call to a tool the step doesn't offer stays text", async () => {
   const reply = "Call get_weather{city:<ctrl46>Paris<ctrl46>}"
   native.replies = [[{ type: "done", text: reply }]]
@@ -642,9 +677,8 @@ test("a caller that stops reading at a written call's events, or at the text bef
       [
         {
           type: "delta",
-          text: "Checking. Call get_weather{city:<ctrl46>Paris<ctrl46>}"
-        },
-        { type: "delta", text: " It is sunny!" }
+          text: "Checking.\n\nCall get_weather{city:<ctrl46>Paris<ctrl46>}\n\nIt is sunny!"
+        }
       ]
     ]
     const before = native.named("deleteSession").length

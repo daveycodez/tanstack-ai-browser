@@ -35,10 +35,13 @@
  * pieces included. Markdown code is read as Markdown reads it: a fence opens
  * with three or more backticks or tildes at a line's start and closes only on
  * a line of at least as many of the same character, and a run of backticks
- * mid-line is a code span, closed by a run of the same length. A fence or a
- * code span is a call only where its whole body is one call; any other (a
- * JSON example, a sentence that mentions a call) is display-only, and
- * nothing in it is read again.
+ * mid-line is a code span, closed by a run of the same length.
+ *
+ * Only a call that stands alone is made, in the forms the iPhone writes: on
+ * its own line (at the line's start, not indented as code, nothing after it),
+ * or as a fence whose whole body is the call. A call in a sentence or in a
+ * code span (`add_label{…}` in an explanation), in an indented code block, or
+ * in a fence with anything else is an example, and stays text.
  */
 import { validateJsonSchema } from "@tanstack/ai"
 import type { Tool } from "@tanstack/ai"
@@ -275,10 +278,9 @@ export class WrittenCallStream {
   }
 
   /**
-   * The call a fence's or code span's body is, where the whole body is one
-   * call in the model's own format (```bash\nupdate_deck_settings{…}\n```,
-   * `remove_cards{…}`, or after "call:"). Any other body is display-only:
-   * nothing in it is a call.
+   * The call a fence's body is, where the whole body is one call in the
+   * model's own format (```bash\nupdate_deck_settings{…}\n```, or after
+   * "call:"). Any other body is display-only: nothing in it is a call.
    */
   private fencedCall(body: string): Array<WrittenCall> {
     const text = body.trim()
@@ -362,23 +364,16 @@ export class WrittenCallStream {
     const show = (to: number, calls: Array<WrittenCall> = []) => {
       const piece = text.slice(start, Math.max(start, to))
       this.shown = Math.max(start, to)
-      // Before a call, the whitespace and an inline code span's opening backtick (`name{…}`) go with it.
-      return {
-        text:
-          calls.length > 0
-            ? piece
-                .trimEnd()
-                .replace(/(?<!`)`$/, "")
-                .trimEnd()
-            : piece,
-        calls
-      }
+      // Before a call, the whitespace goes with it.
+      return { text: calls.length > 0 ? piece.trimEnd() : piece, calls }
     }
-    // Where text held from `i` on starts: an inline code span's opening backtick and the whitespace before it
-    // wait with it.
+    // The end of the last thing read whole (a code span, a fence, a quoted string, a value): text held from here
+    // on is read again with the next piece, and nothing before it is.
+    let floor = start
+    // Where text held from `i` on starts: the whitespace before it waits with it.
     const back = (i: number) => {
-      if (i - 1 >= start && text[i - 1] === "`" && text[i - 2] !== "`") i--
-      while (i > start && /\s/.test(text[i - 1] as string)) i--
+      i = Math.max(i, floor)
+      while (i > floor && /\s/.test(text[i - 1] as string)) i--
       return i
     }
     const found = (calls: Array<WrittenCall>) =>
@@ -390,7 +385,7 @@ export class WrittenCallStream {
       const close = quoteEnd(text, start)
       if (close === -1) return show(quotedTo(text, start, final))
       this.quoted = false
-      i = close + 1
+      i = floor = close + 1
     }
     while (i < text.length) {
       const mark = text[i] as string
@@ -413,16 +408,14 @@ export class WrittenCallStream {
           const calls = this.fencedCall(text.slice(line + 1, close.at))
           if (found(calls)) return show(i, calls)
           // Display-only: the fence is passed whole, nothing in it read again.
-          i = close.end
+          i = floor = close.end
           continue
         }
-        // A code span: to the next run of as many backticks. It's a call only where its whole body is one.
+        // A code span, to the next run of as many backticks: display-only, an example in a sentence.
         if (mark === "`") {
           const close = spanEnd(text, i + size, size, final)
           if (close === -1) return final ? show(text.length) : show(back(i))
-          const calls = this.fencedCall(text.slice(i + size, close))
-          if (found(calls)) return show(i, calls)
-          i = close + size
+          i = floor = close + size
           continue
         }
         i += size
@@ -436,7 +429,7 @@ export class WrittenCallStream {
           this.quoted = true
           return show(quotedTo(text, i + 1, final))
         }
-        i = close + 1
+        i = floor = close + 1
         continue
       }
       // The model's own call: a tool's name (with "Call" before it) and its arguments' brace, at a word's start.
@@ -448,13 +441,21 @@ export class WrittenCallStream {
           return final ? show(text.length) : show(back(i))
         const read = readValue(text, brace, this.supplied)
         if (read) {
+          // A call stands alone, as the model writes one: at a line's start (not indented as code), and
+          // nothing after it on its line. One in a sentence is an example.
+          let after = read.end
+          while (text[after] === " " || text[after] === "\t") after++
+          if (after === text.length && !final) return show(back(i))
+          const alone =
+            startsLine(text, i) &&
+            (after === text.length || text[after] === "\n")
           // The signal that it's a call: its strings between control tokens.
           const calls =
-            isRecord(read.value) && read.tokens > 0
+            alone && isRecord(read.value) && read.tokens > 0
               ? [{ name, arguments: read.value }]
               : []
           if (found(calls)) return show(i, calls)
-          i = read.end
+          i = floor = read.end
           continue
         }
       }
@@ -463,7 +464,7 @@ export class WrittenCallStream {
         const close = closing(text, i)
         if (close === -1) return final ? show(text.length) : show(back(i))
         // Whatever the value holds is its own: nothing inside it is read as a call.
-        i = close + 1
+        i = floor = close + 1
         continue
       }
       i++
