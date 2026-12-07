@@ -286,6 +286,22 @@ test("backticks inside a fenced call's string don't close the fence, nor make wh
   }
 })
 
+test("backticks inside a fenced JSON string don't close the fence: nothing in it runs, and the reply shows byte for byte", () => {
+  const example =
+    '{"doc": "Write it like this:\n```\nadd_label{label:<ctrl46>Draft<ctrl46>}\n```\n"}'
+  for (const reply of [
+    `Here is the documented example:\n\n\`\`\`json\n${example}\n\`\`\`\n\nThat is all.`,
+    `Unfenced, the same: ${example}`,
+    // Code whose brace never closes leaves its fence open: at the end it's all text.
+    "```js\nif (ready) {\n```\nThen add_label{label:<ctrl46>Draft<ctrl46>} later."
+  ])
+    for (const size of [1, 2, 7, 1000]) {
+      const { shown, calls } = streamed(reply, size, labels)
+      assert.deepEqual(calls, [], `${size}: ${reply}`)
+      assert.equal(shown, reply, `${size}: ${reply}`)
+    }
+})
+
 test("a quoted value that doesn't decode is no call, and the reply streams whole", () => {
   for (const reply of [
     'Call add_label{label:"bad \\q escape"}',

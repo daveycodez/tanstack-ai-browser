@@ -231,16 +231,17 @@ export class WrittenCallStream {
 
   /**
    * Where the fence whose body starts at `from` closes, or -1 where it doesn't
-   * yet. A call in the body is one unit: backticks in its strings (a note
-   * that documents code) don't close the fence.
+   * yet. A value in the body (`{…}` or `[…]`, a call's arguments or plain
+   * JSON) is one unit, as it is outside a fence: backticks in its strings (a
+   * note or an example that documents code) don't close the fence. A value
+   * that never closes leaves the fence open, and at the reply's end it's text.
    */
   private fenceEnd(text: string, from: number): number {
     let i = from
     while (i < text.length) {
       if (text.startsWith("```", i)) return i
-      const call = this.callAt(text, i)
-      if (call) {
-        const close = closing(text, call.brace)
+      if (text[i] === "{" || text[i] === "[") {
+        const close = closing(text, i)
         if (close === -1) return -1
         i = close + 1
         continue

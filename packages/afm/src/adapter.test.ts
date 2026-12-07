@@ -452,6 +452,25 @@ test("a reply that echoes a call the user wrote with control tokens stays text",
   assert.equal(chunks.at(-1)?.finishReason, "stop")
 })
 
+test("a fenced JSON example whose string holds backticks and a call runs nothing, and its text arrives byte for byte", async () => {
+  const reply =
+    'Here is the documented example:\n\n```json\n{"doc": "Write it like this:\n```\nget_weather{city:<ctrl46>Paris<ctrl46>}\n```\n"}\n```\n\nThat is all.'
+  const pieces = reply.match(/[\s\S]{1,6}/g) ?? []
+  native.replies = [
+    [
+      ...pieces.map((text) => ({ type: "delta" as const, text })),
+      { type: "done", text: reply }
+    ]
+  ]
+  const chunks = await run(afmText({ native }), { tools: [weather] })
+  assert.equal(
+    chunks.some((c) => c.type === "TOOL_CALL_START"),
+    false
+  )
+  assert.equal(textIn(chunks), reply)
+  assert.equal(chunks.at(-1)?.finishReason, "stop")
+})
+
 test("a written call to a tool the step doesn't offer stays text", async () => {
   const reply = "Call get_weather{city:<ctrl46>Paris<ctrl46>}"
   native.replies = [[{ type: "done", text: reply }]]
