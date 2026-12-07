@@ -57,11 +57,14 @@ import {
 } from "./reasoning.js"
 import { RUNAWAY_WHITESPACE, tokenCap, whitespaceRun } from "./runaway.js"
 import {
+  callDecision,
+  DECIDES,
   DATA_KEYWORDS,
   filledArguments,
   pinnedTool,
   soundArguments,
   NAMED_SCHEMAS,
+  replyText,
   toolCallReader,
   toolSystemPrompt
 } from "./tools.js"
@@ -842,18 +845,32 @@ export class PromptApiTextAdapter extends BaseTextAdapter<
     // The prompt's own options: a schema Chrome writes into the input counts as input.
     promptOptions?: LanguageModelPromptOptions,
     draft?: { input?: LanguageModelInput; notes: string },
-    asked?: { input: LanguageModelInput; times: number; held: number }
+    asked?: { input: LanguageModelInput; times: number; held: number },
+    // What the ask whether to call read (`decide`): its prompt, and the question Chrome writes into it.
+    decided?: LanguageModelInput
   ): Promise<TokenUsage | undefined> {
     try {
-      const [read, written, markers, draftRead, draftWritten, askRead] =
-        await Promise.all([
-          input ? session.measureContextUsage(input, promptOptions) : 0,
-          session.measureContextUsage(reply),
-          session.measureContextUsage(""),
-          draft?.input ? session.measureContextUsage(draft.input) : 0,
-          draft ? session.measureContextUsage(draft.notes) : 0,
-          asked?.times ? session.measureContextUsage(asked.input) : 0
-        ])
+      const [
+        read,
+        written,
+        markers,
+        draftRead,
+        draftWritten,
+        askRead,
+        decidedRead
+      ] = await Promise.all([
+        input ? session.measureContextUsage(input, promptOptions) : 0,
+        session.measureContextUsage(reply),
+        session.measureContextUsage(""),
+        draft?.input ? session.measureContextUsage(draft.input) : 0,
+        draft ? session.measureContextUsage(draft.notes) : 0,
+        asked?.times ? session.measureContextUsage(asked.input) : 0,
+        decided
+          ? session.measureContextUsage(decided, {
+              responseConstraint: callDecision
+            })
+          : 0
+      ])
       const asks = asked ? asked.times * askRead + asked.held : 0
       const counts = [
         held,
@@ -862,10 +879,11 @@ export class PromptApiTextAdapter extends BaseTextAdapter<
         markers,
         draftRead,
         draftWritten,
-        asks
+        asks,
+        decidedRead
       ]
       if (!counts.every((count) => Number.isFinite(count))) return undefined
-      const promptTokens = held + read + draftRead + asks
+      const promptTokens = held + read + draftRead + asks + decidedRead
       const reasoningTokens = draft ? Math.max(0, draftWritten - markers) : 0
       const completionTokens = Math.max(0, written - markers) + reasoningTokens
       return {
@@ -1000,6 +1018,56 @@ export class PromptApiTextAdapter extends BaseTextAdapter<
       if (asker) destroySession(asker)
     }
     return { call, text: progress.text, pieces: progress.pieces }
+  }
+
+  /**
+   * Whether a reply calls a tool, asked before any of it is streamed: a clone
+   * of the step's session (`ask`) reads what the reply would (`input`, its
+   * working notes too), its answer held to `{"reply_or_call_a_tool": "reply"
+   * | "call a tool"}` (`callDecision`), shown to the model. Gemini Nano
+   * (Chrome 158) wrote words before about 1 call in 25 however the tools block
+   * put it, describing a card it hadn't looked up; held to a call or text from
+   * its first word, it ended the reply where it meant to call, and the call
+   * was lost. Returns "reply", "call", or undefined where the ask fails, runs
+   * away or reaches `max`; an abort is thrown on.
+   */
+  private async decide(
+    ask: () => Promise<LanguageModelSession>,
+    input: LanguageModelInput,
+    signal: AbortSignal,
+    max: number | undefined,
+    progress: { text: string; pieces: number }
+  ): Promise<"reply" | "call" | undefined> {
+    let asker: LanguageModelSession | undefined
+    try {
+      asker = await ask()
+      const written = await this.constrained(
+        asker,
+        input,
+        // Shown to the model: its name and answers are the question.
+        {
+          responseConstraint: callDecision,
+          omitResponseConstraintInput: false
+        },
+        signal,
+        max,
+        progress
+      )
+      if (written.stopped) return undefined
+      const answer = (JSON.parse(written.text) as Record<string, unknown>)[
+        DECIDES
+      ]
+      return answer === "call a tool"
+        ? "call"
+        : answer === "reply"
+          ? "reply"
+          : undefined
+    } catch (error) {
+      if (signal.aborted) throw error
+      return undefined
+    } finally {
+      if (asker) destroySession(asker)
+    }
   }
 
   /**
@@ -1435,13 +1503,37 @@ export class PromptApiTextAdapter extends BaseTextAdapter<
       const generation = AbortSignal.any([signal, stop.signal])
       // All the model writes in its reply (a tool call's text too).
       let written = ""
-      // The cap covers the notes and the reply together: notes that reached it leave no reply.
-      const cap = tokenCap(
-        max === undefined ? undefined : max - (draft?.pieces ?? 0)
-      )
       let capped = !!draft?.capped
       // The draft's own tool call ends the step: no reply is asked for. Not where the step must call (above).
       const drafted = draft?.calls.length && !forced ? draft.calls : undefined
+      // Tools by prompt: whether the reply calls a tool is asked first (`decide`). "call": the reply is a call,
+      // held to the tools' calls, as `toolChoice` "required" holds it. "reply": the reply is text in which no
+      // call opens (`replyText`). No words are shown before a call. Where the ask fails, the reply is as it
+      // would be without it.
+      const decided = { text: "", pieces: 0 }
+      // The step's session is unasked yet, its own one too (`itself`): a clone of it reads what the reply would.
+      const decidedInput =
+        reader && !forced && !drafted && !capped ? input : undefined
+      const decision = decidedInput
+        ? await this.decide(
+            () => this.clone(session, life),
+            decidedInput,
+            signal,
+            max === undefined ? undefined : max - (draft?.pieces ?? 0),
+            decided
+          )
+        : undefined
+      // The reply is a call's JSON, not text: a call the step must make, or one the ask chose.
+      const callOnly =
+        forced ?? (decision === "call" ? callConstraint(tools) : undefined)
+      // The cap covers the notes, the ask and the reply together: what reached it leaves no reply.
+      const cap = tokenCap(
+        max === undefined
+          ? undefined
+          : max - (draft?.pieces ?? 0) - decided.pieces
+      )
+      if (max !== undefined && (draft?.pieces ?? 0) + decided.pieces >= max)
+        capped = true
       // Not text, but written all the same: counted as its JSON.
       if (drafted)
         written = drafted
@@ -1452,16 +1544,29 @@ export class PromptApiTextAdapter extends BaseTextAdapter<
       // The reply ran to its own end: not stopped at a call or the cap, nor failed.
       let finished = false
       try {
-        for await (const raw of capped || drafted
-          ? []
-          : replier.promptStreaming(input, {
+        // The tools are in the system prompt already: Chrome needn't describe the constraint too.
+        const constraint =
+          callOnly ?? (decision === "reply" ? replyText : undefined)
+        const replies = async function* () {
+          let given = false
+          try {
+            for await (const raw of replier.promptStreaming(input, {
               signal: generation,
-              // The tools are in the system prompt already: Chrome needn't describe the schema too.
-              ...(forced && {
-                responseConstraint: forced,
+              ...(constraint && {
+                responseConstraint: constraint,
                 omitResponseConstraintInput: true
               })
             })) {
+              given = true
+              yield raw
+            }
+          } catch (error) {
+            // A browser that can't hold a reply to a RegExp: the reply goes on without one.
+            if (given || callOnly || generation.aborted) throw error
+            yield* replier.promptStreaming(input, { signal: generation })
+          }
+        }
+        for await (const raw of capped || drafted ? [] : replies()) {
           // A native call: the turn goes on to its end, so the session holds the call.
           if (typeof raw !== "string" && raw.type === "tool-call") {
             const call = raw.value as LanguageModelToolCall
@@ -1476,10 +1581,10 @@ export class PromptApiTextAdapter extends BaseTextAdapter<
           const piece = pieceText(raw)
           written += piece
           // A call the step must make is JSON, not text: read once it's whole.
-          if (!forced) yield* textEvents(reader ? reader.push(piece) : piece)
+          if (!callOnly) yield* textEvents(reader ? reader.push(piece) : piece)
           // Counted before a call ends the reply: its piece is one of the step's too.
           const reached = cap.reached()
-          if (!forced && reader?.call) {
+          if (!callOnly && reader?.call) {
             stop.abort()
             break
           }
@@ -1502,9 +1607,9 @@ export class PromptApiTextAdapter extends BaseTextAdapter<
       // The reply's last text: what the reader held back, and text after a call in the piece that closed it.
       // A reply the cap stopped isn't the model's end: its open fence isn't repaired.
       const ending =
-        reader && !forced ? [reader.end(capped), reader.trailing] : []
+        reader && !callOnly ? [reader.end(capped), reader.trailing] : []
       const readerCall =
-        reader?.call && !forced
+        reader?.call && !callOnly
           ? { id: nextId("call"), ...reader.call }
           : undefined
       const unread = !drafted && reader?.unread
@@ -1512,7 +1617,7 @@ export class PromptApiTextAdapter extends BaseTextAdapter<
       try {
         calls = drafted ?? [
           ...nativeCalls.map(stepCall),
-          ...(forced
+          ...(callOnly
             ? finished
               ? [forcedCall(written, tools)]
               : []
@@ -1524,13 +1629,14 @@ export class PromptApiTextAdapter extends BaseTextAdapter<
         // tool but couldn't be read, get their arguments from the step's session without notes (`reasked`). A
         // call its schema refuses only for a missing property or another tool's key (it could only be refused)
         // is asked again, the properties the schema's check finds nothing wrong with pinned as written. Any
-        // other call a reply without notes wrote is the model's as written. Not a forced call: it was held to the schema already. What the ask writes is the step's
+        // other call a reply without notes wrote is the model's as written. Not a call held to a schema: it was held to it already. What the ask writes is the step's
         // too: within the cap, and in its usage.
-        if (reader && !forced && plain) {
+        written += decided.text
+        if (reader && !callOnly && plain) {
           let left =
             max === undefined
               ? undefined
-              : max - (draft?.pieces ?? 0) - cap.pieces
+              : max - (draft?.pieces ?? 0) - decided.pieces - cap.pieces
           for (const [index, call] of calls.entries()) {
             const whole = !!step.thinking || !!unread
             const tool = tools.find((t) => t.name === call.name)
@@ -1658,7 +1764,8 @@ export class PromptApiTextAdapter extends BaseTextAdapter<
         referred + written,
         undefined,
         draft,
-        plain && { input: plain, ...asks }
+        plain && { input: plain, ...asks },
+        decidedInput
       )
       signal.throwIfAborted()
       yield {

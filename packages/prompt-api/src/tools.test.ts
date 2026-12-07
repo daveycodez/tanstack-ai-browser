@@ -2,6 +2,9 @@ import assert from "node:assert/strict"
 import { test } from "node:test"
 
 import {
+  callDecision,
+  DECIDES,
+  replyText,
   filledArguments,
   parseToolCall,
   pinnedTool,
@@ -1327,4 +1330,45 @@ test("a closing delimiter inside a call's quoted string doesn't close it", () =>
     for (const pieces of cuts(reply))
       assert.deepEqual(readPieces(pieces), whole, JSON.stringify(pieces))
   }
+})
+
+test("replyText: a reply that calls no tool is text in which nothing the call reader reads opens", () => {
+  const whole = new RegExp(`^(?:${replyText.source})$`)
+  const call =
+    '```tool_call\n{"name": "get_weather", "arguments": {"city": "Paris"}}\n```'
+  for (const reply of [
+    "Hi there! ✨",
+    "Here:\n```js\nconst x = 1\n```",
+    "Use `x` and ``y``.",
+    "[[Dualcaster Mage]] copies a spell (or two) <3 a < b",
+    "see [this] and [a b]"
+  ])
+    assert.ok(whole.test(reply), reply)
+  for (const reply of [
+    call,
+    `Let me look that up! ${call}`,
+    // Every opener the reader takes for a call.
+    "Hmm ```tool-call\n{}\n```",
+    "Hmm ```tool_code\n{}\n```",
+    "Sure <tool_call>{}</tool_call>",
+    "Sure <|tool_call>{}<tool_call|>",
+    "Sure <|tool_call_start|>[a()]<|tool_call_end|>",
+    "Sure [get_weather(city='Paris')]",
+    // An opener right after a character a check reads past.
+    "x `<tool_call>{}</tool_call>",
+    "x ```<tool_call>{}</tool_call>"
+  ])
+    assert.ok(!whole.test(reply), reply)
+})
+
+test("callDecision: reply, or call a tool, its key the question", () => {
+  assert.equal(DECIDES, "reply_or_call_a_tool")
+  assert.deepEqual(callDecision, {
+    type: "object",
+    properties: {
+      [DECIDES]: { type: "string", enum: ["reply", "call a tool"] }
+    },
+    required: [DECIDES],
+    additionalProperties: false
+  })
 })

@@ -367,6 +367,41 @@ export function toolSystemPrompt(
 }
 
 /**
+ * The key of `callDecision`'s answer: its name is the question the model
+ * reads.
+ */
+export const DECIDES = "reply_or_call_a_tool"
+
+/**
+ * Whether a reply calls a tool, asked before it's streamed: "reply" or "call
+ * a tool", the model shown the schema. Which tool is the call's own choice
+ * (held to the tools' calls). Gemini Nano (Chrome 158) asked for a tool's name
+ * or "none" named a tool nearly every time, "Hi" included; asked yes or no
+ * ("needs_a_tool_call"), it called a tool for "Hi" too.
+ */
+export const callDecision = {
+  type: "object",
+  properties: {
+    [DECIDES]: { type: "string", enum: ["reply", "call a tool"] }
+  },
+  required: [DECIDES],
+  additionalProperties: false
+} as const
+
+/**
+ * A reply's `responseConstraint` where tools are by prompt and the reply
+ * calls none (`callDecision`): text in which nothing the call reader reads
+ * opens, no ```tool, <tool or <|tool, and no Python-style `[name(` (other code
+ * fences, `[[Card]]` and `<` are text). Text streams as it's written, as
+ * without it. A character a check reads past is one that opens nothing (not
+ * `, < or [), so no opener starts inside it. Chrome refuses a pattern with [
+ * unescaped in a class (NotSupportedError).
+ */
+export const replyText =
+  // eslint-disable-next-line no-useless-escape -- Chrome refuses [ unescaped in a class.
+  /(?:[^`<\[]|`[^`<\[]|``[^`<\[]|```(?:[^t`<\[]|t[^o`<\[]|to[^o`<\[]|too[^l`<\[])|<(?:[^t|`<\[]|t[^o`<\[]|to[^o`<\[]|too[^l`<\[]|\|(?:[^t`<\[]|t[^o`<\[]|to[^o`<\[]|too[^l`<\[]))|\[\[|\[(?:[^\w`<\[]|\w+[^\w(`<\[]))+`{0,3}/
+
+/**
  * Earlier tool calls in the conversation: JSON lines in a ```tool_call fence,
  * without their ids, as the results and the tools block's example are: shown
  * them, Gemini Nano (Chrome) wrote an `"id"` into a call of its own, which a
