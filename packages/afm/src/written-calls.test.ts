@@ -302,6 +302,30 @@ test("backticks inside a fenced JSON string don't close the fence: nothing in it
     }
 })
 
+test("a fence is a call only where its whole body is one: a JSON string, or prose, that mentions a call is display-only", () => {
+  for (const reply of [
+    'Documentation:\n\n```json\n"Example: add_label{label:<ctrl46>Draft<ctrl46>}"\n```',
+    'Documentation:\n\n```json\n"Example:\n```\nadd_label{label:<ctrl46>Draft<ctrl46>}\n```\n"\n```\n\nThat\'s all.',
+    "```\nRun this: add_label{label:<ctrl46>Draft<ctrl46>}\n```",
+    "```\nadd_label{label:<ctrl46>Draft<ctrl46>} then more\n```"
+  ]) {
+    assert.deepEqual(writtenCalls(reply, labels), [], reply)
+    for (const size of [1, 2, 7, reply.length]) {
+      const { shown, calls } = streamed(reply, size, labels)
+      assert.deepEqual(calls, [], `${size}: ${reply}`)
+      assert.equal(shown, reply, `${size}: ${reply}`)
+    }
+  }
+  // A fence that is one call, after "call:" too, is still the call.
+  assert.deepEqual(
+    writtenCalls(
+      "```json\ncall: add_label{label:<ctrl46>Draft<ctrl46>}\n```",
+      labels
+    ),
+    [{ name: "add_label", arguments: { label: "Draft" } }]
+  )
+})
+
 test("a quoted value that doesn't decode is no call, and the reply streams whole", () => {
   for (const reply of [
     'Call add_label{label:"bad \\q escape"}',

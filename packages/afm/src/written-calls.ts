@@ -30,7 +30,9 @@
  *
  * The reply is read with one cursor: text inside a value (a call written in a
  * note's body) is part of that value, never a call of its own, and a value
- * the reply leaves unfinished is text to its end.
+ * the reply leaves unfinished is text to its end. A code fence is a call only
+ * where its whole body is one call; any other fence (a JSON example, a string
+ * that mentions a call) is display-only, and nothing in it is read again.
  */
 import { validateJsonSchema } from "@tanstack/ai"
 import type { Tool } from "@tanstack/ai"
@@ -206,13 +208,22 @@ export class WrittenCallStream {
     return this.scan(text, true)
   }
 
-  /** The calls a complete piece of text writes (a fence's body), where they all fit. */
-  private callsIn(text: string): Array<WrittenCall> {
-    return new WrittenCallStream(
-      [...this.tools.values()],
-      0,
-      this.supplied
-    ).end(text).calls
+  /**
+   * The call a fence's body is, where the whole body is one call in the
+   * model's own format (```bash\nupdate_deck_settings{…}\n```, or after
+   * "call:"). Any other body is display-only: nothing in it is a call.
+   */
+  private fencedCall(body: string): Array<WrittenCall> {
+    const text = body.trim()
+    const call = this.callAt(text, 0)
+    if (!call) return []
+    const read = readValue(text, call.brace, this.supplied)
+    return read &&
+      read.end === text.length &&
+      read.tokens > 0 &&
+      isRecord(read.value)
+      ? [{ name: call.name, arguments: read.value }]
+      : []
   }
 
   /** The model's own call that could start at `i`, a tool's name (with "Call" before it) at a word's start: the tool, and where its arguments' brace opens. */
@@ -232,14 +243,21 @@ export class WrittenCallStream {
   /**
    * Where the fence whose body starts at `from` closes, or -1 where it doesn't
    * yet. A value in the body (`{…}` or `[…]`, a call's arguments or plain
-   * JSON) is one unit, as it is outside a fence: backticks in its strings (a
-   * note or an example that documents code) don't close the fence. A value
+   * JSON) and a string in double quotes are each one unit: backticks in them
+   * (a note or an example that documents code) don't close the fence. One
    * that never closes leaves the fence open, and at the reply's end it's text.
    */
   private fenceEnd(text: string, from: number): number {
     let i = from
     while (i < text.length) {
       if (text.startsWith("```", i)) return i
+      if (text[i] === '"') {
+        i++
+        while (i < text.length && text[i] !== '"') i += text[i] === "\\" ? 2 : 1
+        if (i >= text.length) return -1
+        i++
+        continue
+      }
       if (text[i] === "{" || text[i] === "[") {
         const close = closing(text, i)
         if (close === -1) return -1
@@ -291,8 +309,9 @@ export class WrittenCallStream {
           line !== -1 && (inline === -1 || line < inline) ? line + 1 : i + 3
         const close = this.fenceEnd(text, body)
         if (close === -1) return final ? show(text.length) : show(back(i))
-        const calls = this.callsIn(text.slice(body, close))
+        const calls = this.fencedCall(text.slice(body, close))
         if (found(calls)) return show(i, calls)
+        // Display-only: the fence is passed whole, nothing in it read again.
         i = close + 3
         continue
       }

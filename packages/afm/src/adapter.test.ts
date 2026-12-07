@@ -471,6 +471,29 @@ test("a fenced JSON example whose string holds backticks and a call runs nothing
   assert.equal(chunks.at(-1)?.finishReason, "stop")
 })
 
+test("a json fence holding a string that describes a call runs nothing, one piece at a time or whole, and arrives byte for byte", async () => {
+  for (const reply of [
+    'Documentation only:\n\n```json\n"Example: get_weather{city:<ctrl46>Paris<ctrl46>}"\n```',
+    'Documentation only:\n\n```json\n"Example:\n```\nget_weather{city:<ctrl46>Paris<ctrl46>}\n```\n"\n```'
+  ])
+    for (const pieces of [[...reply], [reply]]) {
+      native.replies = [
+        [
+          ...pieces.map((text) => ({ type: "delta" as const, text })),
+          { type: "done", text: reply }
+        ]
+      ]
+      const chunks = await run(afmText({ native }), { tools: [weather] })
+      assert.equal(
+        chunks.some((c) => c.type === "TOOL_CALL_START"),
+        false,
+        reply
+      )
+      assert.equal(textIn(chunks), reply)
+      assert.equal(chunks.at(-1)?.finishReason, "stop")
+    }
+})
+
 test("a written call to a tool the step doesn't offer stays text", async () => {
   const reply = "Call get_weather{city:<ctrl46>Paris<ctrl46>}"
   native.replies = [[{ type: "done", text: reply }]]
