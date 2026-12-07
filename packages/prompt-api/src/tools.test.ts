@@ -819,6 +819,54 @@ test("a fence without a call, an unclosed fence, bare JSON and other code fences
   assert.deepEqual(read(["a ``", "`"]), { shown: "a ```", call: undefined })
 })
 
+test("a reply that opens with a call in a fence under another label is that call; anywhere else, or with no call in it, the fence is text and streams", () => {
+  const weather = { name: "get_weather", inputSchema: { type: "object" } }
+  const call = '{"name": "get_weather", "arguments": {"city": "Paris"}}'
+  const asCall = { name: "get_weather", arguments: { city: "Paris" } }
+  // As Gemini Nano wrote them, told to reply where it meant to call.
+  for (const opening of [
+    "```json\n",
+    "```toy_call\n",
+    "```text\ntool_call\n",
+    "``` tool_call ",
+    "```\n",
+    "\n```json\n"
+  ]) {
+    const reader = toolCallReader([weather])
+    let shown = ""
+    // Cut into single characters: held back the whole way.
+    for (const c of opening + call + "\n```") shown += reader.push(c)
+    assert.equal(shown, "", JSON.stringify(opening))
+    assert.deepEqual(reader.call, asCall, JSON.stringify(opening))
+  }
+  // Not at the reply's start: text, as any fence without the reader's delimiters is.
+  assert.deepEqual(read(["Sure! ```json\n" + call + "\n```"]), {
+    shown: "Sure! ```json\n" + call + "\n```",
+    call: undefined
+  })
+  // A reply that opens with code or prose in a fence streams as it's written.
+  const code = toolCallReader([weather])
+  assert.equal(code.push("```python\n"), "")
+  assert.equal(code.push("def f"), "```python\ndef f")
+  const prose = toolCallReader([weather])
+  assert.equal(prose.push("```text\n"), "")
+  assert.equal(prose.push("Duress is"), "```text\nDuress is")
+  // JSON that isn't a call to one of the tools: text once its fence closes.
+  assert.deepEqual(
+    (() => {
+      const reader = toolCallReader([weather])
+      const shown =
+        reader.push('```json\n{"name": "nope", "arguments": {}}\n```') +
+        reader.end()
+      return { shown, call: reader.call }
+    })(),
+    {
+      shown: '```json\n{"name": "nope", "arguments": {}}\n```',
+      call: undefined
+    }
+  )
+})
+
 test("a JSON call is read as JSON: call syntax in its string arguments is just text", () => {
   for (const query of ["call:bogus{arg:value}", "[bogus(x=1)]", "bogus(x=1)"]) {
     const body = JSON.stringify({ name: "search", arguments: { query } })
