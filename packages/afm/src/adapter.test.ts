@@ -671,6 +671,74 @@ test("a resumed step whose text comes only with done doesn't show the text befor
   assert.equal(textIn(second), " Sunny in Paris.")
 })
 
+test("a call a resumed step writes straight after the results, with no newline between the steps, is made", async () => {
+  const label = {
+    name: "add_label",
+    description: "Labels the draft.",
+    inputSchema: {
+      type: "object",
+      properties: { label: { type: "string" } },
+      required: ["label"]
+    }
+  }
+  const resumed = "Call add_label{label:<ctrl46>Sunny<ctrl46>}"
+  for (const size of [1, resumed.length]) {
+    native.replies = [
+      [
+        { type: "delta", text: "Let me check." },
+        {
+          type: "toolCalls",
+          calls: [
+            {
+              id: "call-1",
+              name: "get_weather",
+              arguments: '{"city": "Paris"}'
+            }
+          ]
+        }
+      ]
+    ]
+    const pieces: Array<string> = []
+    for (let i = 0; i < resumed.length; i += size)
+      pieces.push(resumed.slice(i, i + size))
+    native.resumes = [
+      [
+        ...pieces.map((text) => ({ type: "delta" as const, text })),
+        { type: "done", text: `Let me check.${resumed}` }
+      ]
+    ]
+    const adapter = afmText({ native })
+    const first = await run(adapter, { tools: [weather, label] })
+    assert.equal(
+      first.filter((c) => c.type === "TOOL_CALL_START").length,
+      1,
+      `lookup, ${size}`
+    )
+    const messages = [
+      user("Weather in Paris?"),
+      {
+        role: "assistant",
+        content: "Let me check.",
+        toolCalls: [
+          {
+            id: "call-1",
+            type: "function",
+            function: { name: "get_weather", arguments: '{"city": "Paris"}' }
+          }
+        ]
+      },
+      { role: "tool", toolCallId: "call-1", content: '{"sky": "sunny"}' }
+    ]
+    const second = await run(adapter, { tools: [weather, label], messages })
+    assert.equal(textIn(second), "", `${size}`)
+    const starts = second.filter((c) => c.type === "TOOL_CALL_START")
+    assert.equal(starts.length, 1, `write, ${size}`)
+    const end = second.find((c) => c.type === "TOOL_CALL_END")
+    assert.deepEqual(end?.input, { label: "Sunny" }, `${size}`)
+    assert.equal(second.at(-1)?.finishReason, "tool_calls", `${size}`)
+  }
+})
+
 test("a caller that stops reading at a written call's events, or at the text before it, leaves no session running", async () => {
   for (const stop of ["TOOL_CALL_END", "TEXT_MESSAGE_CONTENT"]) {
     native.replies = [

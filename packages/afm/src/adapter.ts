@@ -1352,17 +1352,16 @@ export class AfmTextAdapter extends BaseTextAdapter<
       }
       // Calls the reply writes out as text, not made (written-calls.ts): call-shaped text waits until it's known,
       // and a complete written call is the step's call, the reply ending there. The stream reads the response as
-      // the native side wrote it (`thread.native`, over all its steps) from where this step's text starts: a step
-      // that resumes after tool results doesn't show the text before them again.
+      // the native side wrote it (`thread.native`, over all its steps), only this step's part: a step that resumes
+      // after tool results doesn't show the text before them again, and its first character starts a line, so a
+      // call it writes straight after the results stands alone.
       const writing = offeredTools(options)
+      const start = thread.native.length
       const stream =
         writing.length > 0
-          ? new WrittenCallStream(
-              writing,
-              thread.native.length,
-              suppliedTokens(options)
-            )
+          ? new WrittenCallStream(writing, suppliedTokens(options))
           : undefined
+      const own = () => thread.native.slice(start)
       const writtenEnd = function* (
         this: AfmTextAdapter,
         written: ReadonlyArray<WrittenCall>,
@@ -1407,7 +1406,7 @@ export class AfmTextAdapter extends BaseTextAdapter<
             yield* textEvents(event.text)
             continue
           }
-          const shown = stream.push(thread.native)
+          const shown = stream.push(own())
           if (shown.calls.length > 0) {
             yield* writtenEnd(shown.calls, undefined, shown.text)
             return
@@ -1415,7 +1414,7 @@ export class AfmTextAdapter extends BaseTextAdapter<
           yield* textEvents(shown.text)
         } else if (event.type === "toolCalls") {
           // Text held back as a possible written call wasn't one: the real calls follow it.
-          if (stream) yield* textEvents(stream.end(thread.native).text)
+          if (stream) yield* textEvents(stream.end(own()).text)
           yield* endText()
           for (const call of event.calls) thread.waiting.add(call.id)
           // In a turn with notes, the calls' arguments without the control tokens the notes leaked (control-tokens.ts):
@@ -1464,7 +1463,7 @@ export class AfmTextAdapter extends BaseTextAdapter<
               yield* textEvents(event.text.slice(thread.written.length))
           } else {
             if (event.text.startsWith(thread.native)) thread.native = event.text
-            const shown = stream.end(thread.native)
+            const shown = stream.end(own())
             if (shown.calls.length > 0) {
               thread.queue = undefined
               this.queues.delete(thread.sessionId)

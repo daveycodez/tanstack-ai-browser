@@ -244,13 +244,13 @@ function quotedTo(text: string, open: number, final: boolean): number {
  *
  * `push` takes the whole reply so far and gives the text to show now, and the
  * calls once a written call is complete; `end` gives what's left at the
- * reply's end. `from` is where the reply starts in the text (what an earlier
- * step of the same response already read). `supplied` are the control tokens
+ * reply's end. The text is one step's own: a step that resumes after tool
+ * results starts a new stream, its first character the start of a line. `supplied` are the control tokens
  * the conversation holds itself (the user's, a tool's): text the model echoes
  * with them isn't a call.
  */
 export class WrittenCallStream {
-  private shown: number
+  private shown = 0
   /** Whether the text shown so far ends inside a string in double quotes, which holds no call. */
   private quoted = false
   private readonly tools: ReadonlyMap<string, Tool>
@@ -260,10 +260,8 @@ export class WrittenCallStream {
 
   constructor(
     tools: ReadonlyArray<Tool>,
-    from = 0,
     supplied: ReadonlySet<string> = new Set()
   ) {
-    this.shown = from
     this.supplied = supplied
     this.tools = new Map(tools.map((tool) => [tool.name, tool]))
     this.openers = [...this.tools.keys(), "call"]
@@ -499,5 +497,5 @@ export function writtenCalls(
   tools: ReadonlyArray<Tool>,
   supplied: ReadonlySet<string> = new Set()
 ): Array<WrittenCall> {
-  return new WrittenCallStream(tools, 0, supplied).end(text).calls
+  return new WrittenCallStream(tools, supplied).end(text).calls
 }

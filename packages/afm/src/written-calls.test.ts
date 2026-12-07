@@ -256,7 +256,7 @@ test("a call written with control tokens the conversation holds is an echo, and 
   const reply = "Here it is, as text: add_label{label:<ctrl47>Draft<ctrl47>}"
   const supplied = new Set(["<ctrl47>"])
   assert.deepEqual(writtenCalls(reply, labels, supplied), [])
-  const stream = new WrittenCallStream(labels, 0, supplied)
+  const stream = new WrittenCallStream(labels, supplied)
   assert.deepEqual(stream.end(reply), { text: reply, calls: [] })
   // The model's own token, which the conversation doesn't hold, is still its call.
   assert.deepEqual(
@@ -538,11 +538,17 @@ test("a call after inline code is made however the reply is split", () => {
   }
 })
 
-test("a stream that starts after an earlier step's text shows only its own", () => {
-  const before = "Looking it up.\n\n"
-  const stream = new WrittenCallStream(tools, before.length)
-  assert.equal(stream.push(`${before}Found it`).text, "Found it")
-  assert.equal(stream.end(`${before}Found it!`).text, "!")
+test("a call at the very start of the text stands alone", () => {
+  const reply = "Call add_label{label:<ctrl46>Urgent<ctrl46>}"
+  for (const size of [1, reply.length]) {
+    const { shown, calls } = streamed(reply, size, labels)
+    assert.deepEqual(
+      calls,
+      [{ name: "add_label", arguments: { label: "Urgent" } }],
+      `${size}`
+    )
+    assert.equal(shown, "", `${size}`)
+  }
 })
 
 test("ordinary words stream at once; only a word that could still become a tool's name or Call waits", () => {
