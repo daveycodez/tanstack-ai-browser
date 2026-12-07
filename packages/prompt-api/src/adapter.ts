@@ -64,7 +64,6 @@ import {
   pinnedTool,
   soundArguments,
   NAMED_SCHEMAS,
-  replyText,
   toolCallReader,
   toolSystemPrompt
 } from "./tools.js"
@@ -1506,34 +1505,21 @@ export class PromptApiTextAdapter extends BaseTextAdapter<
       let capped = !!draft?.capped
       // The draft's own tool call ends the step: no reply is asked for. Not where the step must call (above).
       const drafted = draft?.calls.length && !forced ? draft.calls : undefined
-      // Tools by prompt: whether the reply calls a tool is asked first (`decide`). "call": the reply is a call,
-      // held to the tools' calls, as `toolChoice` "required" holds it. "reply": the reply is text in which no
-      // call opens (`replyText`). No words are shown before a call. Where the ask fails, the reply is as it
-      // would be without it.
+      // Tools by prompt: whether the reply calls a tool is asked first (`decide`), and the answer stands.
+      // "call": the reply is a call, held to the tools' calls, as `toolChoice` "required" holds it, so no words
+      // come before it. "reply": the reply is text, streamed as written, with no call read out of it: a call
+      // shown as an example, in a fence or not, is never run. Where the ask fails, the reply is as it would be
+      // without it.
       const decided = { text: "", pieces: 0 }
-      // The step's session is unasked yet, its own one too (`itself`): a clone of it reads what the reply would.
-      const decidedInput =
-        reader && !forced && !drafted && !capped ? input : undefined
-      const decision = decidedInput
-        ? await this.decide(
-            () => this.clone(session, life),
-            decidedInput,
-            signal,
-            max === undefined ? undefined : max - (draft?.pieces ?? 0),
-            decided
-          )
-        : undefined
+      let decision: "reply" | "call" | undefined
       // The reply is a call's JSON, not text: a call the step must make, or one the ask chose.
-      const callOnly =
-        forced ?? (decision === "call" ? callConstraint(tools) : undefined)
+      let callOnly: object | undefined = forced
+      // What reads calls out of the reply's text: none for a reply the ask chose.
+      let calling = reader
       // The cap covers the notes, the ask and the reply together: what reached it leaves no reply.
-      const cap = tokenCap(
-        max === undefined
-          ? undefined
-          : max - (draft?.pieces ?? 0) - decided.pieces
+      let cap = tokenCap(
+        max === undefined ? undefined : max - (draft?.pieces ?? 0)
       )
-      if (max !== undefined && (draft?.pieces ?? 0) + decided.pieces >= max)
-        capped = true
       // Not text, but written all the same: counted as its JSON.
       if (drafted)
         written = drafted
@@ -1541,19 +1527,41 @@ export class PromptApiTextAdapter extends BaseTextAdapter<
             JSON.stringify({ name: call.name, arguments: call.arguments })
           )
           .join("")
+      // The reply was asked for: a clone that never read it holds none of the step, so it's not the thread's.
+      let prompted = false
       // The reply ran to its own end: not stopped at a call or the cap, nor failed.
       let finished = false
+      // The step's session is unasked yet, its own one too (`itself`): a clone of it reads what the reply would.
+      const decidedInput =
+        reader && !forced && !drafted && !capped ? input : undefined
       try {
-        // The tools are in the system prompt already: Chrome needn't describe the constraint too.
-        const constraint =
-          callOnly ?? (decision === "reply" ? replyText : undefined)
+        if (decidedInput) {
+          decision = await this.decide(
+            () => this.clone(session, life),
+            decidedInput,
+            signal,
+            max === undefined ? undefined : max - (draft?.pieces ?? 0),
+            decided
+          )
+          if (decision === "call") callOnly = callConstraint(tools)
+          if (decision === "reply") calling = undefined
+          cap = tokenCap(
+            max === undefined
+              ? undefined
+              : max - (draft?.pieces ?? 0) - decided.pieces
+          )
+          if (max !== undefined && (draft?.pieces ?? 0) + decided.pieces >= max)
+            capped = true
+        }
         const replies = async function* () {
+          prompted = true
           let given = false
           try {
             for await (const raw of replier.promptStreaming(input, {
               signal: generation,
-              ...(constraint && {
-                responseConstraint: constraint,
+              // The tools are in the system prompt already: Chrome needn't describe the schema too.
+              ...(callOnly && {
+                responseConstraint: callOnly,
                 omitResponseConstraintInput: true
               })
             })) {
@@ -1561,8 +1569,17 @@ export class PromptApiTextAdapter extends BaseTextAdapter<
               yield raw
             }
           } catch (error) {
-            // A browser that can't hold a reply to a RegExp: the reply goes on without one.
-            if (given || callOnly || generation.aborted) throw error
+            // A browser that took the ask's schema but can't hold the reply to the tools' calls: the reply is as
+            // it would be without the ask. Not a call the step must make (`toolChoice`), nor any other failure.
+            if (
+              given ||
+              forced ||
+              !callOnly ||
+              generation.aborted ||
+              (error as Error | undefined)?.name !== "NotSupportedError"
+            )
+              throw error
+            callOnly = undefined
             yield* replier.promptStreaming(input, { signal: generation })
           }
         }
@@ -1581,10 +1598,11 @@ export class PromptApiTextAdapter extends BaseTextAdapter<
           const piece = pieceText(raw)
           written += piece
           // A call the step must make is JSON, not text: read once it's whole.
-          if (!callOnly) yield* textEvents(reader ? reader.push(piece) : piece)
+          if (!callOnly)
+            yield* textEvents(calling ? calling.push(piece) : piece)
           // Counted before a call ends the reply: its piece is one of the step's too.
           const reached = cap.reached()
-          if (!callOnly && reader?.call) {
+          if (!callOnly && calling?.call) {
             stop.abort()
             break
           }
@@ -1594,7 +1612,7 @@ export class PromptApiTextAdapter extends BaseTextAdapter<
             break
           }
         }
-        finished = !stop.signal.aborted && !signal.aborted
+        finished = prompted && !stop.signal.aborted && !signal.aborted
       } catch (error) {
         if (!stop.signal.aborted || signal.aborted) throw error
       } finally {
@@ -1607,12 +1625,12 @@ export class PromptApiTextAdapter extends BaseTextAdapter<
       // The reply's last text: what the reader held back, and text after a call in the piece that closed it.
       // A reply the cap stopped isn't the model's end: its open fence isn't repaired.
       const ending =
-        reader && !callOnly ? [reader.end(capped), reader.trailing] : []
+        calling && !callOnly ? [calling.end(capped), calling.trailing] : []
       const readerCall =
-        reader?.call && !callOnly
-          ? { id: nextId("call"), ...reader.call }
+        calling?.call && !callOnly
+          ? { id: nextId("call"), ...calling.call }
           : undefined
-      const unread = !drafted && reader?.unread
+      const unread = !drafted && calling?.unread
       let calls: Array<StepCall>
       try {
         calls = drafted ?? [
@@ -1632,7 +1650,7 @@ export class PromptApiTextAdapter extends BaseTextAdapter<
         // other call a reply without notes wrote is the model's as written. Not a call held to a schema: it was held to it already. What the ask writes is the step's
         // too: within the cap, and in its usage.
         written += decided.text
-        if (reader && !callOnly && plain) {
+        if (calling && !callOnly && plain) {
           let left =
             max === undefined
               ? undefined

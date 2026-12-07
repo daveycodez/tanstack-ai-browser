@@ -25,18 +25,6 @@ const DELIMITERS: Array<Delimiter> = [
 /** A Python-style call, `[name(...)]`. */
 const PYTHON_CALL = /\[(\w+)\(/
 
-/**
- * A fence that opens a reply under another label, up to the call's `{`:
- * ```json, ```toy_call, ```text then a `tool_call` line, ``` tool_call. Told to
- * reply where it meant to call (`callDecision`), its ```tool_call fence held
- * off by `replyText`, Gemini Nano (Chrome 158) wrote the call in one of these.
- */
-const OPENING_CALL =
-  /^```[\w-]*[ \t]*(?:\n[ \t]*)?(?:(?:tool_call|tool-call|tool_code)[ \t]*(?:\n[ \t]*)?)?(?=\{)/
-/** The start of an opening fence that may still be `OPENING_CALL`: labels and line breaks, no body yet. */
-const OPENING_SO_FAR =
-  /^```[\w-]*[ \t]*(?:\n[ \t]*)?(?:([\w-]+)[ \t]*(?:\n[ \t]*)?)?$/
-
 const isObject = (value: unknown): value is Record<string, unknown> =>
   !!value && typeof value === "object" && !Array.isArray(value)
 
@@ -399,19 +387,6 @@ export const callDecision = {
   required: [DECIDES],
   additionalProperties: false
 } as const
-
-/**
- * A reply's `responseConstraint` where tools are by prompt and the reply
- * calls none (`callDecision`): text in which nothing the call reader reads
- * opens, no ```tool, <tool or <|tool, and no Python-style `[name(` (other code
- * fences, `[[Card]]` and `<` are text). Text streams as it's written, as
- * without it. A character a check reads past is one that opens nothing (not
- * `, < or [), so no opener starts inside it. Chrome refuses a pattern with [
- * unescaped in a class (NotSupportedError).
- */
-export const replyText =
-  // eslint-disable-next-line no-useless-escape -- Chrome refuses [ unescaped in a class.
-  /(?:[^`<\[]|`[^`<\[]|``[^`<\[]|```(?:[^t`<\[]|t[^o`<\[]|to[^o`<\[]|too[^l`<\[])|<(?:[^t|`<\[]|t[^o`<\[]|to[^o`<\[]|too[^l`<\[]|\|(?:[^t`<\[]|t[^o`<\[]|to[^o`<\[]|too[^l`<\[]))|\[\[|\[(?:[^\w`<\[]|\w+[^\w(`<\[]))+`{0,3}/
 
 /**
  * Earlier tool calls in the conversation: JSON lines in a ```tool_call fence,
@@ -781,35 +756,6 @@ export function toolCallReader(
   // With `named`, a closed fence that names its tool but couldn't be read, with nothing before it: held back until
   // the reply ends (a call, if nothing but whitespace came after it) or writes more (text, the fence and all).
   let held: { name: string; fence: string } | undefined
-  // Whether the reply's opening is past: a fence under another label is a call only as its first characters.
-  let opened = false
-
-  /**
-   * The reply's opening, while nothing but whitespace came before it: a fence
-   * under another label whose body is a call (`OPENING_CALL`) is read as one,
-   * held back only while it may still be one; anything else is text from
-   * there, so a reply that opens with code streams. "wait": too little yet.
-   */
-  const opening = (): Delimiter | "wait" | undefined => {
-    const lead = buffer.length - buffer.trimStart().length
-    const rest = buffer.slice(lead)
-    if (rest.length < 3) return "```".startsWith(rest) ? "wait" : undefined
-    if (
-      !rest.startsWith("```") ||
-      DELIMITERS.some((d) => rest.startsWith(d.start))
-    )
-      return undefined
-    const call = OPENING_CALL.exec(rest)
-    if (call) return { start: buffer.slice(0, lead) + call[0], end: "```" }
-    const label = OPENING_SO_FAR.exec(rest)
-    const word = label?.[1]
-    return label &&
-      rest.length < 48 &&
-      (!word ||
-        ["tool_call", "tool-call", "tool_code"].some((d) => d.startsWith(word)))
-      ? "wait"
-      : undefined
-  }
 
   /**
    * With `named`, the tool a JSON fence body names that doesn't parse but
@@ -844,15 +790,6 @@ export function toolCallReader(
         if (!buffer.trim()) return shown
         shown += held.fence
         held = undefined
-      }
-      if (!start && !opened) {
-        if (said || shown.trim()) opened = true
-        else {
-          const found = opening()
-          if (found === "wait") return shown
-          opened = true
-          if (found) start = found
-        }
       }
       if (!start) {
         const python = PYTHON_CALL.exec(buffer)

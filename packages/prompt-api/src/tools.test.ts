@@ -4,7 +4,6 @@ import { test } from "node:test"
 import {
   callDecision,
   DECIDES,
-  replyText,
   filledArguments,
   parseToolCall,
   pinnedTool,
@@ -819,54 +818,6 @@ test("a fence without a call, an unclosed fence, bare JSON and other code fences
   assert.deepEqual(read(["a ``", "`"]), { shown: "a ```", call: undefined })
 })
 
-test("a reply that opens with a call in a fence under another label is that call; anywhere else, or with no call in it, the fence is text and streams", () => {
-  const weather = { name: "get_weather", inputSchema: { type: "object" } }
-  const call = '{"name": "get_weather", "arguments": {"city": "Paris"}}'
-  const asCall = { name: "get_weather", arguments: { city: "Paris" } }
-  // As Gemini Nano wrote them, told to reply where it meant to call.
-  for (const opening of [
-    "```json\n",
-    "```toy_call\n",
-    "```text\ntool_call\n",
-    "``` tool_call ",
-    "```\n",
-    "\n```json\n"
-  ]) {
-    const reader = toolCallReader([weather])
-    let shown = ""
-    // Cut into single characters: held back the whole way.
-    for (const c of opening + call + "\n```") shown += reader.push(c)
-    assert.equal(shown, "", JSON.stringify(opening))
-    assert.deepEqual(reader.call, asCall, JSON.stringify(opening))
-  }
-  // Not at the reply's start: text, as any fence without the reader's delimiters is.
-  assert.deepEqual(read(["Sure! ```json\n" + call + "\n```"]), {
-    shown: "Sure! ```json\n" + call + "\n```",
-    call: undefined
-  })
-  // A reply that opens with code or prose in a fence streams as it's written.
-  const code = toolCallReader([weather])
-  assert.equal(code.push("```python\n"), "")
-  assert.equal(code.push("def f"), "```python\ndef f")
-  const prose = toolCallReader([weather])
-  assert.equal(prose.push("```text\n"), "")
-  assert.equal(prose.push("Duress is"), "```text\nDuress is")
-  // JSON that isn't a call to one of the tools: text once its fence closes.
-  assert.deepEqual(
-    (() => {
-      const reader = toolCallReader([weather])
-      const shown =
-        reader.push('```json\n{"name": "nope", "arguments": {}}\n```') +
-        reader.end()
-      return { shown, call: reader.call }
-    })(),
-    {
-      shown: '```json\n{"name": "nope", "arguments": {}}\n```',
-      call: undefined
-    }
-  )
-})
-
 test("a JSON call is read as JSON: call syntax in its string arguments is just text", () => {
   for (const query of ["call:bogus{arg:value}", "[bogus(x=1)]", "bogus(x=1)"]) {
     const body = JSON.stringify({ name: "search", arguments: { query } })
@@ -1378,35 +1329,6 @@ test("a closing delimiter inside a call's quoted string doesn't close it", () =>
     for (const pieces of cuts(reply))
       assert.deepEqual(readPieces(pieces), whole, JSON.stringify(pieces))
   }
-})
-
-test("replyText: a reply that calls no tool is text in which nothing the call reader reads opens", () => {
-  const whole = new RegExp(`^(?:${replyText.source})$`)
-  const call =
-    '```tool_call\n{"name": "get_weather", "arguments": {"city": "Paris"}}\n```'
-  for (const reply of [
-    "Hi there! ✨",
-    "Here:\n```js\nconst x = 1\n```",
-    "Use `x` and ``y``.",
-    "[[Dualcaster Mage]] copies a spell (or two) <3 a < b",
-    "see [this] and [a b]"
-  ])
-    assert.ok(whole.test(reply), reply)
-  for (const reply of [
-    call,
-    `Let me look that up! ${call}`,
-    // Every opener the reader takes for a call.
-    "Hmm ```tool-call\n{}\n```",
-    "Hmm ```tool_code\n{}\n```",
-    "Sure <tool_call>{}</tool_call>",
-    "Sure <|tool_call>{}<tool_call|>",
-    "Sure <|tool_call_start|>[a()]<|tool_call_end|>",
-    "Sure [get_weather(city='Paris')]",
-    // An opener right after a character a check reads past.
-    "x `<tool_call>{}</tool_call>",
-    "x ```<tool_call>{}</tool_call>"
-  ])
-    assert.ok(!whole.test(reply), reply)
 })
 
 test("callDecision: reply, or call a tool, its key the question", () => {
