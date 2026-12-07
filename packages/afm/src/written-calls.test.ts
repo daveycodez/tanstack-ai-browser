@@ -356,6 +356,43 @@ test("a bare string in double quotes, and a fence inside a longer fence, show wh
   assert.equal(stream.push('Say "add_label{lab').text, 'Say "add_label{lab')
 })
 
+test("escaped quotes, tilde fences, a fence with backticks mid-sentence and a code span with prose run nothing, split at any point", () => {
+  for (const reply of [
+    '"The example is \\"add_label{label:<ctrl46>Draft<ctrl46>}\\" in the manual."',
+    "~~~text\nUse add_label{label:<ctrl46>Draft<ctrl46>} to label it.\n~~~",
+    "```text\nWrite ``` then add_label{label:<ctrl46>Draft<ctrl46>} after it.\n```",
+    "Use `add_label{label:<ctrl46>Draft<ctrl46>} now` here."
+  ]) {
+    assert.deepEqual(writtenCalls(reply, labels), [], reply)
+    // Every split into two pieces.
+    for (let at = 1; at < reply.length; at++) {
+      const stream = new WrittenCallStream(labels)
+      const first = stream.push(reply.slice(0, at))
+      const rest = stream.end(reply)
+      assert.deepEqual([...first.calls, ...rest.calls], [], `${at}: ${reply}`)
+      assert.equal(first.text + rest.text, reply, `${at}: ${reply}`)
+    }
+    for (const size of [1, 2, 7]) {
+      const { shown, calls } = streamed(reply, size, labels)
+      assert.deepEqual(calls, [], `${size}: ${reply}`)
+      assert.equal(shown, reply, `${size}: ${reply}`)
+    }
+  }
+  // An escaped backslash before the closing quote ends the string: a call after it is still made.
+  assert.deepEqual(
+    writtenCalls(
+      'Saved "C:\\\\"\n\nCall add_label{label:<ctrl46>Draft<ctrl46>}',
+      labels
+    ),
+    [{ name: "add_label", arguments: { label: "Draft" } }]
+  )
+  // A tilde fence that is one call is the call.
+  assert.deepEqual(
+    writtenCalls("~~~\nadd_label{label:<ctrl46>Draft<ctrl46>}\n~~~", labels),
+    [{ name: "add_label", arguments: { label: "Draft" } }]
+  )
+})
+
 test("a quoted value that doesn't decode is no call, and the reply streams whole", () => {
   for (const reply of [
     'Call add_label{label:"bad \\q escape"}',
