@@ -97,7 +97,7 @@ async function turn(
     }>
   }
   const steps: Array<Step> = [{ text: "", calls: [] }]
-  const current = () => steps[steps.length - 1]!
+  const current = () => steps[steps.length - 1] as Step
   const done = (step: Step) =>
     step.calls.length > 0 &&
     step.calls.every((call) => call.result !== undefined)
@@ -318,8 +318,9 @@ async function main() {
     createSession: (options) =>
       native.createSession({ ...options, fixedTranscript: true }),
     respond: (options) => {
-      const { toolCallingMode: _unknownBefore27, ...rest } =
-        options.options ?? {}
+      // A native side before 27 doesn't know the tool-calling mode.
+      const rest = { ...options.options }
+      delete rest.toolCallingMode
       return native.respond({ ...options, options: rest })
     }
   }

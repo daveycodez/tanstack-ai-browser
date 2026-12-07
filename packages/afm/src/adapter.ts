@@ -70,6 +70,9 @@ import {
 import { answerIn, jsonAsk, underLabel } from "./repair.js"
 import { toNativeSchema } from "./schema.js"
 import * as SystemLanguageModel from "./system-language-model.js"
+import { TURN_HEADER, turnBoundary } from "./turn-boundary.js"
+import { WrittenCallStream } from "./written-calls.js"
+import type { WrittenCall } from "./written-calls.js"
 
 export type AfmConfig = {
   /**
@@ -174,8 +177,8 @@ type Thread = {
   turn: number
   /** The response in progress: set from `respond` until `done` or an error. */
   queue: EventQueue | undefined
-  /** The response's text so far, over all its steps. */
-  written: string
+  /** The response's text as the native side wrote it, over all its steps: what was shown and any text held back. */
+  native: string
   /** Tool calls reported to `chat()` that wait for results. */
   waiting: Set<string>
   busy: boolean
@@ -753,7 +756,7 @@ export class AfmTextAdapter extends BaseTextAdapter<
       seen: [],
       turn: 0,
       queue: undefined,
-      written: "",
+      native: "",
       waiting: new Set(),
       repaired: new Map(),
       handed: new Map(),
@@ -806,7 +809,7 @@ export class AfmTextAdapter extends BaseTextAdapter<
       .catch(() => undefined)
     thread.sessionId = fresh.sessionId
     thread.turn = 0
-    thread.written = ""
+    thread.native = ""
   }
 
   /**
@@ -951,7 +954,7 @@ export class AfmTextAdapter extends BaseTextAdapter<
       active.thread = step.thread
       if (active.released) step.thread.released = true
       signal?.throwIfAborted()
-      const { thread, keys } = step
+      const { thread, keys, key: stepKey } = step
       // A thinking step's draft: its tokens, and a tool call it ended with, read first below.
       let draftUsage: NativeUsage | undefined
       let first: NativeEvent | undefined
@@ -970,7 +973,7 @@ export class AfmTextAdapter extends BaseTextAdapter<
         this.alive(since)
         const queue = new EventQueue()
         thread.turn += 1
-        thread.written = ""
+        thread.native = ""
         thread.queue = queue
         this.queues.set(thread.sessionId, thread)
         if (thread.thought) thread.thought.prompts += 1
@@ -1324,7 +1327,6 @@ export class AfmTextAdapter extends BaseTextAdapter<
             timestamp: timestamp()
           }
         text += delta
-        thread.written += delta
         yield {
           type: EventType.TEXT_MESSAGE_CONTENT,
           messageId,
@@ -1343,13 +1345,97 @@ export class AfmTextAdapter extends BaseTextAdapter<
             timestamp: timestamp()
           }
       }
+      // Calls the reply writes out as text, not made (written-calls.ts): call-shaped text waits until it's known,
+      // and a complete written call is the step's call, the reply ending there. The stream reads the response as
+      // the native side wrote it (`thread.native`, over all its steps), only this step's part: a step that resumes
+      // after tool results doesn't show the text before them again, and its first character starts a line, so a
+      // call it writes straight after the results stands alone.
+      const writing = offeredTools(options)
+      const start = thread.native.length
+      const stream =
+        writing.length > 0
+          ? new WrittenCallStream(writing, suppliedTokens(options))
+          : undefined
+      const own = () => thread.native.slice(start)
+      // A turn header the reply writes ends it there (turn-boundary.ts): the turn the model makes up after it,
+      // a result no tool gave and an answer to it, is never shown, nor read for written calls. It's looked for
+      // with tools or without, but not in a conversation that holds the header's text itself.
+      const turns = !conversationStrings(options).some((s) =>
+        s.includes(TURN_HEADER.slice(0, TURN_HEADER.indexOf(">") + 1))
+      )
+      // How much of this step's text was passed on with no stream to read it.
+      let passed = 0
+      // This step's text so far as it can be shown now, the calls it writes out, and whether it ended at a header.
+      const read = (final: boolean) => {
+        const all = own()
+        const cut = turns ? turnBoundary(all, final) : { safe: all.length }
+        const ended = "at" in cut
+        const seen = all.slice(0, ended ? cut.at : cut.safe)
+        if (stream)
+          return {
+            ...(ended || final ? stream.end(seen) : stream.push(seen)),
+            ended
+          }
+        const piece = seen.slice(passed)
+        passed = seen.length
+        return { text: piece, calls: [] as Array<WrittenCall>, ended }
+      }
+      const endsHere = function* (
+        this: AfmTextAdapter,
+        written: ReadonlyArray<WrittenCall>,
+        nativeUsage: NativeUsage | undefined,
+        before: string
+      ): Generator<AdapterYieldChunk> {
+        // The session holds the calls as text, or a turn it made up (or is still writing after them): it ends,
+        // which stops its response, and the next step's session holds the calls as calls and the reply as the
+        // text shown. It ends before anything is yielded, the text before included, so a caller that stops
+        // reading leaves no response running.
+        thread.thought = undefined
+        thread.handed.clear()
+        this.close(thread)
+        if (this.threads.get(stepKey) === thread) this.threads.delete(stepKey)
+        if (this.paused.get(stepKey) === thread) this.paused.delete(stepKey)
+        discarded = true
+        yield* textEvents(before)
+        yield* endText()
+        const calls = written.map((call) => ({
+          id: nextId("call"),
+          name: call.name,
+          arguments: JSON.stringify(call.arguments)
+        }))
+        yield* toolCallChunks(calls, messageId, model)
+        const usage = thinkingUsageOf(draftUsage, nativeUsage)
+        yield {
+          type: EventType.RUN_FINISHED,
+          runId,
+          threadId,
+          model,
+          timestamp: timestamp(),
+          finishReason: calls.length > 0 ? "tool_calls" : "stop",
+          ...(usage && { usage })
+        }
+      }.bind(this)
       const queue = thread.queue as EventQueue
       for (;;) {
         const event: NativeEvent = first ?? (await queue.next(signal))
         first = undefined
         if (event.type === "delta") {
-          yield* textEvents(event.text)
+          thread.native += event.text
+          const shown = read(false)
+          if (shown.calls.length > 0 || shown.ended) {
+            yield* endsHere(shown.calls, undefined, shown.text)
+            return
+          }
+          yield* textEvents(shown.text)
         } else if (event.type === "toolCalls") {
+          // Text held back as a possible written call wasn't one: the real calls follow it. After a turn header,
+          // they're the made-up turn's, and none is made.
+          const shown = read(true)
+          if (shown.ended) {
+            yield* endsHere([], event.usage, shown.text)
+            return
+          }
+          yield* textEvents(shown.text)
           yield* endText()
           for (const call of event.calls) thread.waiting.add(call.id)
           // In a turn with notes, the calls' arguments without the control tokens the notes leaked (control-tokens.ts):
@@ -1393,8 +1479,15 @@ export class AfmTextAdapter extends BaseTextAdapter<
           return
         } else if (event.type === "done") {
           // Any of the response not sent as deltas.
-          if (event.text.startsWith(thread.written))
-            yield* textEvents(event.text.slice(thread.written.length))
+          if (event.text.startsWith(thread.native)) thread.native = event.text
+          const shown = read(true)
+          if (shown.calls.length > 0 || shown.ended) {
+            thread.queue = undefined
+            this.queues.delete(thread.sessionId)
+            yield* endsHere(shown.calls, event.usage, shown.text)
+            return
+          }
+          yield* textEvents(shown.text)
           yield* endText()
           thread.queue = undefined
           this.queues.delete(thread.sessionId)

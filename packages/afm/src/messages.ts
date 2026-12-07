@@ -18,19 +18,34 @@ export function contentText(content: ModelMessage["content"]): string {
 }
 
 /** The messages as a session's conversation, each tool result named by its call's tool. */
-export function toNativeMessages(messages: ReadonlyArray<ModelMessage>): Array<NativeMessage> {
+export function toNativeMessages(
+  messages: ReadonlyArray<ModelMessage>
+): Array<NativeMessage> {
   const toolNames = new Map<string, string>()
   return messages.map((m): NativeMessage => {
     if (m.role === "tool") {
       const id = m.toolCallId ?? ""
-      return { role: "tool", toolCallId: id, name: m.name ?? toolNames.get(id) ?? "", text: contentText(m.content) }
+      return {
+        role: "tool",
+        toolCallId: id,
+        name: m.name ?? toolNames.get(id) ?? "",
+        text: contentText(m.content)
+      }
     }
     if (m.role === "assistant") {
       const toolCalls = (m.toolCalls ?? []).map((call) => {
         toolNames.set(call.id, call.function.name)
-        return { id: call.id, name: call.function.name, arguments: call.function.arguments || "{}" }
+        return {
+          id: call.id,
+          name: call.function.name,
+          arguments: call.function.arguments || "{}"
+        }
       })
-      return { role: "assistant", text: contentText(m.content), ...(toolCalls.length > 0 && { toolCalls }) }
+      return {
+        role: "assistant",
+        text: contentText(m.content),
+        ...(toolCalls.length > 0 && { toolCalls })
+      }
     }
     return { role: "user", text: contentText(m.content) }
   })

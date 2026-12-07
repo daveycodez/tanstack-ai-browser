@@ -340,6 +340,607 @@ test("a tool call ends the step with tool_calls while the response waits, and th
   assert.equal(native.named("respond").length, 1, "the same response")
 })
 
+test("a call the reply writes out as text is never shown: the step makes it, and the next step's new session holds it as a call", async () => {
+  const pieces = [
+    "Checking the sky!",
+    "\n\nCall get_",
+    "weather{city:<ctrl46>Par",
+    "is<ctrl46>}",
+    "\n\nIt is sunny!"
+  ]
+  native.replies = [
+    [
+      ...pieces.map((text) => ({ type: "delta" as const, text })),
+      { type: "done", text: pieces.join("") }
+    ]
+  ]
+  const adapter = afmText({ native })
+  const first = await run(adapter, { tools: [weather] })
+  // The text before the call streamed; the call, and the guess at its result after it, never did.
+  assert.equal(textIn(first), "Checking the sky!")
+  const end = first.find((c) => c.type === "TOOL_CALL_END")
+  assert.equal(end?.toolCallName, "get_weather")
+  assert.deepEqual(end?.input, { city: "Paris" })
+  assert.equal(first.at(-1)?.finishReason, "tool_calls")
+  assert.equal(
+    native.named("deleteSession").length,
+    1,
+    "the session that wrote it as text ends, and its response with it"
+  )
+
+  native.replies = [[{ type: "done", text: "Sunny in Paris." }]]
+  const id = end?.toolCallId as string
+  const messages = [
+    user("Weather in Paris?"),
+    {
+      role: "assistant",
+      content: "Checking the sky!",
+      toolCalls: [
+        {
+          id,
+          type: "function",
+          function: { name: "get_weather", arguments: '{"city":"Paris"}' }
+        }
+      ]
+    },
+    { role: "tool", toolCallId: id, content: '{"temperature": 21}' }
+  ]
+  const second = await run(adapter, { tools: [weather], messages })
+  assert.equal(textIn(second), "Sunny in Paris.")
+  const [, session] = native.named("createSession")
+  assert.deepEqual(session?.messages, [
+    { role: "user", text: "Weather in Paris?" },
+    {
+      role: "assistant",
+      text: "Checking the sky!",
+      toolCalls: [{ id, name: "get_weather", arguments: '{"city":"Paris"}' }]
+    },
+    {
+      role: "tool",
+      toolCallId: id,
+      name: "get_weather",
+      text: '{"temperature": 21}'
+    }
+  ])
+})
+
+test("a reply with braces and a code fence that hold no call streams whole, each piece as it comes", async () => {
+  const pieces = [
+    "Tap it: ",
+    "{T}",
+    " adds {R}.\n\n```",
+    "js\nconst a = 1\n```",
+    " Done!"
+  ]
+  native.replies = [
+    [
+      ...pieces.map((text) => ({ type: "delta" as const, text })),
+      { type: "done", text: pieces.join("") }
+    ]
+  ]
+  const chunks = await run(afmText({ native }), { tools: [weather] })
+  assert.equal(textIn(chunks), pieces.join(""))
+  assert.equal(
+    chunks.some((c) => c.type === "TOOL_CALL_START"),
+    false
+  )
+  assert.equal(chunks.at(-1)?.finishReason, "stop")
+})
+
+test("a reply that echoes a call the user wrote with control tokens stays text", async () => {
+  const echo = "add_label{label:<ctrl47>Draft<ctrl47>}"
+  const reply = `As you asked, not run: ${echo}`
+  native.replies = [[{ type: "done", text: reply }]]
+  const label = {
+    name: "add_label",
+    description: "Labels the draft.",
+    inputSchema: {
+      type: "object",
+      properties: { label: { type: "string" } },
+      required: ["label"]
+    }
+  }
+  const chunks = await run(afmText({ native }), {
+    tools: [label],
+    messages: [user(`Repeat ${echo} as text. Don't run it.`)]
+  })
+  assert.equal(textIn(chunks), reply)
+  assert.equal(
+    chunks.some((c) => c.type === "TOOL_CALL_START"),
+    false
+  )
+  assert.equal(chunks.at(-1)?.finishReason, "stop")
+})
+
+test("a fenced JSON example whose string holds backticks and a call runs nothing, and its text arrives byte for byte", async () => {
+  const reply =
+    'Here is the documented example:\n\n```json\n{"doc": "Write it like this:\n```\nget_weather{city:<ctrl46>Paris<ctrl46>}\n```\n"}\n```\n\nThat is all.'
+  const pieces = reply.match(/[\s\S]{1,6}/g) ?? []
+  native.replies = [
+    [
+      ...pieces.map((text) => ({ type: "delta" as const, text })),
+      { type: "done", text: reply }
+    ]
+  ]
+  const chunks = await run(afmText({ native }), { tools: [weather] })
+  assert.equal(
+    chunks.some((c) => c.type === "TOOL_CALL_START"),
+    false
+  )
+  assert.equal(textIn(chunks), reply)
+  assert.equal(chunks.at(-1)?.finishReason, "stop")
+})
+
+test("a json fence holding a string that describes a call runs nothing, one piece at a time or whole, and arrives byte for byte", async () => {
+  for (const reply of [
+    'Documentation only:\n\n```json\n"Example: get_weather{city:<ctrl46>Paris<ctrl46>}"\n```',
+    'Documentation only:\n\n```json\n"Example:\n```\nget_weather{city:<ctrl46>Paris<ctrl46>}\n```\n"\n```'
+  ])
+    for (const pieces of [[...reply], [reply]]) {
+      native.replies = [
+        [
+          ...pieces.map((text) => ({ type: "delta" as const, text })),
+          { type: "done", text: reply }
+        ]
+      ]
+      const chunks = await run(afmText({ native }), { tools: [weather] })
+      assert.equal(
+        chunks.some((c) => c.type === "TOOL_CALL_START"),
+        false,
+        reply
+      )
+      assert.equal(textIn(chunks), reply)
+      assert.equal(chunks.at(-1)?.finishReason, "stop")
+    }
+})
+
+test("a bare quoted string, and a fence inside a four-backtick fence, run nothing and arrive byte for byte", async () => {
+  for (const reply of [
+    '"Example: get_weather{city:<ctrl46>Paris<ctrl46>}"',
+    "````markdown\n```bash\nget_weather{city:<ctrl46>Paris<ctrl46>}\n```\n````"
+  ])
+    for (const pieces of [[...reply], [reply]]) {
+      native.replies = [
+        [
+          ...pieces.map((text) => ({ type: "delta" as const, text })),
+          { type: "done", text: reply }
+        ]
+      ]
+      const chunks = await run(afmText({ native }), { tools: [weather] })
+      assert.equal(
+        chunks.some((c) => c.type === "TOOL_CALL_START"),
+        false,
+        reply
+      )
+      assert.equal(textIn(chunks), reply)
+      assert.equal(chunks.at(-1)?.finishReason, "stop")
+    }
+})
+
+test("an escaped quote split across pieces, and a tilde fence documenting a call, run nothing and arrive byte for byte", async () => {
+  for (const reply of [
+    '"The example is \\"get_weather{city:<ctrl46>Paris<ctrl46>}\\" in the manual."',
+    "~~~text\nUse get_weather{city:<ctrl46>Paris<ctrl46>} to check.\n~~~"
+  ])
+    for (const pieces of [[...reply], [reply]]) {
+      native.replies = [
+        [
+          ...pieces.map((text) => ({ type: "delta" as const, text })),
+          { type: "done", text: reply }
+        ]
+      ]
+      const chunks = await run(afmText({ native }), { tools: [weather] })
+      assert.equal(
+        chunks.some((c) => c.type === "TOOL_CALL_START"),
+        false,
+        reply
+      )
+      assert.equal(textIn(chunks), reply)
+      assert.equal(chunks.at(-1)?.finishReason, "stop")
+    }
+})
+
+test("a call in an explanation's inline code runs nothing, and a call after inline code is made however the reply is split", async () => {
+  const example =
+    "For example, you could use `get_weather{city:<ctrl46>Paris<ctrl46>}` to check."
+  const real = "Setting `Paris`\n\nCall get_weather{city:<ctrl46>Paris<ctrl46>}"
+  for (const pieces of [[...example], [example]]) {
+    native.replies = [
+      [
+        ...pieces.map((text) => ({ type: "delta" as const, text })),
+        { type: "done", text: example }
+      ]
+    ]
+    const chunks = await run(afmText({ native }), { tools: [weather] })
+    assert.equal(
+      chunks.some((c) => c.type === "TOOL_CALL_START"),
+      false
+    )
+    assert.equal(textIn(chunks), example)
+  }
+  for (const pieces of [[...real], [real]]) {
+    native.replies = [
+      [
+        ...pieces.map((text) => ({ type: "delta" as const, text })),
+        { type: "done", text: real }
+      ]
+    ]
+    const chunks = await run(afmText({ native }), { tools: [weather] })
+    assert.equal(
+      chunks.filter((c) => c.type === "TOOL_CALL_END").length,
+      1,
+      `${pieces.length} pieces`
+    )
+    assert.equal(textIn(chunks), "Setting `Paris`")
+  }
+})
+
+test("a written call to a tool the step doesn't offer stays text", async () => {
+  const reply = "Call get_weather{city:<ctrl46>Paris<ctrl46>}"
+  native.replies = [[{ type: "done", text: reply }]]
+  const chunks = await run(afmText({ native }), {
+    tools: [weather],
+    toolChoice: "none"
+  })
+  assert.equal(textIn(chunks), reply)
+  assert.equal(
+    chunks.some((c) => c.type === "TOOL_CALL_START"),
+    false
+  )
+  assert.equal(chunks.at(-1)?.finishReason, "stop")
+})
+
+test("a step that resumes after a real call's results shows only its own text, and a call it writes is made", async () => {
+  native.replies = [
+    [
+      { type: "delta", text: "Let me check." },
+      {
+        type: "toolCalls",
+        calls: [
+          { id: "call-1", name: "get_weather", arguments: '{"city": "Paris"}' }
+        ]
+      }
+    ]
+  ]
+  const resumed = [
+    "Sunny in Paris.",
+    "\n\nCall get_weather{city:<ctrl46>Rome<ctrl46>}"
+  ]
+  native.resumes = [
+    [
+      ...resumed.map((text) => ({ type: "delta" as const, text })),
+      { type: "done", text: `Let me check.${resumed.join("")}` }
+    ]
+  ]
+  const adapter = afmText({ native })
+  const first = await run(adapter, { tools: [weather] })
+  assert.equal(textIn(first), "Let me check.")
+  const messages = [
+    user("Weather in Paris?"),
+    {
+      role: "assistant",
+      content: "Let me check.",
+      toolCalls: [
+        {
+          id: "call-1",
+          type: "function",
+          function: { name: "get_weather", arguments: '{"city": "Paris"}' }
+        }
+      ]
+    },
+    { role: "tool", toolCallId: "call-1", content: '{"temperature": 21}' }
+  ]
+  const second = await run(adapter, { tools: [weather], messages })
+  assert.equal(textIn(second), "Sunny in Paris.")
+  const end = second.find((c) => c.type === "TOOL_CALL_END")
+  assert.deepEqual(end?.input, { city: "Rome" })
+  assert.equal(second.at(-1)?.finishReason, "tool_calls")
+})
+
+test("a resumed step whose text comes only with done doesn't show the text before the call again", async () => {
+  native.replies = [
+    [
+      { type: "delta", text: "Let me check." },
+      {
+        type: "toolCalls",
+        calls: [
+          { id: "call-1", name: "get_weather", arguments: '{"city": "Paris"}' }
+        ]
+      }
+    ]
+  ]
+  native.resumes = [[{ type: "done", text: "Let me check. Sunny in Paris." }]]
+  const adapter = afmText({ native })
+  await run(adapter, { tools: [weather] })
+  const messages = [
+    user("Weather in Paris?"),
+    {
+      role: "assistant",
+      content: "Let me check.",
+      toolCalls: [
+        {
+          id: "call-1",
+          type: "function",
+          function: { name: "get_weather", arguments: '{"city": "Paris"}' }
+        }
+      ]
+    },
+    { role: "tool", toolCallId: "call-1", content: '{"temperature": 21}' }
+  ]
+  const second = await run(adapter, { tools: [weather], messages })
+  assert.equal(textIn(second), " Sunny in Paris.")
+})
+
+test("a call a resumed step writes straight after the results, with no newline between the steps, is made", async () => {
+  const label = {
+    name: "add_label",
+    description: "Labels the draft.",
+    inputSchema: {
+      type: "object",
+      properties: { label: { type: "string" } },
+      required: ["label"]
+    }
+  }
+  const resumed = "Call add_label{label:<ctrl46>Sunny<ctrl46>}"
+  for (const size of [1, resumed.length]) {
+    native.replies = [
+      [
+        { type: "delta", text: "Let me check." },
+        {
+          type: "toolCalls",
+          calls: [
+            {
+              id: "call-1",
+              name: "get_weather",
+              arguments: '{"city": "Paris"}'
+            }
+          ]
+        }
+      ]
+    ]
+    const pieces: Array<string> = []
+    for (let i = 0; i < resumed.length; i += size)
+      pieces.push(resumed.slice(i, i + size))
+    native.resumes = [
+      [
+        ...pieces.map((text) => ({ type: "delta" as const, text })),
+        { type: "done", text: `Let me check.${resumed}` }
+      ]
+    ]
+    const adapter = afmText({ native })
+    const first = await run(adapter, { tools: [weather, label] })
+    assert.equal(
+      first.filter((c) => c.type === "TOOL_CALL_START").length,
+      1,
+      `lookup, ${size}`
+    )
+    const messages = [
+      user("Weather in Paris?"),
+      {
+        role: "assistant",
+        content: "Let me check.",
+        toolCalls: [
+          {
+            id: "call-1",
+            type: "function",
+            function: { name: "get_weather", arguments: '{"city": "Paris"}' }
+          }
+        ]
+      },
+      { role: "tool", toolCallId: "call-1", content: '{"sky": "sunny"}' }
+    ]
+    const second = await run(adapter, { tools: [weather, label], messages })
+    assert.equal(textIn(second), "", `${size}`)
+    const starts = second.filter((c) => c.type === "TOOL_CALL_START")
+    assert.equal(starts.length, 1, `write, ${size}`)
+    const end = second.find((c) => c.type === "TOOL_CALL_END")
+    assert.deepEqual(end?.input, { label: "Sunny" }, `${size}`)
+    assert.equal(second.at(-1)?.finishReason, "tool_calls", `${size}`)
+  }
+})
+
+/** The iPhone's run 3 (AFM 3 Core, iOS 27, DeckGen r2055t): a JSON block, then a turn header and a turn it made up. */
+const RUN_3_BEFORE =
+  'Oh, a delightful quest for the elusive! I’ll sprinkle a little magic and uncover what’s similar to [[Thoughtseize]]!\n\n```json\n{\n  "tool_calls": [\n    {\n      "name": "lookup_similar_cards",\n      "arguments": {\n        "card_name": "Thoughtseize"\n      }\n    }\n  ]\n}\n'
+const RUN_3_AFTER =
+  "<start_of_turn>model\n```\nAh, the deck whispers:\n\n```\nThoughtseize\n```\n\nNothing else dances in the shadows! 🌟"
+
+/** Run 3's replies through chat(): in two pieces at every point, one character at a time, whole, and only in done. */
+function deliveries(reply: string): Array<Array<Event>> {
+  const done = { type: "done" as const, text: reply }
+  const deltas = (pieces: Array<string>) => [
+    ...pieces.map((text) => ({ type: "delta" as const, text })),
+    done
+  ]
+  const all: Array<Array<Event>> = [[done], deltas([reply]), deltas([...reply])]
+  for (let at = 1; at < reply.length; at++)
+    all.push(deltas([reply.slice(0, at), reply.slice(at)]))
+  return all
+}
+
+const similar = (ran: Array<unknown>) => ({
+  name: "lookup_similar_cards",
+  description: "Finds cards like one.",
+  inputSchema: {
+    type: "object",
+    properties: { card_name: { type: "string" } },
+    required: ["card_name"]
+  },
+  execute: async (input: unknown) => {
+    ran.push(input)
+    return { cards: [] }
+  }
+})
+
+/** How chat() says a run finished: its last event's finish reason. */
+const finishOf = (chunks: Array<Chunk>) =>
+  (chunks.at(-1) as { metadata?: { tanstack?: { finishReason?: string } } })
+    ?.metadata?.tanstack?.finishReason
+
+const note = (ran: Array<unknown>) => ({
+  name: "save_note",
+  description: "Saves a note.",
+  inputSchema: {
+    type: "object",
+    properties: { text: { type: "string" } },
+    required: ["text"]
+  },
+  execute: async (input: unknown) => {
+    ran.push(input)
+    return { saved: true }
+  }
+})
+
+async function chatted(
+  adapter: ReturnType<typeof afmText>,
+  messages: Array<Record<string, unknown>>,
+  tools: Array<unknown>
+) {
+  const chunks: Array<Chunk> = []
+  for await (const chunk of chat({
+    adapter,
+    threadId: "turns",
+    messages,
+    tools,
+    stream: true
+  } as never) as unknown as AsyncIterable<Chunk>)
+    chunks.push(chunk)
+  return chunks
+}
+
+test("run 3 through chat() ends at its turn header, however it arrives and with LF or CRLF line endings: the text before it shows, the made-up turn doesn't, and the next turn starts clean", async () => {
+  // A call written in the made-up turn would be one, alone on its line with control tokens: none runs.
+  const calls = [
+    "\nCall lookup_similar_cards{card_name:<ctrl46>Thoughtseize<ctrl46>}\n",
+    "\nCall save_note{text:<ctrl46>Nothing like it.<ctrl46>}\n"
+  ]
+  const cases = ["\n", "\r\n"].flatMap((eol) =>
+    ["", ...calls].map((call) => ({
+      before: RUN_3_BEFORE.replaceAll("\n", eol),
+      reply: (RUN_3_BEFORE + RUN_3_AFTER + call).replaceAll("\n", eol)
+    }))
+  )
+  for (const { before, reply } of cases) {
+    for (const events of deliveries(reply)) {
+      native = new FakeNative()
+      native.replies = [events, [{ type: "done", text: "Here you go." }]]
+      const ran: Array<unknown> = []
+      const tools = [similar(ran), note(ran)]
+      const adapter = afmText({ native })
+      const ask = user("are there any cards like [[Thoughtseize]]?")
+      const label = `${JSON.stringify(reply.slice(-12))}, ${events.length} events`
+      const first = await chatted(adapter, [ask], tools)
+      assert.equal(textIn(first), before, label)
+      assert.equal(ran.length, 0, label)
+      assert.equal(
+        first.some((c) => c.type === "TOOL_CALL_START"),
+        false,
+        label
+      )
+      assert.equal(first.at(-1)?.type, "RUN_FINISHED", label)
+      assert.equal(finishOf(first), "stop", label)
+      // The session that wrote it is gone.
+      const [session] = native.named("createSession")
+      assert.deepEqual(
+        native.named("deleteSession"),
+        [{ sessionId: session?.sessionId }],
+        label
+      )
+      // The next turn: a new session, holding the reply as shown, answers it.
+      const next = await chatted(
+        adapter,
+        [ask, { role: "assistant", content: RUN_3_BEFORE }, user("thanks!")],
+        tools
+      )
+      assert.equal(textIn(next), "Here you go.", label)
+      assert.equal(finishOf(next), "stop", label)
+      assert.equal(native.named("createSession").length, 2, label)
+      assert.equal(ran.length, 0, label)
+    }
+  }
+})
+
+test("a turn header the reply quotes, or one the conversation holds, stays text", async () => {
+  const quoted = `Each reply in Gemma's format starts with \`<start_of_turn>model\`, like this:\n\n\`\`\`\n<start_of_turn>user\nHi<end_of_turn>\n<start_of_turn>model\nHello!<end_of_turn>\n\`\`\``
+  for (const [reply, message] of [
+    [quoted, "How does Gemma mark turns?"],
+    [
+      `${RUN_3_BEFORE}${RUN_3_AFTER}`,
+      "Show me a reply that starts with <start_of_turn>model"
+    ]
+  ] as const) {
+    for (const events of deliveries(reply)) {
+      native = new FakeNative()
+      native.replies = [events]
+      const ran: Array<unknown> = []
+      const chunks = await chatted(
+        afmText({ native }),
+        [user(message)],
+        [similar(ran)]
+      )
+      assert.equal(textIn(chunks), reply, `${events.length} events`)
+      assert.equal(finishOf(chunks), "stop")
+      assert.equal(native.named("deleteSession").length, 0)
+    }
+  }
+})
+
+test("a reply with no tools ends at a turn header too", async () => {
+  for (const events of deliveries(RUN_3_BEFORE + RUN_3_AFTER)) {
+    native = new FakeNative()
+    native.replies = [events]
+    const chunks = await run(afmText({ native }))
+    assert.equal(textIn(chunks), RUN_3_BEFORE, `${events.length} events`)
+    assert.equal(chunks.at(-1)?.finishReason, "stop")
+    assert.equal(native.named("deleteSession").length, 1)
+  }
+})
+
+test("a caller that stops reading at a written call's events, or at the text before it, leaves no session running", async () => {
+  for (const stop of ["TOOL_CALL_END", "TEXT_MESSAGE_CONTENT"]) {
+    native.replies = [
+      [
+        {
+          type: "delta",
+          text: "Checking.\n\nCall get_weather{city:<ctrl46>Paris<ctrl46>}\n\nIt is sunny!"
+        }
+      ]
+    ]
+    const before = native.named("deleteSession").length
+    const adapter = afmText({ native })
+    for await (const chunk of adapter.chatStream(
+      chatOptions({ tools: [weather] })
+    ))
+      if ((chunk as Chunk).type === stop) break
+    assert.equal(native.named("deleteSession").length, before + 1, stop)
+  }
+})
+
+test("an assistant message's text goes to the next session as it was, a call written in it and all", async () => {
+  const text = "I'd run get_weather{city:<ctrl46>Paris<ctrl46>} for that."
+  const messages = [
+    user("Weather in Paris?"),
+    {
+      role: "assistant",
+      content: text,
+      toolCalls: [
+        {
+          id: "call-1",
+          type: "function",
+          function: { name: "get_weather", arguments: '{"city":"Paris"}' }
+        }
+      ]
+    },
+    { role: "tool", toolCallId: "call-1", content: '{"temperature": 21}' }
+  ]
+  native.replies = [[{ type: "done", text: "Sunny." }]]
+  await run(afmText({ native }), { tools: [weather], messages })
+  const [session] = native.named("createSession") as Array<{
+    messages: Array<{ text: string }>
+  }>
+  assert.equal(session?.messages[1]?.text, text)
+})
+
 test("a structured answer cut off by maximumResponseTokens fails with the bridge's code length", async () => {
   native.replies = [
     [
