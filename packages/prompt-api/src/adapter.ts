@@ -64,6 +64,8 @@ import {
   pinnedTool,
   soundArguments,
   NAMED_SCHEMAS,
+  replyReader,
+  textStart,
   toolCallReader,
   toolSystemPrompt
 } from "./tools.js"
@@ -1507,15 +1509,20 @@ export class PromptApiTextAdapter extends BaseTextAdapter<
       const drafted = draft?.calls.length && !forced ? draft.calls : undefined
       // Tools by prompt: whether the reply calls a tool is asked first (`decide`), and the answer stands.
       // "call": the reply is a call, held to the tools' calls, as `toolChoice` "required" holds it, so no words
-      // come before it. "reply": the reply is text, streamed as written, with no call read out of it: a call
-      // shown as an example, in a fence or not, is never run. Where the ask fails, the reply is as it would be
-      // without it.
+      // come before it. "reply": the reply is text, streamed as written, and no call in it is ever run. A call's
+      // own fence or delimiters (```tool_call, …) end it, whatever they hold, and aren't shown (`replyReader`):
+      // Gemini Nano (Chrome 158), told "reply" after a tool's result, sometimes wrote another call all the same,
+      // its notes saying there was nothing left to do (an empty lookup, an undo of the card just added, a tool
+      // that doesn't exist). A reply that opens with one is asked again, its first character held off a fence's
+      // (`textStart`). Other fences, ```json too, and Markdown are text. Where the ask fails, the reply is as it
+      // would be without it.
       const decided = { text: "", pieces: 0 }
       let decision: "reply" | "call" | undefined
       // The reply is a call's JSON, not text: a call the step must make, or one the ask chose.
       let callOnly: object | undefined = forced
-      // What reads calls out of the reply's text: none for a reply the ask chose.
+      // What reads calls out of the reply's text: none for a reply the ask chose, which `replying` reads.
       let calling = reader
+      let replying: ReturnType<typeof replyReader> | undefined
       // The cap covers the notes, the ask and the reply together: what reached it leaves no reply.
       let cap = tokenCap(
         max === undefined ? undefined : max - (draft?.pieces ?? 0)
@@ -1544,7 +1551,10 @@ export class PromptApiTextAdapter extends BaseTextAdapter<
             decided
           )
           if (decision === "call") callOnly = callConstraint(tools)
-          if (decision === "reply") calling = undefined
+          if (decision === "reply") {
+            calling = undefined
+            replying = replyReader()
+          }
           cap = tokenCap(
             max === undefined
               ? undefined
@@ -1599,10 +1609,16 @@ export class PromptApiTextAdapter extends BaseTextAdapter<
           written += piece
           // A call the step must make is JSON, not text: read once it's whole.
           if (!callOnly)
-            yield* textEvents(calling ? calling.push(piece) : piece)
+            yield* textEvents(
+              replying
+                ? replying.push(piece)
+                : calling
+                  ? calling.push(piece)
+                  : piece
+            )
           // Counted before a call ends the reply: its piece is one of the step's too.
           const reached = cap.reached()
-          if (!callOnly && calling?.call) {
+          if ((!callOnly && calling?.call) || replying?.fenced) {
             stop.abort()
             break
           }
@@ -1622,10 +1638,81 @@ export class PromptApiTextAdapter extends BaseTextAdapter<
       }
       // Stopped (by the caller, or `destroy()`) while the stream was left unread: no call.
       signal.throwIfAborted()
+      // A reply the ask chose that opened with a call fence, so nothing was shown: asked once more, of a session
+      // that never read it, its first character held off a fence's. What it writes is read as that reply was,
+      // within what the cap leaves.
+      if (replying?.fenced && !streamed.trim() && decidedInput) {
+        const left =
+          max === undefined
+            ? undefined
+            : max - (draft?.pieces ?? 0) - decided.pieces - cap.pieces
+        replying = replyReader()
+        if (left === undefined || left > 0) {
+          const again = replying
+          const capAgain = tokenCap(left)
+          const ended = new AbortController()
+          const asking = AbortSignal.any([signal, ended.signal])
+          let asker: LanguageModelSession | undefined
+          try {
+            asker = await ask()
+            const answering = asker
+            const answers = async function* () {
+              let given = false
+              try {
+                for await (const raw of answering.promptStreaming(
+                  decidedInput,
+                  {
+                    signal: asking,
+                    responseConstraint: textStart,
+                    omitResponseConstraintInput: true
+                  }
+                )) {
+                  given = true
+                  yield raw
+                }
+              } catch (error) {
+                // A browser that can't hold a reply to a pattern: asked without it.
+                if (
+                  given ||
+                  asking.aborted ||
+                  (error as Error | undefined)?.name !== "NotSupportedError"
+                )
+                  throw error
+                yield* answering.promptStreaming(decidedInput, {
+                  signal: asking
+                })
+              }
+            }
+            for await (const raw of answers()) {
+              const piece = pieceText(raw)
+              written += piece
+              yield* textEvents(again.push(piece))
+              const reached = capAgain.reached()
+              if (again.fenced) {
+                ended.abort()
+                break
+              }
+              if (reached) {
+                capped = true
+                ended.abort()
+                break
+              }
+            }
+          } catch (error) {
+            // A stop is the step's; any other failure leaves the reply as it is.
+            if (signal.aborted) throw error
+          } finally {
+            if (asker) destroySession(asker)
+          }
+        }
+      }
       // The reply's last text: what the reader held back, and text after a call in the piece that closed it.
       // A reply the cap stopped isn't the model's end: its open fence isn't repaired.
-      const ending =
-        calling && !callOnly ? [calling.end(capped), calling.trailing] : []
+      const ending = replying
+        ? [replying.end()]
+        : calling && !callOnly
+          ? [calling.end(capped), calling.trailing]
+          : []
       const readerCall =
         calling?.call && !callOnly
           ? { id: nextId("call"), ...calling.call }

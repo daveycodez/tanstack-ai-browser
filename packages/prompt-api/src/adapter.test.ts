@@ -16,7 +16,7 @@ import {
   REFERENCE_CONSTRAINT
 } from "./reasoning.js"
 import { RUNAWAY_WHITESPACE } from "./runaway.js"
-import { callDecision, DECIDES } from "./tools.js"
+import { callDecision, DECIDES, textStart } from "./tools.js"
 import { PromptApiVariant } from "./variant.js"
 
 type Chunk = { type: string; [key: string]: unknown }
@@ -376,7 +376,7 @@ test("with tools by prompt, a clone is asked first whether the reply calls a too
   })
 })
 
-test("a reply the ask chose is text as written: a call in it, fenced or not, is never run, and Markdown is shown whole", async () => {
+test("a reply the ask chose is text as written: a call in it, in a ```json fence or Python-style, is never run, and Markdown is shown whole", async () => {
   const addLabel = {
     name: "add_label",
     description: "Add a label",
@@ -385,10 +385,6 @@ test("a reply the ask chose is text as written: a call in it, fenced or not, is 
   for (const pieces of [
     // Asked for an example of the call and not to run it.
     ['```json\n{"name": "add_label", "arguments": {"label": "draft"}}\n```'],
-    [
-      "Here it is:\n",
-      '```tool_call\n{"name": "add_label", "arguments": {"label": "draft"}}\n```'
-    ],
     ["Write ", '[[add_label(label="draft")]]', " to add it."],
     [
       "Use `[1, 2]` to illustrate an array, the `<div>` tag, ",
@@ -407,6 +403,71 @@ test("a reply the ask chose is text as written: a call in it, fenced or not, is 
     )
     assert.equal(chunks.at(-1)?.finishReason, "stop")
     assert.equal(textIn(chunks), pieces.join(""))
+  }
+})
+
+test("a reply the ask chose that opens with a call fence all the same shows none of it and runs nothing: it's asked again, its first character held off a fence's", async () => {
+  control.decisions = ["reply"]
+  control.pieces = [
+    "```tool_call\n",
+    '{"name": "get_weather", "arguments": {"city": "Paris"}}\n```',
+    "never read"
+  ]
+  control.answers = [["Paris is ", "sunny."]]
+  const chunks = await run({ tools: [weather] })
+  assert.ok(!chunks.some((c) => c.type.startsWith("TOOL_CALL")))
+  assert.deepEqual(
+    chunks.filter((c) => c.type === "TEXT_MESSAGE_CONTENT").map((c) => c.delta),
+    ["Paris is", " sunny."]
+  )
+  assert.equal(chunks.at(-1)?.finishReason, "stop")
+  const [reply, again] = undecided()
+  assert.equal("responseConstraint" in reply.options, false)
+  assert.equal((reply.options.signal as AbortSignal).aborted, true)
+  assert.equal(again.options.responseConstraint, textStart)
+  assert.notEqual(
+    again.session,
+    reply.session,
+    "a clone that never read the reply"
+  )
+  assert.deepEqual(again.input, [
+    { role: "user", content: "Weather in Paris?" }
+  ])
+  assert.ok(control.ended.includes(again.session))
+  // A browser that can't hold a reply to a pattern: asked without it, and read the same way.
+  control.decisions = ["reply"]
+  control.prompts = []
+  control.answerFailures = [new DOMException("invalid", "NotSupportedError")]
+  const unsupported = await run({ tools: [weather], threadId: "unsupported" })
+  assert.ok(!unsupported.some((c) => c.type.startsWith("TOOL_CALL")))
+  assert.ok(!unsupported.some((c) => c.type.startsWith("TEXT_MESSAGE")))
+  assert.equal(undecided().length, 3)
+  assert.equal("responseConstraint" in undecided()[2].options, false)
+})
+
+test("a reply the ask chose that writes a call fence after its text ends at its text: the fence is never shown, whatever it holds, nor its call run", async () => {
+  control.decisions = ["reply"]
+  control.pieces = [
+    "Paris is sunny.\n",
+    "```tool_call\n",
+    '{"name": "get_weather", "arguments": {"city": "Paris"}}\n```',
+    " and more"
+  ]
+  const chunks = await run({ tools: [weather] })
+  assert.ok(!chunks.some((c) => c.type.startsWith("TOOL_CALL")))
+  assert.equal(textIn(chunks), "Paris is sunny.")
+  assert.equal(chunks.at(-1)?.finishReason, "stop")
+  assert.equal(undecided().length, 1, "no call is asked for")
+  for (const fence of [
+    '```tool_call\n{"name": "lookup_weather_by_city", "arguments": {}}\n```',
+    '<tool_call>{"name": "get_weather", "arguments": {"city": ',
+    "```tool_code\nnot json\n```"
+  ]) {
+    control.decisions = ["reply"]
+    control.pieces = ["Sunny. ", fence.slice(0, 5), fence.slice(5)]
+    const cut = await run({ tools: [weather], threadId: fence })
+    assert.ok(!cut.some((c) => c.type.startsWith("TOOL_CALL")), fence)
+    assert.equal(textIn(cut), "Sunny.", fence)
   }
 })
 
