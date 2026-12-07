@@ -178,6 +178,8 @@ type Thread = {
   queue: EventQueue | undefined
   /** The response's text so far, over all its steps. */
   written: string
+  /** The response's text as the native side wrote it, over all its steps: `written` and any text held back. */
+  native: string
   /** Tool calls reported to `chat()` that wait for results. */
   waiting: Set<string>
   busy: boolean
@@ -756,6 +758,7 @@ export class AfmTextAdapter extends BaseTextAdapter<
       turn: 0,
       queue: undefined,
       written: "",
+      native: "",
       waiting: new Set(),
       repaired: new Map(),
       handed: new Map(),
@@ -809,6 +812,7 @@ export class AfmTextAdapter extends BaseTextAdapter<
     thread.sessionId = fresh.sessionId
     thread.turn = 0
     thread.written = ""
+    thread.native = ""
   }
 
   /**
@@ -973,6 +977,7 @@ export class AfmTextAdapter extends BaseTextAdapter<
         const queue = new EventQueue()
         thread.turn += 1
         thread.written = ""
+        thread.native = ""
         thread.queue = queue
         this.queues.set(thread.sessionId, thread)
         if (thread.thought) thread.thought.prompts += 1
@@ -1346,17 +1351,28 @@ export class AfmTextAdapter extends BaseTextAdapter<
           }
       }
       // Calls the reply writes out as text, not made (written-calls.ts): call-shaped text waits until it's known,
-      // and a complete written call is the step's call, the reply ending there. `raw` is the reply as the native
-      // side wrote it; `text`, what was shown of it.
+      // and a complete written call is the step's call, the reply ending there. The stream reads the response as
+      // the native side wrote it (`thread.native`, over all its steps) from where this step's text starts: a step
+      // that resumes after tool results doesn't show the text before them again.
       const writing = offeredTools(options)
       const stream =
-        writing.length > 0 ? new WrittenCallStream(writing) : undefined
-      let raw = ""
+        writing.length > 0
+          ? new WrittenCallStream(writing, thread.native.length)
+          : undefined
       const writtenEnd = function* (
         this: AfmTextAdapter,
         written: ReadonlyArray<WrittenCall>,
         nativeUsage: NativeUsage | undefined
       ): Generator<AdapterYieldChunk> {
+        // The session holds the calls as text (or is still writing after them): it ends, which stops its
+        // response, and the next step's session holds them as calls. It ends before anything is yielded, so a
+        // caller that stops reading at the calls leaves no response running.
+        thread.thought = undefined
+        thread.handed.clear()
+        this.close(thread)
+        if (this.threads.get(stepKey) === thread) this.threads.delete(stepKey)
+        if (this.paused.get(stepKey) === thread) this.paused.delete(stepKey)
+        discarded = true
         yield* endText()
         const calls = written.map((call) => ({
           id: nextId("call"),
@@ -1364,14 +1380,6 @@ export class AfmTextAdapter extends BaseTextAdapter<
           arguments: JSON.stringify(call.arguments)
         }))
         yield* toolCallChunks(calls, messageId, model)
-        // The session holds the calls as text (or is still writing after them): it ends, which stops its
-        // response, and the next step's session holds them as calls.
-        thread.thought = undefined
-        thread.handed.clear()
-        this.close(thread)
-        if (this.threads.get(stepKey) === thread) this.threads.delete(stepKey)
-        if (this.paused.get(stepKey) === thread) this.paused.delete(stepKey)
-        discarded = true
         const usage = thinkingUsageOf(draftUsage, nativeUsage)
         yield {
           type: EventType.RUN_FINISHED,
@@ -1388,12 +1396,12 @@ export class AfmTextAdapter extends BaseTextAdapter<
         const event: NativeEvent = first ?? (await queue.next(signal))
         first = undefined
         if (event.type === "delta") {
+          thread.native += event.text
           if (!stream) {
             yield* textEvents(event.text)
             continue
           }
-          raw += event.text
-          const shown = stream.push(raw)
+          const shown = stream.push(thread.native)
           yield* textEvents(shown.text)
           if (shown.calls.length > 0) {
             yield* writtenEnd(shown.calls, undefined)
@@ -1401,7 +1409,7 @@ export class AfmTextAdapter extends BaseTextAdapter<
           }
         } else if (event.type === "toolCalls") {
           // Text held back as a possible written call wasn't one: the real calls follow it.
-          if (stream) yield* textEvents(stream.end(raw).text)
+          if (stream) yield* textEvents(stream.end(thread.native).text)
           yield* endText()
           for (const call of event.calls) thread.waiting.add(call.id)
           // In a turn with notes, the calls' arguments without the control tokens the notes leaked (control-tokens.ts):
@@ -1449,8 +1457,8 @@ export class AfmTextAdapter extends BaseTextAdapter<
             if (event.text.startsWith(thread.written))
               yield* textEvents(event.text.slice(thread.written.length))
           } else {
-            if (event.text.startsWith(raw)) raw = event.text
-            const shown = stream.end(raw)
+            if (event.text.startsWith(thread.native)) thread.native = event.text
+            const shown = stream.end(thread.native)
             yield* textEvents(shown.text)
             if (shown.calls.length > 0) {
               thread.queue = undefined

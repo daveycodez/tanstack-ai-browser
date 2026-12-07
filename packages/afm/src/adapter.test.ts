@@ -442,6 +442,125 @@ test("a written call to a tool the step doesn't offer stays text", async () => {
   assert.equal(chunks.at(-1)?.finishReason, "stop")
 })
 
+test("a step that resumes after a real call's results shows only its own text, and a call it writes is made", async () => {
+  native.replies = [
+    [
+      { type: "delta", text: "Let me check." },
+      {
+        type: "toolCalls",
+        calls: [
+          { id: "call-1", name: "get_weather", arguments: '{"city": "Paris"}' }
+        ]
+      }
+    ]
+  ]
+  const resumed = [
+    "Sunny in Paris.",
+    "\n\nCall get_weather{city:<ctrl46>Rome<ctrl46>}"
+  ]
+  native.resumes = [
+    [
+      ...resumed.map((text) => ({ type: "delta" as const, text })),
+      { type: "done", text: `Let me check.${resumed.join("")}` }
+    ]
+  ]
+  const adapter = afmText({ native })
+  const first = await run(adapter, { tools: [weather] })
+  assert.equal(textIn(first), "Let me check.")
+  const messages = [
+    user("Weather in Paris?"),
+    {
+      role: "assistant",
+      content: "Let me check.",
+      toolCalls: [
+        {
+          id: "call-1",
+          type: "function",
+          function: { name: "get_weather", arguments: '{"city": "Paris"}' }
+        }
+      ]
+    },
+    { role: "tool", toolCallId: "call-1", content: '{"temperature": 21}' }
+  ]
+  const second = await run(adapter, { tools: [weather], messages })
+  assert.equal(textIn(second), "Sunny in Paris.")
+  const end = second.find((c) => c.type === "TOOL_CALL_END")
+  assert.deepEqual(end?.input, { city: "Rome" })
+  assert.equal(second.at(-1)?.finishReason, "tool_calls")
+})
+
+test("a resumed step whose text comes only with done doesn't show the text before the call again", async () => {
+  native.replies = [
+    [
+      { type: "delta", text: "Let me check." },
+      {
+        type: "toolCalls",
+        calls: [
+          { id: "call-1", name: "get_weather", arguments: '{"city": "Paris"}' }
+        ]
+      }
+    ]
+  ]
+  native.resumes = [[{ type: "done", text: "Let me check. Sunny in Paris." }]]
+  const adapter = afmText({ native })
+  await run(adapter, { tools: [weather] })
+  const messages = [
+    user("Weather in Paris?"),
+    {
+      role: "assistant",
+      content: "Let me check.",
+      toolCalls: [
+        {
+          id: "call-1",
+          type: "function",
+          function: { name: "get_weather", arguments: '{"city": "Paris"}' }
+        }
+      ]
+    },
+    { role: "tool", toolCallId: "call-1", content: '{"temperature": 21}' }
+  ]
+  const second = await run(adapter, { tools: [weather], messages })
+  assert.equal(textIn(second), " Sunny in Paris.")
+})
+
+test("a caller that stops reading at a written call's TOOL_CALL_END leaves no session running", async () => {
+  native.replies = [
+    [
+      { type: "delta", text: "Call get_weather{city:<ctrl46>Paris<ctrl46>}" },
+      { type: "delta", text: " It is sunny!" }
+    ]
+  ]
+  const adapter = afmText({ native })
+  for await (const chunk of adapter.chatStream(
+    chatOptions({ tools: [weather] })
+  ))
+    if ((chunk as Chunk).type === "TOOL_CALL_END") break
+  assert.equal(native.named("deleteSession").length, 1)
+})
+
+test("an assistant message's text goes to the next session as it was, a call written in it and all", async () => {
+  const text = "I'd run get_weather{city:<ctrl46>Paris<ctrl46>} for that."
+  const messages = [
+    user("Weather in Paris?"),
+    {
+      role: "assistant",
+      content: text,
+      toolCalls: [
+        {
+          id: "call-1",
+          type: "function",
+          function: { name: "get_weather", arguments: '{"city":"Paris"}' }
+        }
+      ]
+    },
+    { role: "tool", toolCallId: "call-1", content: '{"temperature": 21}' }
+  ]
+  native.replies = [[{ type: "done", text: "Sunny." }]]
+  await run(afmText({ native }), { tools: [weather], messages })
+  const [session] = native.named("createSession")
+  assert.equal(session?.messages[1]?.text, text)
+})
+
 test("a structured answer cut off by maximumResponseTokens fails with the bridge's code length", async () => {
   native.replies = [
     [

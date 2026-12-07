@@ -7,15 +7,29 @@
  * text: no tool runs. Through DeckGen's thread suite at reasoning None
  * (r2055t, 18 tools), 6 of 38 first turns wrote one, in two forms:
  *
- * - its own call format, string delimiters and all:
+ * - its own call format, its strings between control tokens:
  *   `Call remove_cards_from_deck_by_name{cards:[{board:<ctrl46>deck<ctrl46>,card_name:<ctrl46>Searing Blood<ctrl46>,quantity:1}]}`
  *   (also in a ```bash fence, with no "Call");
  * - JSON in a ```json fence: `{"tool_calls": [{"name": "lookup_similar_cards", "arguments": {…}}]}`.
  *
  * The same requests on a Mac (AFM 3 Core Advanced) and an iPad (AFM 2 Core)
- * made real calls. A written call is read back only where it names a tool
- * the step offers and its arguments fit that tool's input schema; anything
- * else stays text.
+ * made real calls.
+ *
+ * A reply's text is often a call shown on purpose (an example the user asked
+ * for), so only what can't be one is read back as a call:
+ *
+ * - the model's own format with its strings between control tokens, which
+ *   text doesn't hold (or, with no strings at all, opened by "Call");
+ * - a `tool_calls` (or `tool_call`) list, each call with its name and its
+ *   arguments written out.
+ *
+ * A bare `{"name": …, "arguments": …}`, arguments with no tool named, or the
+ * model's format with ordinary quoted strings (`add_label{label:"Draft"}`)
+ * stay text. So does a call to a tool the step doesn't offer, or one whose
+ * arguments don't fit the tool's whole input schema (a schema keyword the
+ * check doesn't know counts as not fitting). The reply is read with one
+ * cursor: text inside a value (a call written in a note's body) is part of
+ * that value, never a call of its own.
  */
 import type { Tool } from "@tanstack/ai"
 
@@ -26,241 +40,12 @@ export type WrittenCall = { name: string; arguments: Record<string, unknown> }
 const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === "object" && value !== null && !Array.isArray(value)
 
-/** A value in the model's own call format, read from `at`: its value and where it ends. Undefined where it isn't one. */
-function readValue(
-  text: string,
-  at: number
-): { value: unknown; end: number } | undefined {
-  const skip = (i: number) => {
-    while (i < text.length && /\s/.test(text[i] as string)) i++
-    return i
-  }
-  const value = (i: number): { value: unknown; end: number } | undefined => {
-    i = skip(i)
-    const char = text[i]
-    if (char === "{" || char === "[") {
-      const close = char === "{" ? "}" : "]"
-      const object: Record<string, unknown> = {}
-      const array: Array<unknown> = []
-      i = skip(i + 1)
-      if (text[i] === close)
-        return { value: char === "{" ? object : array, end: i + 1 }
-      for (;;) {
-        if (char === "{") {
-          i = skip(i)
-          const key = /^(?:"((?:[^"\\]|\\.)*)"|([A-Za-z_][\w-]*))\s*:/.exec(
-            text.slice(i)
-          )
-          if (!key) return undefined
-          const name =
-            key[1] !== undefined
-              ? (JSON.parse(`"${key[1]}"`) as string)
-              : (key[2] as string)
-          const item = value(i + key[0].length)
-          if (!item) return undefined
-          object[name] = item.value
-          i = item.end
-        } else {
-          const item = value(i)
-          if (!item) return undefined
-          array.push(item.value)
-          i = item.end
-        }
-        i = skip(i)
-        if (text[i] === ",") {
-          i++
-          continue
-        }
-        if (text[i] === close)
-          return { value: char === "{" ? object : array, end: i + 1 }
-        return undefined
-      }
-    }
-    // A string between two of the same control token, as the model writes one: <ctrl46>…<ctrl46>.
-    const token = /^<ctrl\d+>/.exec(text.slice(i))?.[0]
-    if (token) {
-      const end = text.indexOf(token, i + token.length)
-      if (end === -1) return undefined
-      return {
-        value: text.slice(i + token.length, end),
-        end: end + token.length
-      }
-    }
-    const json =
-      /^(?:"(?:[^"\\]|\\.)*"|-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?|true|false|null)/.exec(
-        text.slice(i)
-      )?.[0]
-    if (json !== undefined)
-      return { value: JSON.parse(json) as unknown, end: i + json.length }
+const parseJson = (text: string): { value: unknown } | undefined => {
+  try {
+    return { value: JSON.parse(text) as unknown }
+  } catch {
     return undefined
   }
-  return value(at)
-}
-
-/** Calls in the model's own format: a tool's name right before its arguments' brace. */
-function formatCalls(
-  text: string,
-  names: ReadonlySet<string>
-): Array<WrittenCall> {
-  const calls: Array<WrittenCall> = []
-  for (const match of text.matchAll(/([A-Za-z_][\w-]*)\s*\{/g)) {
-    const name = match[1] as string
-    if (!names.has(name)) continue
-    const read = readValue(text, (match.index ?? 0) + match[0].length - 1)
-    if (read && isRecord(read.value))
-      calls.push({ name, arguments: read.value })
-  }
-  return calls
-}
-
-/** The JSON objects and arrays in a text: each balanced run from a brace or bracket that parses. */
-function jsonValues(text: string): Array<unknown> {
-  const values: Array<unknown> = []
-  let i = 0
-  while (i < text.length) {
-    const open = text[i]
-    if (open !== "{" && open !== "[") {
-      i++
-      continue
-    }
-    let depth = 0
-    let inString = false
-    let end = -1
-    for (let j = i; j < text.length; j++) {
-      const char = text[j]
-      if (inString) {
-        if (char === "\\") j++
-        else if (char === '"') inString = false
-      } else if (char === '"') inString = true
-      else if (char === "{" || char === "[") depth++
-      else if (char === "}" || char === "]") {
-        depth--
-        if (depth === 0) {
-          end = j
-          break
-        }
-      }
-    }
-    if (end === -1) break
-    try {
-      values.push(JSON.parse(text.slice(i, end + 1)) as unknown)
-      i = end + 1
-    } catch {
-      i++
-    }
-  }
-  return values
-}
-
-/** A call as JSON writes one: `{name, arguments}` (or parameters, args, input), maybe under `function`. */
-function jsonCall(value: unknown): WrittenCall | undefined {
-  if (!isRecord(value)) return undefined
-  const inner = isRecord(value.function) ? value.function : value
-  const name = inner.name ?? inner.tool ?? inner.tool_name
-  if (typeof name !== "string") return undefined
-  let args: unknown =
-    inner.arguments ?? inner.parameters ?? inner.args ?? inner.input ?? {}
-  if (typeof args === "string") {
-    try {
-      args = JSON.parse(args) as unknown
-    } catch {
-      return undefined
-    }
-  }
-  return isRecord(args) ? { name, arguments: args } : undefined
-}
-
-/** Calls written as JSON: `{"tool_calls": […]}`, `{"tool_call": {…}}`, a call, or a list of calls. */
-function jsonCalls(text: string): Array<WrittenCall> {
-  const calls: Array<WrittenCall> = []
-  for (const value of jsonValues(text)) {
-    const list = isRecord(value)
-      ? Array.isArray(value.tool_calls)
-        ? value.tool_calls
-        : value.tool_call !== undefined
-          ? [value.tool_call]
-          : [value]
-      : Array.isArray(value)
-        ? value
-        : []
-    for (const item of list) {
-      const call = jsonCall(item)
-      if (call) calls.push(call)
-    }
-  }
-  return calls
-}
-
-/**
- * The tool calls a reply wrote out as text: each names one of `tools`, with
- * arguments that fit its input schema. The same call written twice is one.
- * None for a reply that wrote no call, or none that fits.
- */
-export function writtenCalls(
-  text: string,
-  tools: ReadonlyArray<Tool>
-): Array<WrittenCall> {
-  if (tools.length === 0 || !/[{[]/.test(text)) return []
-  const byName = new Map(tools.map((tool) => [tool.name, tool]))
-  const seen = new Set<string>()
-  const calls: Array<WrittenCall> = []
-  for (const call of [
-    ...formatCalls(text, new Set(byName.keys())),
-    ...jsonCalls(text)
-  ]) {
-    const tool = byName.get(call.name)
-    if (!tool) continue
-    const schema = tool.inputSchema ?? { type: "object", properties: {} }
-    if (!conforms(call.arguments, schema)) continue
-    const key = JSON.stringify([call.name, call.arguments])
-    if (seen.has(key)) continue
-    seen.add(key)
-    calls.push(call)
-  }
-  return calls
-}
-
-/**
- * An assistant message's text as a session holds it beside its tool calls:
- * what it wrote before the first call it wrote out as text (a fence holding
- * one of `names`' calls, or a call in the model's own format, "Call" and all).
- * The session reads the calls only as the calls they became: left in, AFM 3
- * Core would read its own written call ahead of the real one, and copy the
- * form. What follows a written call is the model's guess at its result,
- * written before the tool ran ("The sideboard is now cleared!" in r2055t):
- * the tool's real result follows the calls instead.
- */
-export function withoutWrittenCalls(
-  text: string,
-  names: ReadonlySet<string>
-): string {
-  if (names.size === 0 || !/[{[]/.test(text)) return text
-  const spans: Array<[number, number]> = []
-  // Fences that hold a call.
-  for (const fence of text.matchAll(/```[\w-]*\n?([\s\S]*?)```/g)) {
-    const body = fence[1] as string
-    const named = [...formatCalls(body, names), ...jsonCalls(body)].some(
-      (call) => names.has(call.name)
-    )
-    if (named)
-      spans.push([fence.index ?? 0, (fence.index ?? 0) + fence[0].length])
-  }
-  // Calls in the model's own format outside them.
-  for (const match of text.matchAll(
-    /(?:\bcall\b[:\s]*)?([A-Za-z_][\w-]*)\s*\{/gi
-  )) {
-    const start = match.index ?? 0
-    if (
-      !names.has(match[1] as string) ||
-      spans.some(([from, to]) => start >= from && start < to)
-    )
-      continue
-    const read = readValue(text, start + match[0].length - 1)
-    if (read && isRecord(read.value)) spans.push([start, read.end])
-  }
-  if (spans.length === 0) return text
-  const first = Math.min(...spans.map(([from]) => from))
-  return text.slice(0, first).trim()
 }
 
 /** Where the bracket opened at `from` closes (strings in double quotes or control tokens skipped), or -1 where it doesn't yet. */
@@ -288,28 +73,220 @@ function closing(text: string, from: number): number {
   return -1
 }
 
+type Read = { value: unknown; end: number; tokens: number; quoted: number }
+
+/**
+ * A value in the model's own call format, read from `at` to its end: its
+ * value, where it ends, and how many of its strings were between control
+ * tokens or in quotes. Undefined where it isn't one (a key or string that
+ * doesn't decode included).
+ */
+function readValue(text: string, at: number): Read | undefined {
+  let tokens = 0
+  let quoted = 0
+  const skip = (i: number) => {
+    while (i < text.length && /\s/.test(text[i] as string)) i++
+    return i
+  }
+  const value = (i: number): { value: unknown; end: number } | undefined => {
+    i = skip(i)
+    const char = text[i]
+    if (char === "{" || char === "[") {
+      const close = char === "{" ? "}" : "]"
+      const object: Record<string, unknown> = {}
+      const array: Array<unknown> = []
+      i = skip(i + 1)
+      if (text[i] === close)
+        return { value: char === "{" ? object : array, end: i + 1 }
+      for (;;) {
+        if (char === "{") {
+          i = skip(i)
+          const key = /^(?:("(?:[^"\\]|\\.)*")|([A-Za-z_][\w-]*))\s*:/.exec(
+            text.slice(i)
+          )
+          if (!key) return undefined
+          const name = key[1] !== undefined ? parseJson(key[1])?.value : key[2]
+          if (typeof name !== "string") return undefined
+          const item = value(i + key[0].length)
+          if (!item) return undefined
+          object[name] = item.value
+          i = item.end
+        } else {
+          const item = value(i)
+          if (!item) return undefined
+          array.push(item.value)
+          i = item.end
+        }
+        i = skip(i)
+        if (text[i] === ",") {
+          i++
+          continue
+        }
+        if (text[i] === close)
+          return { value: char === "{" ? object : array, end: i + 1 }
+        return undefined
+      }
+    }
+    // A string between two of the same control token, as the model writes one: <ctrl46>…<ctrl46>.
+    const token = /^<ctrl\d+>/.exec(text.slice(i))?.[0]
+    if (token) {
+      const end = text.indexOf(token, i + token.length)
+      if (end === -1) return undefined
+      tokens++
+      return {
+        value: text.slice(i + token.length, end),
+        end: end + token.length
+      }
+    }
+    const literal =
+      /^(?:"(?:[^"\\]|\\.)*"|-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?|true|false|null)/.exec(
+        text.slice(i)
+      )?.[0]
+    if (literal === undefined) return undefined
+    const parsed = parseJson(literal)
+    if (!parsed) return undefined
+    if (typeof parsed.value === "string") quoted++
+    return { value: parsed.value, end: i + literal.length }
+  }
+  const read = value(at)
+  return read && { ...read, tokens, quoted }
+}
+
+/** A call in a `tool_calls` list: its name, and its arguments written out (an object, or JSON of one). */
+function listedCall(item: unknown): WrittenCall | undefined {
+  if (!isRecord(item)) return undefined
+  const call = isRecord(item.function) ? item.function : item
+  if (typeof call.name !== "string") return undefined
+  const key = ["arguments", "parameters"].find((k) => Object.hasOwn(call, k))
+  if (!key) return undefined
+  const args =
+    typeof call[key] === "string" ? parseJson(call[key])?.value : call[key]
+  return isRecord(args) ? { name: call.name, arguments: args } : undefined
+}
+
+/** The calls a JSON value lists: `{"tool_calls": […]}` or `{"tool_call": {…}}`, every one a call. None for any other value. */
+function listedCalls(value: unknown): Array<WrittenCall> {
+  if (!isRecord(value)) return []
+  const list = Array.isArray(value.tool_calls)
+    ? value.tool_calls
+    : value.tool_call !== undefined
+      ? [value.tool_call]
+      : undefined
+  if (!list || list.length === 0) return []
+  const calls = list.map(listedCall)
+  return calls.every((call) => call !== undefined)
+    ? (calls as Array<WrittenCall>)
+    : []
+}
+
+/** Annotations, which constrain nothing. */
+const ANNOTATIONS = new Set([
+  "title",
+  "description",
+  "default",
+  "examples",
+  "$schema",
+  "$id",
+  "$comment",
+  "deprecated",
+  "readOnly",
+  "writeOnly"
+])
+/** What `conforms` checks. */
+const CHECKED = new Set([
+  "type",
+  "enum",
+  "const",
+  "properties",
+  "required",
+  "additionalProperties",
+  "minProperties",
+  "maxProperties",
+  "items",
+  "prefixItems",
+  "additionalItems",
+  "minItems",
+  "maxItems",
+  "uniqueItems",
+  "minimum",
+  "maximum",
+  "exclusiveMinimum",
+  "exclusiveMaximum",
+  "multipleOf",
+  "minLength",
+  "maxLength",
+  "pattern",
+  "anyOf",
+  "oneOf",
+  "allOf",
+  "not",
+  "$ref",
+  "$defs",
+  "definitions"
+])
+
+/** Whether every keyword of a schema, and of the schemas in it, is one `conforms` checks or constrains nothing. */
+function checkable(schema: unknown): boolean {
+  if (typeof schema === "boolean") return true
+  if (!isRecord(schema)) return false
+  for (const [key, value] of Object.entries(schema)) {
+    if (ANNOTATIONS.has(key)) continue
+    if (!CHECKED.has(key)) return false
+    const inner =
+      key === "properties" || key === "$defs" || key === "definitions"
+        ? isRecord(value)
+          ? Object.values(value)
+          : []
+        : key === "items" ||
+            key === "prefixItems" ||
+            key === "anyOf" ||
+            key === "oneOf" ||
+            key === "allOf"
+          ? Array.isArray(value)
+            ? value
+            : [value]
+          : key === "additionalProperties" ||
+              key === "additionalItems" ||
+              key === "not"
+            ? [value]
+            : []
+    if (!inner.every(checkable)) return false
+  }
+  return true
+}
+
+/** Whether a call names one of `tools` and its arguments fit that tool's whole input schema. */
+function fits(call: WrittenCall, tools: ReadonlyMap<string, Tool>): boolean {
+  const tool = tools.get(call.name)
+  if (!tool) return false
+  const schema = tool.inputSchema ?? { type: "object", properties: {} }
+  return checkable(schema) && conforms(call.arguments, schema)
+}
+
 /**
  * A reply as it streams, with the calls it writes out as text kept off the
- * screen (see `writtenCalls`). Text streams as it comes, but for what could
- * be the start of a written call: a code fence, a brace or bracket (with a
- * tool's name and "Call" right before it), or a word that could still become
- * a tool's name or "Call". That waits until it's known: text where it isn't a
- * call (a fence that closes holding none, braces that close on no call), and
- * where it is, the call, which ends the reply there. What the model wrote
- * after a written call is its guess at the call's result, written before the
- * tool ran, and is never shown.
+ * screen. Text streams as it comes, but for what could be the start of a
+ * written call: a code fence, a brace or bracket, a tool's name (or "Call")
+ * before one, a word at the end that could still become one, and the
+ * whitespace before them. That waits until it's known: where it isn't a call,
+ * it's shown as it was; where it is, the call ends the reply there. What the
+ * model wrote after a written call is its guess at the call's result, written
+ * before the tool ran, and is never shown.
  *
  * `push` takes the whole reply so far and gives the text to show now, and the
- * calls once a written call is complete; `end` gives what's left at the reply's end.
+ * calls once a written call is complete; `end` gives what's left at the
+ * reply's end. `from` is where the reply starts in the text (what an earlier
+ * step of the same response already read).
  */
 export class WrittenCallStream {
-  private shown = 0
-  private readonly names: ReadonlySet<string>
+  private shown: number
+  private readonly tools: ReadonlyMap<string, Tool>
   private readonly openers: ReadonlyArray<string>
 
-  constructor(private readonly tools: ReadonlyArray<Tool>) {
-    this.names = new Set(tools.map((tool) => tool.name))
-    this.openers = [...this.names, "call", "Call"]
+  constructor(tools: ReadonlyArray<Tool>, from = 0) {
+    this.shown = from
+    this.tools = new Map(tools.map((tool) => [tool.name, tool]))
+    this.openers = [...this.tools.keys(), "call"]
   }
 
   push(text: string): { text: string; calls: Array<WrittenCall> } {
@@ -320,11 +297,16 @@ export class WrittenCallStream {
     return this.scan(text, true)
   }
 
+  /** The calls a complete piece of text writes (a fence's body), where they all fit. */
+  private callsIn(text: string): Array<WrittenCall> {
+    return new WrittenCallStream([...this.tools.values()]).end(text).calls
+  }
+
   private scan(
     text: string,
     final: boolean
   ): { text: string; calls: Array<WrittenCall> } {
-    const start = this.shown
+    const start = Math.min(this.shown, text.length)
     const show = (to: number, calls: Array<WrittenCall> = []) => {
       const piece = text.slice(start, Math.max(start, to))
       this.shown = Math.max(start, to)
@@ -335,56 +317,97 @@ export class WrittenCallStream {
       while (i > start && /\s/.test(text[i - 1] as string)) i--
       return i
     }
-    if (this.tools.length === 0) return show(text.length)
-    let at = start
-    for (;;) {
-      const fence = text.indexOf("```", at)
-      const brace = text.slice(at).search(/[{[]/)
-      const bracket = brace === -1 ? -1 : at + brace
-      const next = [fence, bracket]
-        .filter((i) => i !== -1)
-        .sort((a, b) => a - b)[0]
-      if (next === undefined) break
-      if (next === fence) {
-        const close = text.indexOf("```", fence + 3)
-        if (close === -1) return final ? show(text.length) : show(back(fence))
-        const calls = writtenCalls(text.slice(fence + 3, close), this.tools)
-        if (calls.length > 0) return show(fence, calls)
-        at = close + 3
+    const found = (calls: Array<WrittenCall>) =>
+      calls.length > 0 && calls.every((call) => fits(call, this.tools))
+    if (this.tools.size === 0) return show(text.length)
+    let i = start
+    while (i < text.length) {
+      if (text.startsWith("```", i)) {
+        const close = text.indexOf("```", i + 3)
+        if (close === -1) return final ? show(text.length) : show(back(i))
+        const calls = this.callsIn(
+          text.slice(
+            text.indexOf("\n", i) > -1 && text.indexOf("\n", i) < close
+              ? text.indexOf("\n", i) + 1
+              : i + 3,
+            close
+          )
+        )
+        if (found(calls)) return show(i, calls)
+        i = close + 3
         continue
       }
-      // A tool's name, and "Call", right before the bracket are the call's.
-      const before = /(?:\bcall\b[:\s]*)?([A-Za-z_][\w-]*)\s*$/i.exec(
-        text.slice(at, bracket)
-      )
-      const from =
-        before && this.names.has(before[1] as string)
-          ? at + before.index
-          : bracket
-      const close = closing(text, bracket)
-      if (close === -1) return final ? show(text.length) : show(back(from))
-      const calls = writtenCalls(text.slice(from, close + 1), this.tools)
-      if (calls.length > 0) return show(from, calls)
-      at = close + 1
+      // The model's own call: a tool's name (with "Call" before it) and its arguments' brace, at a word's start.
+      if (i === 0 || !/[\w-]/.test(text[i - 1] as string)) {
+        const own = /(call\b[:\s]*)?([A-Za-z_][\w-]*)\s*\{/iy
+        own.lastIndex = i
+        const match = own.exec(text)
+        if (match && this.tools.has(match[2] as string)) {
+          const brace = i + match[0].length - 1
+          if (closing(text, brace) === -1) {
+            if (!final) return show(back(i))
+          } else {
+            const read = readValue(text, brace)
+            if (read) {
+              // The signal that it's a call: its strings between control tokens, or "Call" and no strings at all.
+              const signal =
+                read.tokens > 0 || (match[1] !== undefined && read.quoted === 0)
+              const calls =
+                isRecord(read.value) && signal
+                  ? [{ name: match[2] as string, arguments: read.value }]
+                  : []
+              if (found(calls)) return show(i, calls)
+              i = read.end
+              continue
+            }
+          }
+        }
+      }
+      const char = text[i]
+      if (char === "{" || char === "[") {
+        const close = closing(text, i)
+        if (close === -1) {
+          if (!final) return show(back(i))
+          i++
+          continue
+        }
+        const parsed = parseJson(text.slice(i, close + 1))
+        const calls = parsed ? listedCalls(parsed.value) : []
+        if (found(calls)) return show(i, calls)
+        // Whatever the value holds is its own: nothing inside it is read as a call.
+        i = close + 1
+        continue
+      }
+      i++
     }
     if (final) return show(text.length)
     // A word at the end that could still become a tool's name or "Call" (or a fence's first backticks, or
     // whitespace) waits.
     const tail =
       /\s*(?:\bcall\b[:\s]*)?([A-Za-z_][\w-]*)?\s*$|\s*`{1,2}$/i.exec(
-        text.slice(at)
+        text.slice(start)
       )
     if (tail && tail[0].length > 0) {
-      const word = tail[1] ?? ""
-      // Whitespace waits too: shown ahead of a written call, it would be left trailing the reply.
+      const word = (tail[1] ?? "").toLowerCase()
       const waits =
         tail[0].trimStart().startsWith("`") ||
         word.length === 0 ||
-        (word.length > 0 &&
-          this.openers.some((name) => name.startsWith(word))) ||
+        this.openers.some((name) => name.toLowerCase().startsWith(word)) ||
         /\bcall\b/i.test(tail[0])
-      if (waits) return show(at + tail.index)
+      if (waits) return show(back(start + tail.index))
     }
     return show(text.length)
   }
+}
+
+/**
+ * The tool calls a whole reply writes out as text, where they're unmistakably
+ * calls and fit (see the module's notes): the first written call, or the
+ * calls of the first list. None for a reply that wrote none.
+ */
+export function writtenCalls(
+  text: string,
+  tools: ReadonlyArray<Tool>
+): Array<WrittenCall> {
+  return new WrittenCallStream(tools).end(text).calls
 }

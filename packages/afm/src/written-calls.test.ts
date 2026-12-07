@@ -3,11 +3,7 @@ import { test } from "node:test"
 
 import type { Tool } from "@tanstack/ai"
 
-import {
-  withoutWrittenCalls,
-  WrittenCallStream,
-  writtenCalls
-} from "./written-calls.js"
+import { WrittenCallStream, writtenCalls } from "./written-calls.js"
 
 const card = (board: Array<string>) => ({
   type: "object",
@@ -92,13 +88,9 @@ test("a call in the model's own format, <ctrl46> strings and all, is read back",
       }
     }
   ])
-  assert.equal(
-    withoutWrittenCalls(reply, new Set(["remove_cards_from_deck_by_name"])),
-    "Oh, a fiery whisper of change! I’ll whisk away that searing blood!"
-  )
 })
 
-test("the same format in a fence, without Call, is read back, and what follows it is left out of the session's text", () => {
+test("the same format in a fence, without Call, is read back", () => {
   const reply =
     'Splendid! I’ll call it "Azorius Pauper"!\n\n```bash\nupdate_deck_settings{deck_description:<ctrl46>Azorius Pauper<ctrl46>,deck_name:<ctrl46>Azorius Pauper<ctrl46>,format:<ctrl46>pauper<ctrl46>}\n```\n\nThe deck now sparkles as "Azorius Pauper"! ✨'
   assert.deepEqual(writtenCalls(reply, tools), [
@@ -111,10 +103,6 @@ test("the same format in a fence, without Call, is read back, and what follows i
       }
     }
   ])
-  assert.equal(
-    withoutWrittenCalls(reply, new Set(["update_deck_settings"])),
-    'Splendid! I’ll call it "Azorius Pauper"!'
-  )
 })
 
 test('a JSON fence holding {"tool_calls": [...]} is read back', () => {
@@ -125,10 +113,10 @@ test('a JSON fence holding {"tool_calls": [...]} is read back', () => {
   ])
 })
 
-test("arguments as a JSON string, and a call under function, are read back", () => {
+test("in a tool_calls list, arguments as a JSON string, and a call under function, are read back", () => {
   assert.deepEqual(
     writtenCalls(
-      '{"function": {"name": "lookup_similar_cards", "arguments": "{\\"card_name\\": \\"Opt\\"}"}}',
+      '{"tool_calls": [{"function": {"name": "lookup_similar_cards", "arguments": "{\\"card_name\\": \\"Opt\\"}"}}]}',
       tools
     ),
     [{ name: "lookup_similar_cards", arguments: { card_name: "Opt" } }]
@@ -160,7 +148,7 @@ test("nothing is read back that names no tool offered, doesn't fit its schema, o
   )
   assert.deepEqual(
     writtenCalls(
-      '{"name": "update_deck_settings", "arguments": {"format": "legacy"}}',
+      '{"tool_calls": [{"name": "update_deck_settings", "arguments": {"format": "legacy"}}]}',
       tools
     ),
     []
@@ -168,7 +156,7 @@ test("nothing is read back that names no tool offered, doesn't fit its schema, o
   // No tools at all.
   assert.deepEqual(
     writtenCalls(
-      '{"name": "lookup_similar_cards", "arguments": {"card_name": "Opt"}}',
+      '{"tool_calls": [{"name": "lookup_similar_cards", "arguments": {"card_name": "Opt"}}]}',
       []
     ),
     []
@@ -187,7 +175,7 @@ test("ordinary replies are text: braces, code and a tool's name in a sentence", 
 
 test("the same call written twice is one call", () => {
   const call =
-    '{"name": "lookup_similar_cards", "arguments": {"card_name": "Opt"}}'
+    '{"tool_calls": [{"name": "lookup_similar_cards", "arguments": {"card_name": "Opt"}}]}'
   assert.equal(
     writtenCalls(
       `${call}\n\nlookup_similar_cards{card_name:<ctrl46>Opt<ctrl46>}`,
@@ -197,19 +185,141 @@ test("the same call written twice is one call", () => {
   )
 })
 
-test("a message's text is untouched where it wrote no call", () => {
-  assert.equal(
-    withoutWrittenCalls(
-      "Added it! {T} taps it.",
-      new Set(["lookup_similar_cards"])
+const labels = [
+  {
+    name: "add_label",
+    description: "",
+    inputSchema: {
+      type: "object",
+      properties: { label: { type: "string" } },
+      required: ["label"],
+      additionalProperties: false
+    }
+  },
+  {
+    name: "refresh",
+    description: "",
+    inputSchema: {
+      type: "object",
+      properties: { enabled: { type: "boolean" } },
+      additionalProperties: false
+    }
+  },
+  {
+    name: "create_note",
+    description: "",
+    inputSchema: {
+      type: "object",
+      properties: { body: { type: "string" } },
+      required: ["body"],
+      additionalProperties: false
+    }
+  },
+  {
+    name: "delete_all",
+    description: "",
+    inputSchema: { type: "object", properties: {}, additionalProperties: false }
+  },
+  {
+    name: "set_code",
+    description: "",
+    inputSchema: {
+      type: "object",
+      properties: { code: { type: "string", pattern: "^[A-Z]" } },
+      required: ["code"],
+      additionalProperties: false
+    }
+  },
+  {
+    name: "set_color",
+    description: "",
+    inputSchema: {
+      type: "object",
+      properties: { color: { type: "string", format: "hex-color" } },
+      required: ["color"],
+      additionalProperties: false
+    }
+  }
+] as unknown as Array<Tool>
+
+test("a call shown as an example stays text: a bare name-and-arguments object, a call's arguments in quotes", () => {
+  for (const reply of [
+    'To refresh, the app sends:\n\n```json\n{"name": "refresh", "enabled": false}\n```',
+    'For example: {"name": "add_label", "arguments": {"label": "Draft"}}',
+    'You\'d write add_label{label:"Draft"} to label it.',
+    'Like this: Call add_label{label:"Draft"}',
+    '```json\n{"name": "refresh"}\n```'
+  ])
+    for (const size of [1, 4, 1000]) {
+      const { shown, calls } = streamed(reply, size, labels)
+      assert.deepEqual(calls, [], reply)
+      assert.equal(shown, reply, `${size}: ${reply}`)
+    }
+})
+
+test("a call written inside another call's string is that string, not a call", () => {
+  const reply =
+    "Call create_note{body:<ctrl46>Remember: Call delete_all{}<ctrl46>}"
+  assert.deepEqual(writtenCalls(reply, labels), [
+    {
+      name: "create_note",
+      arguments: { body: "Remember: Call delete_all{}" }
+    }
+  ])
+  // And where the outer call doesn't fit, the inner one still isn't made.
+  assert.deepEqual(
+    writtenCalls(
+      "Call create_note{text:<ctrl46>Call delete_all{}<ctrl46>}",
+      labels
     ),
-    "Added it! {T} taps it."
+    []
+  )
+  assert.deepEqual(
+    writtenCalls(
+      '{"note": "Call delete_all{} now", "tool": [{"tool_calls": []}]}',
+      labels
+    ),
+    []
   )
 })
 
+test("a quoted value that doesn't decode is no call, and the reply streams whole", () => {
+  for (const reply of [
+    'Call add_label{label:"bad \\q escape"}',
+    'Call add_label{"la\\xbel":<ctrl46>Draft<ctrl46>}'
+  ]) {
+    assert.doesNotThrow(() => writtenCalls(reply, labels))
+    assert.deepEqual(writtenCalls(reply, labels), [], reply)
+    for (const size of [1, 1000])
+      assert.equal(streamed(reply, size, labels).shown, reply)
+  }
+})
+
+test("arguments the tool's whole schema turns away aren't made: a pattern, a keyword the check doesn't know", () => {
+  assert.deepEqual(
+    writtenCalls("Call set_code{code:<ctrl46>lower<ctrl46>}", labels),
+    []
+  )
+  assert.deepEqual(
+    writtenCalls("Call set_code{code:<ctrl46>Upper<ctrl46>}", labels),
+    [{ name: "set_code", arguments: { code: "Upper" } }]
+  )
+  assert.deepEqual(
+    writtenCalls("Call set_color{color:<ctrl46>#fff<ctrl46>}", labels),
+    []
+  )
+})
+
+test("a call with no arguments is made only where it's opened by Call", () => {
+  assert.deepEqual(writtenCalls("Call delete_all{}", labels), [
+    { name: "delete_all", arguments: {} }
+  ])
+  assert.deepEqual(writtenCalls("Run delete_all{} to clear it.", labels), [])
+})
+
 /** A reply fed to the stream in pieces of `size` characters: what was shown, and the calls. */
-function streamed(reply: string, size: number) {
-  const stream = new WrittenCallStream(tools)
+function streamed(reply: string, size: number, offered: Array<Tool> = tools) {
+  const stream = new WrittenCallStream(offered)
   let shown = ""
   for (let to = size; to < reply.length + size; to += size) {
     const { text, calls } = stream.push(reply.slice(0, to))
@@ -252,6 +362,13 @@ test("streamed in any pieces, a reply with no written call shows whole", () => {
       assert.deepEqual(calls, [], reply)
       assert.equal(shown, reply, `${size}: ${reply}`)
     }
+})
+
+test("a stream that starts after an earlier step's text shows only its own", () => {
+  const before = "Looking it up.\n\n"
+  const stream = new WrittenCallStream(tools, before.length)
+  assert.equal(stream.push(`${before}Found it`).text, "Found it")
+  assert.equal(stream.end(`${before}Found it!`).text, "!")
 })
 
 test("ordinary words stream at once; only a word that could still become a tool's name or Call waits", () => {

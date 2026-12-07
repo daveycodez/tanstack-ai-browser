@@ -27,8 +27,16 @@ public class AfmPlugin: CAPPlugin, CAPBridgedPlugin {
     @available(iOS 26.0, *)
     private var afm: AfmBridge {
         if let bridge = afmObject as? AfmBridge { return bridge }
+        // Events go out on the Capacitor bridge's queue, where it runs every plugin call, addListener and
+        // removeListener included: Capacitor's listener list has no lock. Sent from the response's own task,
+        // an event read the list while a listener was taken off it, and the app crashed in notifyListeners
+        // (an iPhone on iOS 27, twice in two adapter runs, each adding a listener and destroy() removing it).
+        // The queue is serial, so events keep their order.
+        let queue = (self.bridge as? CapacitorBridge)?.dispatchQueue ?? .main
         let bridge = AfmBridge { [weak self] event in
-            self?.notifyListeners("event", data: event)
+            // Capacitor's plugins aren't Sendable; it calls this one's methods from that queue itself.
+            nonisolated(unsafe) let plugin = self
+            queue.async { plugin?.notifyListeners("event", data: event) }
         }
         afmObject = bridge
         return bridge

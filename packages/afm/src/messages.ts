@@ -6,7 +6,6 @@
 import type { ModelMessage } from "@tanstack/ai"
 
 import type { NativeMessage } from "./native.js"
-import { withoutWrittenCalls } from "./written-calls.js"
 
 /** A message's text: its string, or its text parts joined. */
 export function contentText(content: ModelMessage["content"]): string {
@@ -42,17 +41,9 @@ export function toNativeMessages(
           arguments: call.function.arguments || "{}"
         }
       })
-      // Calls it wrote out as text, then made (written-calls.ts), are held as the calls alone.
-      const text =
-        toolCalls.length > 0
-          ? withoutWrittenCalls(
-              contentText(m.content),
-              new Set(toolCalls.map((call) => call.name))
-            )
-          : contentText(m.content)
       return {
         role: "assistant",
-        text,
+        text: contentText(m.content),
         ...(toolCalls.length > 0 && { toolCalls })
       }
     }
