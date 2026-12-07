@@ -739,6 +739,141 @@ test("a call a resumed step writes straight after the results, with no newline b
   }
 })
 
+/** The iPhone's run 3 (AFM 3 Core, iOS 27, DeckGen r2055t): a JSON block, then a turn header and a turn it made up. */
+const RUN_3_BEFORE =
+  'Oh, a delightful quest for the elusive! I’ll sprinkle a little magic and uncover what’s similar to [[Thoughtseize]]!\n\n```json\n{\n  "tool_calls": [\n    {\n      "name": "lookup_similar_cards",\n      "arguments": {\n        "card_name": "Thoughtseize"\n      }\n    }\n  ]\n}\n'
+const RUN_3_AFTER =
+  "<start_of_turn>model\n```\nAh, the deck whispers:\n\n```\nThoughtseize\n```\n\nNothing else dances in the shadows! 🌟"
+
+/** Run 3's replies through chat(): in two pieces at every point, one character at a time, whole, and only in done. */
+function deliveries(reply: string): Array<Array<Event>> {
+  const done = { type: "done" as const, text: reply }
+  const deltas = (pieces: Array<string>) => [
+    ...pieces.map((text) => ({ type: "delta" as const, text })),
+    done
+  ]
+  const all: Array<Array<Event>> = [[done], deltas([reply]), deltas([...reply])]
+  for (let at = 1; at < reply.length; at++)
+    all.push(deltas([reply.slice(0, at), reply.slice(at)]))
+  return all
+}
+
+const similar = (ran: Array<unknown>) => ({
+  name: "lookup_similar_cards",
+  description: "Finds cards like one.",
+  inputSchema: {
+    type: "object",
+    properties: { card_name: { type: "string" } },
+    required: ["card_name"]
+  },
+  execute: async (input: unknown) => {
+    ran.push(input)
+    return { cards: [] }
+  }
+})
+
+/** How chat() says a run finished: its last event's finish reason. */
+const finishOf = (chunks: Array<Chunk>) =>
+  (chunks.at(-1) as { metadata?: { tanstack?: { finishReason?: string } } })
+    ?.metadata?.tanstack?.finishReason
+
+async function chatted(
+  adapter: ReturnType<typeof afmText>,
+  messages: Array<Record<string, unknown>>,
+  tools: Array<unknown>
+) {
+  const chunks: Array<Chunk> = []
+  for await (const chunk of chat({
+    adapter,
+    threadId: "turns",
+    messages,
+    tools,
+    stream: true
+  } as never) as unknown as AsyncIterable<Chunk>)
+    chunks.push(chunk)
+  return chunks
+}
+
+test("run 3 through chat() ends at its turn header, however it arrives: the text before it shows, the made-up turn doesn't, and the next turn starts clean", async () => {
+  // A call written in the made-up turn would be one, alone on its line with control tokens: none runs.
+  const call =
+    "\nCall lookup_similar_cards{card_name:<ctrl46>Thoughtseize<ctrl46>}\n"
+  for (const after of [RUN_3_AFTER, RUN_3_AFTER + call]) {
+    for (const events of deliveries(RUN_3_BEFORE + after)) {
+      native = new FakeNative()
+      native.replies = [events, [{ type: "done", text: "Here you go." }]]
+      const ran: Array<unknown> = []
+      const tools = [similar(ran)]
+      const adapter = afmText({ native })
+      const ask = user("are there any cards like [[Thoughtseize]]?")
+      const label = `${events.length} events`
+      const first = await chatted(adapter, [ask], tools)
+      assert.equal(textIn(first), RUN_3_BEFORE, label)
+      assert.equal(ran.length, 0, label)
+      assert.equal(
+        first.some((c) => c.type === "TOOL_CALL_START"),
+        false,
+        label
+      )
+      assert.equal(first.at(-1)?.type, "RUN_FINISHED", label)
+      assert.equal(finishOf(first), "stop", label)
+      // The session that wrote it is gone.
+      const [session] = native.named("createSession")
+      assert.deepEqual(
+        native.named("deleteSession"),
+        [{ sessionId: session?.sessionId }],
+        label
+      )
+      // The next turn: a new session, holding the reply as shown, answers it.
+      const next = await chatted(
+        adapter,
+        [ask, { role: "assistant", content: RUN_3_BEFORE }, user("thanks!")],
+        tools
+      )
+      assert.equal(textIn(next), "Here you go.", label)
+      assert.equal(finishOf(next), "stop", label)
+      assert.equal(native.named("createSession").length, 2, label)
+      assert.equal(ran.length, 0, label)
+    }
+  }
+})
+
+test("a turn header the reply quotes, or one the conversation holds, stays text", async () => {
+  const quoted = `Each reply in Gemma's format starts with \`<start_of_turn>model\`, like this:\n\n\`\`\`\n<start_of_turn>user\nHi<end_of_turn>\n<start_of_turn>model\nHello!<end_of_turn>\n\`\`\``
+  for (const [reply, message] of [
+    [quoted, "How does Gemma mark turns?"],
+    [
+      `${RUN_3_BEFORE}${RUN_3_AFTER}`,
+      "Show me a reply that starts with <start_of_turn>model"
+    ]
+  ] as const) {
+    for (const events of deliveries(reply)) {
+      native = new FakeNative()
+      native.replies = [events]
+      const ran: Array<unknown> = []
+      const chunks = await chatted(
+        afmText({ native }),
+        [user(message)],
+        [similar(ran)]
+      )
+      assert.equal(textIn(chunks), reply, `${events.length} events`)
+      assert.equal(finishOf(chunks), "stop")
+      assert.equal(native.named("deleteSession").length, 0)
+    }
+  }
+})
+
+test("a reply with no tools ends at a turn header too", async () => {
+  for (const events of deliveries(RUN_3_BEFORE + RUN_3_AFTER)) {
+    native = new FakeNative()
+    native.replies = [events]
+    const chunks = await run(afmText({ native }))
+    assert.equal(textIn(chunks), RUN_3_BEFORE, `${events.length} events`)
+    assert.equal(chunks.at(-1)?.finishReason, "stop")
+    assert.equal(native.named("deleteSession").length, 1)
+  }
+})
+
 test("a caller that stops reading at a written call's events, or at the text before it, leaves no session running", async () => {
   for (const stop of ["TOOL_CALL_END", "TEXT_MESSAGE_CONTENT"]) {
     native.replies = [

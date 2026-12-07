@@ -60,7 +60,7 @@ const parseJson = (text: string): { value: unknown } | undefined => {
 }
 
 /** Where the bracket opened at `from` closes (strings in double quotes or control tokens skipped), or -1 where it doesn't yet. */
-function closing(text: string, from: number): number {
+export function closing(text: string, from: number): number {
   let depth = 0
   for (let i = from; i < text.length; i++) {
     const char = text[i]
@@ -175,21 +175,21 @@ function fits(call: WrittenCall, tools: ReadonlyMap<string, Tool>): boolean {
 }
 
 /** Where the string in double quotes whose body starts at `from` closes, or -1 where it doesn't yet. */
-function quoteEnd(text: string, from: number): number {
+export function quoteEnd(text: string, from: number): number {
   let i = from
   while (i < text.length && text[i] !== '"') i += text[i] === "\\" ? 2 : 1
   return i < text.length ? i : -1
 }
 
 /** How many of `char` (a backtick or a tilde) run from `i`. */
-function run(text: string, i: number, char: string): number {
+export function run(text: string, i: number, char: string): number {
   let n = 0
   while (text[i + n] === char) n++
   return n
 }
 
 /** Whether `i` starts a line, after up to three spaces, as a Markdown fence does. */
-function startsLine(text: string, i: number): boolean {
+export function startsLine(text: string, i: number): boolean {
   let j = i
   while (j > 0 && i - j < 3 && text[j - 1] === " ") j--
   return j === 0 || text[j - 1] === "\n"
@@ -200,7 +200,7 @@ function startsLine(text: string, i: number): boolean {
  * exactly `size` backticks. -1 where it doesn't yet (a run at the end of
  * unfinished text could still grow).
  */
-function spanEnd(
+export function spanEnd(
   text: string,
   from: number,
   size: number,
