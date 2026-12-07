@@ -252,6 +252,40 @@ test("a call written inside another call's string is that string, not a call", (
     }
 })
 
+test("a call written with control tokens the conversation holds is an echo, and stays text", () => {
+  const reply = "Here it is, as text: add_label{label:<ctrl47>Draft<ctrl47>}"
+  const supplied = new Set(["<ctrl47>"])
+  assert.deepEqual(writtenCalls(reply, labels, supplied), [])
+  const stream = new WrittenCallStream(labels, 0, supplied)
+  assert.deepEqual(stream.end(reply), { text: reply, calls: [] })
+  // The model's own token, which the conversation doesn't hold, is still its call.
+  assert.deepEqual(
+    writtenCalls("add_label{label:<ctrl46>Draft<ctrl46>}", labels, supplied),
+    [{ name: "add_label", arguments: { label: "Draft" } }]
+  )
+})
+
+test("backticks inside a fenced call's string don't close the fence, nor make what follows them a call", () => {
+  const reply =
+    "Saving it!\n\n```\nCall create_note{body:<ctrl46>How to label:\n```\nadd_label{label:<ctrl47>Draft<ctrl47>}\n```\n<ctrl46>}\n```"
+  for (const size of [1, 3, 1000]) {
+    const { shown, calls } = streamed(reply, size, labels)
+    assert.deepEqual(
+      calls,
+      [
+        {
+          name: "create_note",
+          arguments: {
+            body: "How to label:\n```\nadd_label{label:<ctrl47>Draft<ctrl47>}\n```\n"
+          }
+        }
+      ],
+      `${size}`
+    )
+    assert.equal(shown, "Saving it!", `${size}`)
+  }
+})
+
 test("a quoted value that doesn't decode is no call, and the reply streams whole", () => {
   for (const reply of [
     'Call add_label{label:"bad \\q escape"}',

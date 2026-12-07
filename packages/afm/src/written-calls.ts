@@ -18,7 +18,9 @@
  * A reply's text is often a call shown on purpose: an example the user asked
  * for, a call quoted or negated ("Do not call refresh{} yet"). So the one
  * signal taken is the model's own call format with its strings between
- * control tokens (`<ctrl46>…<ctrl46>`), which only its call grammar writes.
+ * control tokens (`<ctrl46>…<ctrl46>`), which only its call grammar writes:
+ * tokens the conversation doesn't hold, since text the user or a tool wrote
+ * with them can be echoed.
  * JSON (`{"tool_calls": […]}` included), the format with ordinary quoted
  * strings (`add_label{label:"Draft"}`), and a call with no strings to delimit
  * (`Call refresh{}`) stay text: nothing in them tells an example from a call.
@@ -76,10 +78,15 @@ type Read = { value: unknown; end: number; tokens: number }
 /**
  * A value in the model's own call format, read from `at` to its end: its
  * value, where it ends, and how many of its strings were between control
- * tokens. Undefined where it isn't one (a key or string that
- * doesn't decode included).
+ * tokens the conversation doesn't hold (`supplied`: a token the user or a
+ * tool wrote can be echoed). Undefined where it isn't one (a key or string
+ * that doesn't decode included).
  */
-function readValue(text: string, at: number): Read | undefined {
+function readValue(
+  text: string,
+  at: number,
+  supplied: ReadonlySet<string>
+): Read | undefined {
   let tokens = 0
   const skip = (i: number) => {
     while (i < text.length && /\s/.test(text[i] as string)) i++
@@ -129,7 +136,7 @@ function readValue(text: string, at: number): Read | undefined {
     if (token) {
       const end = text.indexOf(token, i + token.length)
       if (end === -1) return undefined
-      tokens++
+      if (!supplied.has(token)) tokens++
       return {
         value: text.slice(i + token.length, end),
         end: end + token.length
@@ -169,15 +176,24 @@ function fits(call: WrittenCall, tools: ReadonlyMap<string, Tool>): boolean {
  * `push` takes the whole reply so far and gives the text to show now, and the
  * calls once a written call is complete; `end` gives what's left at the
  * reply's end. `from` is where the reply starts in the text (what an earlier
- * step of the same response already read).
+ * step of the same response already read). `supplied` are the control tokens
+ * the conversation holds itself (the user's, a tool's): text the model echoes
+ * with them isn't a call.
  */
 export class WrittenCallStream {
   private shown: number
   private readonly tools: ReadonlyMap<string, Tool>
   private readonly openers: ReadonlyArray<string>
 
-  constructor(tools: ReadonlyArray<Tool>, from = 0) {
+  private readonly supplied: ReadonlySet<string>
+
+  constructor(
+    tools: ReadonlyArray<Tool>,
+    from = 0,
+    supplied: ReadonlySet<string> = new Set()
+  ) {
     this.shown = from
+    this.supplied = supplied
     this.tools = new Map(tools.map((tool) => [tool.name, tool]))
     this.openers = [...this.tools.keys(), "call"]
   }
@@ -192,7 +208,46 @@ export class WrittenCallStream {
 
   /** The calls a complete piece of text writes (a fence's body), where they all fit. */
   private callsIn(text: string): Array<WrittenCall> {
-    return new WrittenCallStream([...this.tools.values()]).end(text).calls
+    return new WrittenCallStream(
+      [...this.tools.values()],
+      0,
+      this.supplied
+    ).end(text).calls
+  }
+
+  /** The model's own call that could start at `i`, a tool's name (with "Call" before it) at a word's start: the tool, and where its arguments' brace opens. */
+  private callAt(
+    text: string,
+    i: number
+  ): { name: string; brace: number } | undefined {
+    if (i > 0 && /[\w-]/.test(text[i - 1] as string)) return undefined
+    const own = /(?:call\b[:\s]*)?([A-Za-z_][\w-]*)\s*\{/iy
+    own.lastIndex = i
+    const match = own.exec(text)
+    return match && this.tools.has(match[1] as string)
+      ? { name: match[1] as string, brace: i + match[0].length - 1 }
+      : undefined
+  }
+
+  /**
+   * Where the fence whose body starts at `from` closes, or -1 where it doesn't
+   * yet. A call in the body is one unit: backticks in its strings (a note
+   * that documents code) don't close the fence.
+   */
+  private fenceEnd(text: string, from: number): number {
+    let i = from
+    while (i < text.length) {
+      if (text.startsWith("```", i)) return i
+      const call = this.callAt(text, i)
+      if (call) {
+        const close = closing(text, call.brace)
+        if (close === -1) return -1
+        i = close + 1
+        continue
+      }
+      i++
+    }
+    return -1
   }
 
   private scan(
@@ -228,41 +283,35 @@ export class WrittenCallStream {
     let i = start
     while (i < text.length) {
       if (text.startsWith("```", i)) {
-        const close = text.indexOf("```", i + 3)
+        // The body starts after the fence's language line (or at once, in a fence on one line).
+        const line = text.indexOf("\n", i + 3)
+        const inline = text.indexOf("```", i + 3)
+        const body =
+          line !== -1 && (inline === -1 || line < inline) ? line + 1 : i + 3
+        const close = this.fenceEnd(text, body)
         if (close === -1) return final ? show(text.length) : show(back(i))
-        const calls = this.callsIn(
-          text.slice(
-            text.indexOf("\n", i) > -1 && text.indexOf("\n", i) < close
-              ? text.indexOf("\n", i) + 1
-              : i + 3,
-            close
-          )
-        )
+        const calls = this.callsIn(text.slice(body, close))
         if (found(calls)) return show(i, calls)
         i = close + 3
         continue
       }
       // The model's own call: a tool's name (with "Call" before it) and its arguments' brace, at a word's start.
-      if (i === 0 || !/[\w-]/.test(text[i - 1] as string)) {
-        const own = /(call\b[:\s]*)?([A-Za-z_][\w-]*)\s*\{/iy
-        own.lastIndex = i
-        const match = own.exec(text)
-        if (match && this.tools.has(match[2] as string)) {
-          const brace = i + match[0].length - 1
-          // Unfinished: it waits, and at the reply's end it's text to the end, nothing in it read as a call.
-          if (closing(text, brace) === -1)
-            return final ? show(text.length) : show(back(i))
-          const read = readValue(text, brace)
-          if (read) {
-            // The signal that it's a call: its strings between control tokens.
-            const calls =
-              isRecord(read.value) && read.tokens > 0
-                ? [{ name: match[2] as string, arguments: read.value }]
-                : []
-            if (found(calls)) return show(i, calls)
-            i = read.end
-            continue
-          }
+      const call = this.callAt(text, i)
+      if (call) {
+        const { name, brace } = call
+        // Unfinished: it waits, and at the reply's end it's text to the end, nothing in it read as a call.
+        if (closing(text, brace) === -1)
+          return final ? show(text.length) : show(back(i))
+        const read = readValue(text, brace, this.supplied)
+        if (read) {
+          // The signal that it's a call: its strings between control tokens.
+          const calls =
+            isRecord(read.value) && read.tokens > 0
+              ? [{ name, arguments: read.value }]
+              : []
+          if (found(calls)) return show(i, calls)
+          i = read.end
+          continue
         }
       }
       const char = text[i]
@@ -296,13 +345,14 @@ export class WrittenCallStream {
 }
 
 /**
- * The tool calls a whole reply writes out as text, where they're unmistakably
- * calls and fit (see the module's notes): the first written call, or the
- * calls of the first list. None for a reply that wrote none.
+ * The tool call a whole reply writes out as text, where it's unmistakably a
+ * call and fits (see the module's notes): the first one. None for a reply
+ * that wrote none.
  */
 export function writtenCalls(
   text: string,
-  tools: ReadonlyArray<Tool>
+  tools: ReadonlyArray<Tool>,
+  supplied: ReadonlySet<string> = new Set()
 ): Array<WrittenCall> {
-  return new WrittenCallStream(tools).end(text).calls
+  return new WrittenCallStream(tools, 0, supplied).end(text).calls
 }

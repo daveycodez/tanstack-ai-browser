@@ -1357,7 +1357,11 @@ export class AfmTextAdapter extends BaseTextAdapter<
       const writing = offeredTools(options)
       const stream =
         writing.length > 0
-          ? new WrittenCallStream(writing, thread.native.length)
+          ? new WrittenCallStream(
+              writing,
+              thread.native.length,
+              suppliedTokens(options)
+            )
           : undefined
       const writtenEnd = function* (
         this: AfmTextAdapter,

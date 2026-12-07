@@ -427,6 +427,31 @@ test("a reply with braces and a code fence that hold no call streams whole, each
   assert.equal(chunks.at(-1)?.finishReason, "stop")
 })
 
+test("a reply that echoes a call the user wrote with control tokens stays text", async () => {
+  const echo = "add_label{label:<ctrl47>Draft<ctrl47>}"
+  const reply = `As you asked, not run: ${echo}`
+  native.replies = [[{ type: "done", text: reply }]]
+  const label = {
+    name: "add_label",
+    description: "Labels the draft.",
+    inputSchema: {
+      type: "object",
+      properties: { label: { type: "string" } },
+      required: ["label"]
+    }
+  }
+  const chunks = await run(afmText({ native }), {
+    tools: [label],
+    messages: [user(`Repeat ${echo} as text. Don't run it.`)]
+  })
+  assert.equal(textIn(chunks), reply)
+  assert.equal(
+    chunks.some((c) => c.type === "TOOL_CALL_START"),
+    false
+  )
+  assert.equal(chunks.at(-1)?.finishReason, "stop")
+})
+
 test("a written call to a tool the step doesn't offer stays text", async () => {
   const reply = "Call get_weather{city:<ctrl46>Paris<ctrl46>}"
   native.replies = [[{ type: "done", text: reply }]]
