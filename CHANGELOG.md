@@ -1,3 +1,18 @@
+## 0.3.13 (2026-12-07)
+
+### 🩹 Fixes
+
+- **prompt-api:** ask whether a reply calls a tool before it streams, so no words come before a call ([e454d81](https://github.com/daveycodez/tanstack-ai-browser/commit/e454d81))
+- **prompt-api:** a reply that opens with a call in a fence under another label is that call ([2eb620a](https://github.com/daveycodez/tanstack-ai-browser/commit/2eb620a))
+- **prompt-api:** a reply the ask chose is text, and the ask leaks nothing ([d42a8fe](https://github.com/daveycodez/tanstack-ai-browser/commit/d42a8fe))
+- **prompt-api:** a reply the ask chose is final: no call format in it is shown or run ([3f33943](https://github.com/daveycodez/tanstack-ai-browser/commit/3f33943))
+- **prompt-api:** a failed reply retry and a call that runs away into whitespace end the step with an error ([046c75e](https://github.com/daveycodez/tanstack-ai-browser/commit/046c75e))
+- **prompt-api:** a step's RUN_ERROR carries its code on the event, so chat() keeps it ([6ef4929](https://github.com/daveycodez/tanstack-ai-browser/commit/6ef4929))
+
+### ❤️ Thank You
+
+- daveycodez
+
 ## 0.3.12 (2026-12-07)
 
 ### 🩹 Fixes
