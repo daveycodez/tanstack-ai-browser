@@ -52,6 +52,7 @@ import type {
   NativeEvent,
   NativeGenerationSchema,
   NativeMessage,
+  NativeSchema,
   NativeUsage,
   UnavailableReason
 } from "./native.js"
@@ -204,6 +205,12 @@ type Thread = {
    * call id, put back in its place once the turn's reply is done.
    */
   handed: Map<string, string>
+  /**
+   * Whether the response under way answers `callSchema`: a call it must make where the framework can't make it.
+   * The response's, not a step's: one that calls a tool first goes on in the step with the result, and its answer
+   * is still the call.
+   */
+  forced?: boolean
 }
 
 /** A native side that changes no session's conversation (see `AfmTextAdapter.able`). */
@@ -238,6 +245,77 @@ const toolCallingModeOf = (options: TextOptions<AfmTextModelOptions>) =>
   options.toolChoice === "required" || typeof options.toolChoice === "object"
     ? ("required" as const)
     : undefined
+
+/**
+ * The schema of a call to one of `tools`: `{ name, arguments }`, the arguments held
+ * to the tool's own schema; with more than one tool, a call to any of them. For a
+ * step that must call a tool where the framework has no tool-calling mode to hold
+ * the model to one (before iOS/macOS 27): its answer is the call, as the Prompt API
+ * and ML Kit adapters force calls. Without it, AFM 2 Core (an iPad Pro, iOS 26)
+ * answered DeckGen's "can you add one?" under `toolChoice: "required"` by asking
+ * which card, 3 times in 3, calling nothing.
+ */
+function callSchema(
+  tools: ReadonlyArray<Tool>
+): NativeGenerationSchema | undefined {
+  if (tools.length === 0) return undefined
+  const definitions: Array<NativeSchema> = []
+  const calls = tools.map((tool, index): NativeSchema => {
+    const args = toNativeSchema(
+      tool.inputSchema ?? { type: "object", properties: {} },
+      tool.name
+    )
+    // Every type of a tool's, nested ones and its definitions included, under a name of the tool's own: the
+    // framework resolves types by name, and two tools' `$defs.Item` (or their `Item.details`) are two types.
+    // References name definitions, which are renamed alike. ("c1_" can't begin a name of "c11_"'s.)
+    const own = (name: string) => `c${index}_${name}`
+    const rename = (schema: NativeSchema): NativeSchema => {
+      switch (schema.kind) {
+        case "reference":
+          return { ...schema, name: own(schema.name) }
+        case "object":
+          return {
+            ...schema,
+            name: own(schema.name),
+            properties: schema.properties.map((p) => ({
+              ...p,
+              schema: rename(p.schema)
+            }))
+          }
+        case "anyOf":
+          return {
+            ...schema,
+            name: own(schema.name),
+            choices: schema.choices.map(rename)
+          }
+        case "array":
+          return { ...schema, items: rename(schema.items) }
+        default:
+          return schema
+      }
+    }
+    definitions.push(...args.definitions.map(rename))
+    return {
+      kind: "object",
+      name: `${tool.name}Call`,
+      properties: [
+        {
+          name: "name",
+          optional: false,
+          schema: { kind: "string", constant: tool.name }
+        },
+        { name: "arguments", optional: false, schema: rename(args.root) }
+      ]
+    }
+  })
+  return {
+    root:
+      calls.length === 1
+        ? (calls[0] as NativeSchema)
+        : { kind: "anyOf", name: "ToolCall", choices: calls },
+    definitions
+  }
+}
 
 /** What a step without notes prompts its session with: its message, or after a tool's results `resultsReplyPrompt`. */
 /** A step under way in a thread, from before its RUN_STARTED (see the adapter's `active`). */
@@ -524,6 +602,9 @@ export class AfmTextAdapter extends BaseTextAdapter<
       }>
     | undefined
 
+  /** The framework's tool-calling modes here (see `forcesCalls`, `switchesModes`), asked once. */
+  private modes: Promise<{ forces: boolean; switches: boolean }> | undefined
+
   /** What the native side can do to a session's conversation, asked once. */
   private able() {
     const trims = typeof this.native.trimTranscript === "function"
@@ -551,6 +632,33 @@ export class AfmTextAdapter extends BaseTextAdapter<
               () => NONE
             )
         : Promise.resolve(NONE))
+  }
+
+  /** The framework's tool-calling modes here, asked once (a step that sets none needs neither answer). */
+  private toolCallingModes() {
+    return (this.modes ??= this.native
+      .availability(
+        this.guardrails ? { guardrails: this.guardrails } : undefined
+      )
+      .then(
+        (answer) => ({
+          // A native side older than `toolCallingModes` sets the mode from iOS/macOS 27, which `editsTranscript` says.
+          forces:
+            answer.toolCallingModes === true || answer.editsTranscript === true,
+          switches: answer.toolCallingModes === true
+        }),
+        () => ({ forces: false, switches: false })
+      ))
+  }
+
+  /** Whether the framework holds the model to calling a tool ("required"): iOS/macOS 27. */
+  private async forcesCalls() {
+    return (await this.toolCallingModes()).forces
+  }
+
+  /** Whether a response waiting for tool results can go on in another tool-calling mode (`submitToolResult`). */
+  private async switchesModes() {
+    return (await this.toolCallingModes()).switches
   }
 
   /** Whether the native side takes entries back out of a session's own conversation (iOS/macOS 27). */
@@ -831,9 +939,13 @@ export class AfmTextAdapter extends BaseTextAdapter<
       tools.map((tool) => [tool.name, tool.description, tool.inputSchema]),
       temperature,
       maximumResponseTokens,
-      // A response keeps the mode it started with: a step with another mode
-      // (required, then auto) can't resume it, and starts a new session.
-      toolCallingModeOf(options),
+      // A response waiting for tool results goes on in the mode of the step that sends them (required, then
+      // auto: `submitToolResult`'s `toolCallingMode`). A native side that can't change it keeps the mode the
+      // response started with, and a step with another mode starts a new session: resumed, a response started
+      // under "required" calls a tool again after every result, and never answers.
+      toolCallingModeOf(options) && !(await this.switchesModes())
+        ? toolCallingModeOf(options)
+        : undefined,
       // A session's guardrails are its model's: other guardrails, another session.
       // None named isn't "default": the host's (serveAfm's) may be permissive.
       this.guardrailsOf(options) ?? "inherited"
@@ -970,6 +1082,16 @@ export class AfmTextAdapter extends BaseTextAdapter<
         toolCallingMode: "required" | "disallowed" | undefined,
         schema?: NativeGenerationSchema
       ) => {
+        // A tool the model must call, where the framework has no mode to make it (before iOS/macOS 27): the
+        // answer is the call itself, held to the offered tools' schemas (see `callSchema`).
+        const call =
+          !schema &&
+          toolCallingMode === "required" &&
+          !(await this.forcesCalls())
+            ? callSchema(offeredTools(options))
+            : undefined
+        thread.forced = !!call
+        schema ??= call
         this.alive(since)
         const queue = new EventQueue()
         thread.turn += 1
@@ -988,7 +1110,8 @@ export class AfmTextAdapter extends BaseTextAdapter<
               sampling: this.samplingOf(options)
             }),
             ...(toolCallingMode && { toolCallingMode }),
-            // The notes' schema stays out of the prompt (see `thinkingSchema`).
+            // The notes' schema stays out of the prompt (see `thinkingSchema`), and a call's: the session's
+            // instructions hold the tools.
             ...(schema && { includeSchemaInPrompt: false })
           },
           ...(schema && { schema })
@@ -1182,6 +1305,7 @@ export class AfmTextAdapter extends BaseTextAdapter<
             this.close(side)
           }
         }
+        const switches = await this.switchesModes()
         for (const [index, result] of step.results.entries()) {
           const callId = result.toolCallId as string
           const output = contentText(result.content)
@@ -1192,7 +1316,11 @@ export class AfmTextAdapter extends BaseTextAdapter<
           await this.native.submitToolResult({
             sessionId: thread.sessionId,
             callId,
-            output: notesAfter ? afterResults(output, after, takes) : output
+            output: notesAfter ? afterResults(output, after, takes) : output,
+            // The response goes on in this step's mode, not the one it started in (see `begin`).
+            ...(switches && {
+              toolCallingMode: toolCallingModeOf(options) ?? "allowed"
+            })
           })
         }
       } else if (!thinking) {
@@ -1476,6 +1604,28 @@ export class AfmTextAdapter extends BaseTextAdapter<
             finishReason: "tool_calls",
             ...(usage && { usage })
           }
+          return
+        } else if (event.type === "done" && thread.forced) {
+          // A call the step had to make, as the schema's answer: the step's call. The session holds it as a
+          // structured answer, not a call: it ends, and the step with the call's result starts a new one, which
+          // holds it as a call.
+          thread.queue = undefined
+          thread.forced = false
+          this.queues.delete(thread.sessionId)
+          let call: WrittenCall
+          try {
+            const answer = JSON.parse(event.text) as Partial<WrittenCall>
+            call = {
+              name: String(answer.name),
+              arguments: answer.arguments ?? {}
+            }
+          } catch (error) {
+            throw new Error(
+              `The model's call (toolChoice "required") wasn't JSON: ${event.text}`,
+              { cause: error }
+            )
+          }
+          yield* endsHere([call], event.usage, "")
           return
         } else if (event.type === "done") {
           // Any of the response not sent as deltas.
