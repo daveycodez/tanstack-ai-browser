@@ -1105,6 +1105,63 @@ test("a schema that allows other keys keeps them, and the call is the model's te
   assert.equal(repaired, false)
 })
 
+test("a tool that declares no arguments gets {} whatever the call wrote: Gemini Nano's made-up card", () => {
+  const made = { cardName: "Brainstorm", cardQuantity: 1 }
+  for (const inputSchema of [
+    { type: "object", properties: {} },
+    { type: "object", properties: {}, additionalProperties: false },
+    { type: "object", properties: {}, required: [], description: "" }
+  ]) {
+    const mutate = { name: "mutateDeckCards", description: "", inputSchema }
+    for (const pieces of [
+      [fence("mutateDeckCards", made)],
+      [fence("mutateDeckCards", made).slice(0, -4)],
+      [fence("mutateDeckCards", ["Lightning Bolt"])]
+    ]) {
+      const { call, repaired } = readWith([mutate], pieces)
+      assert.deepEqual(
+        call,
+        { name: "mutateDeckCards", arguments: {} },
+        JSON.stringify(inputSchema)
+      )
+      assert.equal(repaired, true)
+    }
+    const { call, repaired } = readWith(
+      [mutate],
+      [fence("mutateDeckCards", {})]
+    )
+    assert.deepEqual(call?.arguments, {})
+    assert.equal(repaired, false)
+  }
+})
+
+test("a schema that may declare keys some other way, or no schema at all, keeps the call's keys", () => {
+  for (const inputSchema of [
+    {
+      type: "object",
+      properties: {},
+      additionalProperties: { type: "string" }
+    },
+    { type: "object", patternProperties: { "^card": { type: "string" } } },
+    {
+      type: "object",
+      properties: {},
+      anyOf: [{ properties: { cardName: { type: "string" } } }]
+    },
+    { type: "object", properties: {}, required: ["cardName"] },
+    { $ref: "#/$defs/card", $defs: { card: { type: "object" } } },
+    undefined
+  ]) {
+    const tool = { name: "mutateDeckCards", description: "", inputSchema }
+    assert.deepEqual(
+      readWith([tool], [fence("mutateDeckCards", { cardName: "Brainstorm" })])
+        .call?.arguments,
+      { cardName: "Brainstorm" },
+      JSON.stringify(inputSchema)
+    )
+  }
+})
+
 test("a call with only declared keys is as written", () => {
   const { call, repaired } = readWith(
     [editCards],

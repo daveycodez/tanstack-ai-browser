@@ -46,12 +46,22 @@ type Schema = {
  * `edits`, and the schema's check then refused the whole call. Any other key
  * the schema doesn't allow stays, for that check to report: a misspelled
  * optional argument dropped would be a valid call that does something else.
+ *
+ * A tool that takes no arguments (`noArguments`) gets `{}`, whatever the call
+ * wrote: there is nothing to misspell, so nothing dropped can make it another
+ * call. Gemini Nano (Chrome) wrote `{"cardName":"Brainstorm","cardQuantity":1}`
+ * for a tool whose schema is `{ type: "object", properties: {} }`, and kept,
+ * the made-up card went back in its history and its next turn talked about it.
  * `dropped` says whether a key went.
  */
 export function declaredArguments(
   tool: Pick<Tool, "inputSchema"> | undefined,
   args: unknown
 ): { args: unknown; dropped: boolean } {
+  if (noArguments(tool?.inputSchema))
+    return isObject(args) && Object.keys(args).length === 0
+      ? { args, dropped: false }
+      : { args: {}, dropped: true }
   const schema = (tool?.inputSchema ?? {}) as Schema & Record<string, unknown>
   if (schema.additionalProperties !== false || !isObject(args))
     return { args, dropped: false }
@@ -78,6 +88,41 @@ export function declaredArguments(
     args: kept,
     dropped: Object.keys(kept).length !== Object.keys(args).length
   }
+}
+
+/** Keywords a schema that takes no arguments may still have: none of them declares a key. */
+const NO_ARGUMENT_KEYWORDS = new Set([
+  "type",
+  "properties",
+  "required",
+  "additionalProperties",
+  "title",
+  "description",
+  "$schema",
+  "$id",
+  "$comment"
+])
+
+/**
+ * Whether an input schema declares no arguments at all: an object with no
+ * `properties` keys, nothing required, and other keys allowed or not
+ * (`additionalProperties` true, false or left out). A schema with anything
+ * else, `patternProperties`, an `additionalProperties` schema, `anyOf` or a
+ * `$ref`, may declare keys some other way, and isn't one.
+ */
+function noArguments(schema: unknown): boolean {
+  if (!isObject(schema)) return false
+  const { type, properties, required, additionalProperties } = schema
+  return (
+    Object.keys(schema).every((key) => NO_ARGUMENT_KEYWORDS.has(key)) &&
+    (type === undefined || type === "object") &&
+    (properties === undefined ||
+      (isObject(properties) && Object.keys(properties).length === 0)) &&
+    (required === undefined ||
+      (Array.isArray(required) && required.length === 0)) &&
+    (additionalProperties === undefined ||
+      typeof additionalProperties === "boolean")
+  )
 }
 
 /** A key as a JSON Pointer token, URI-encoded, as the schema check writes an issue's location. */
