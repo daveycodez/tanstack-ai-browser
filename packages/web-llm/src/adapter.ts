@@ -20,6 +20,7 @@ import { engineFor } from "./client.js"
 import type { Availability, DownloadProgressCallback, EngineSlot, LoadSettings } from "./client.js"
 import { THINKING_SWITCH, WEB_LLM_MODEL_INPUT, WEB_LLM_MODEL_REASONING } from "./catalog.js"
 import type { WebLlmChatModel } from "./catalog.js"
+import { streamedCall } from "./streamed-call.js"
 import { toolCallFence, toolCallReader, toolResultFence, toolResultLine, toolSystemPrompt } from "./tools.js"
 import type { ParsedToolCall } from "./tools.js"
 import { thinkingSplitter } from "./thinking.js"
@@ -95,7 +96,7 @@ function toResponseFormat(format: unknown): ResponseFormat {
 }
 
 /**
-/** Marks a request whose tools are in its system prompt: the client reads calls out of its reply. */
+/** Marks a request whose tools are in its system prompt, with their names: the client reads calls out of its reply. */
 const PROMPT_TOOLS = Symbol("promptTools")
 
 /** A Chat Completions message, as the base adapter writes it. */
@@ -178,19 +179,40 @@ type Chunk = { choices?: Array<{ index?: number; delta?: Record<string, unknown>
 
 /**
  * A streamed reply with its tool call read out of the text: the text
- * around it as content, then the call as an OpenAI `tool_calls` delta, which
- * ends the reply (`interrupt` stops the generation; later text is dropped).
+ * around it as content, then the call as OpenAI `tool_calls` deltas, which
+ * end the reply (`interrupt` stops the generation; later text is dropped).
+ * A call written as the prompt asks, `{"name": …, "arguments": {…}}`, to one
+ * of `names`, goes out as it's written: its name once its arguments begin,
+ * then their text piece by piece (an app can show a tool's input while it's
+ * generated). Any other call goes out whole once its fence closes.
  */
-async function* withToolCalls(stream: AsyncIterable<Chunk>, interrupt: () => void): AsyncIterable<Chunk> {
+async function* withToolCalls(stream: AsyncIterable<Chunk>, interrupt: () => void, names: ReadonlySet<string>): AsyncIterable<Chunk> {
   const reader = toolCallReader()
+  const streaming = streamedCall(names)
+  // The streamed call's id, once its name has gone out.
+  let id: string | undefined
   const choice = (chunk: Chunk, delta: Record<string, unknown>, finish: string | null = null): Chunk => ({
     ...chunk,
     choices: [{ index: 0, delta, finish_reason: finish }]
   })
-  /** A call as an OpenAI `tool_calls` delta, ending the reply. */
+  /** The streamed call's name once its arguments begin, then each new piece of their text. */
+  const streamedChunks = function* (chunk: Chunk): Generator<Chunk> {
+    const body = reader.body
+    if (body === undefined) return
+    const { start, delta } = streaming.push(body)
+    if (start !== undefined) {
+      id = `call_${Date.now().toString(36)}`
+      yield choice(chunk, { tool_calls: [{ index: 0, id, type: "function", function: { name: start, arguments: "" } }] })
+    }
+    if (id && delta) yield choice(chunk, { tool_calls: [{ index: 0, function: { arguments: delta } }] })
+  }
+  /** A call as an OpenAI `tool_calls` delta (the streamed one has gone out already), ending the reply. */
   const callChunks = function* (chunk: Chunk, call: ParsedToolCall): Generator<Chunk> {
-    const toolCall = { index: 0, id: `call_${Date.now().toString(36)}`, type: "function", function: { name: call.name, arguments: JSON.stringify(call.arguments ?? {}) } }
-    yield choice(chunk, { tool_calls: [toolCall] })
+    yield* streamedChunks(chunk)
+    if (id === undefined) {
+      const toolCall = { index: 0, id: `call_${Date.now().toString(36)}`, type: "function", function: { name: call.name, arguments: JSON.stringify(call.arguments ?? {}) } }
+      yield choice(chunk, { tool_calls: [toolCall] })
+    }
     yield choice(chunk, {}, "tool_calls")
   }
   for await (const chunk of stream) {
@@ -215,6 +237,7 @@ async function* withToolCalls(stream: AsyncIterable<Chunk>, interrupt: () => voi
         yield* callChunks(chunk, call)
         continue
       }
+      yield* streamedChunks(chunk)
     }
     if (first?.finish_reason) {
       const rest = reader.end()
@@ -294,7 +317,7 @@ function clientFor(
       const result = await chatEngine.guard(engine, engine.chat.completions.create(request))
       if (!request.stream) return result
       const split = withThinking(chatEngine.guardStream(engine, result as AsyncIterable<Chunk>))
-      const stream = promptTools ? withToolCalls(split, interrupt) : split
+      const stream = promptTools ? withToolCalls(split, interrupt, new Set((body as Record<symbol, unknown>)[PROMPT_TOOLS] as Array<string>)) : split
       streaming = true
       return (async function* () {
         try {
@@ -421,7 +444,7 @@ export class WebLlmTextAdapter<TModel extends WebLlmModel> extends OpenAIBaseCha
     }
     if (tools.length === 0) return request
     const messages = withPromptTools(request.messages as unknown as Array<RequestMessage>, tools)
-    return Object.assign(request, { messages, [PROMPT_TOOLS]: true }) as typeof request
+    return Object.assign(request, { messages, [PROMPT_TOOLS]: tools.map((tool) => tool.name) }) as typeof request
   }
 
   /**

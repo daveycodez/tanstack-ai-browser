@@ -244,6 +244,26 @@ test("a tool call becomes TOOL_CALL events, stops the worker, and finishes with 
   assert.ok(lastWorker().posted.some((r) => r.type === "interrupt"))
 })
 
+test("a call written as JSON streams its arguments as they're written: the text ends, then one TOOL_CALL_START and a TOOL_CALL_ARGS a piece", async () => {
+  const call = '{"name": "smallTalk", "arguments": {"reply": "Hello there, \\"friend\\" {not a brace}!"}}'
+  FakeWorker.reply = (worker) =>
+    worker.stream(["Hi! ", "<tool_call>", ...(call.match(/[\s\S]{1,3}/g) ?? []), "</tool_call>", " ignored"])
+  const chunks = await run({ tools: [{ name: "smallTalk", description: "" }] })
+  const types = chunks.map((c) => c.type)
+  const first = types.indexOf("TOOL_CALL_START")
+  assert.equal(types[first - 1], "TEXT_MESSAGE_END")
+  assert.equal(types.filter((t) => t === "TEXT_MESSAGE_END").length, 1)
+  assert.equal(types.filter((t) => t === "TOOL_CALL_START").length, 1)
+  assert.deepEqual(types.slice(-2), ["TOOL_CALL_END", "RUN_FINISHED"])
+  const deltas = chunks.filter((c) => c.type === "TOOL_CALL_ARGS").map((c) => (c as Chunk).delta)
+  assert.ok(deltas.length > 5, `${deltas.length} pieces`)
+  assert.equal(deltas.join(""), '{"reply": "Hello there, \\"friend\\" {not a brace}!"}')
+  const end = chunks.find((c) => c.type === "TOOL_CALL_END") as Chunk
+  assert.equal(end.toolCallId, (chunks[first] as Chunk).toolCallId)
+  assert.deepEqual(end.input, { reply: 'Hello there, "friend" {not a brace}!' })
+  assert.equal((chunks.at(-1) as Chunk).finishReason, "tool_calls")
+})
+
 test("thinking between <think> tags comes back as REASONING events, then the answer as text", async () => {
   FakeWorker.reply = (worker) => worker.stream(["<think>", "Let me ", "check.", "</think>", "\n\nHi!"])
   const chunks = await run()

@@ -2130,6 +2130,51 @@ test("toolChoice required: a call to any of the tools, held to their schemas; th
   assert.equal(control.prompts[1].options.responseConstraint, callDecision)
 })
 
+test("a call held to the tools' schemas goes out as it's written: its name once its arguments begin, then their text piece by piece", async () => {
+  const adapter = promptApiText("text")
+  const json =
+    '{"name": "get_weather", "arguments": {"city": "Saint-Étienne-du-Rouvray"}}'
+  control.answers = [json.match(/[\s\S]{1,4}/g) ?? []]
+  const chunks = await step(
+    adapter,
+    [{ role: "user", content: "Weather in Saint-Étienne-du-Rouvray?" }],
+    { tools: [weather, clock], toolChoice: "required" }
+  )
+  const types = typesOf(chunks).filter((type) => type.startsWith("TOOL_CALL"))
+  assert.equal(types[0], "TOOL_CALL_START")
+  assert.equal(types.at(-1), "TOOL_CALL_END")
+  assert.equal(types.filter((type) => type === "TOOL_CALL_START").length, 1)
+  const deltas = chunks.flatMap((c) =>
+    c.type === "TOOL_CALL_ARGS" ? [c.delta] : []
+  )
+  assert.ok(deltas.length > 3, `${deltas.length} pieces`)
+  assert.equal(deltas.join(""), '{"city": "Saint-Étienne-du-Rouvray"}')
+  const start = chunks.find((c) => c.type === "TOOL_CALL_START")
+  const end = chunks.find((c) => c.type === "TOOL_CALL_END")
+  assert.equal(start?.toolCallName, "get_weather")
+  assert.equal(end?.toolCallId, start?.toolCallId)
+  assert.deepEqual(end?.input, { city: "Saint-Étienne-du-Rouvray" })
+})
+
+test("a held call whose arguments come before its name goes out whole at its end", async () => {
+  const adapter = promptApiText("text")
+  const json = '{"arguments": {"city": "Paris"}, "name": "get_weather"}'
+  control.answers = [json.match(/[\s\S]{1,4}/g) ?? []]
+  const chunks = await step(
+    adapter,
+    [{ role: "user", content: "Weather in Paris?" }],
+    { tools: [weather, clock], toolChoice: "required" }
+  )
+  assert.deepEqual(
+    typesOf(chunks).filter((type) => type.startsWith("TOOL_CALL")),
+    ["TOOL_CALL_START", "TOOL_CALL_ARGS", "TOOL_CALL_END"]
+  )
+  assert.equal(
+    chunks.find((c) => c.type === "TOOL_CALL_ARGS")?.delta,
+    '{"city":"Paris"}'
+  )
+})
+
 test("asked whether to call, a model that calls a tool: the reply is a call to any of the tools, held to their schemas, with no words before it", async () => {
   control.decisions = ["call a tool"]
   control.answers = [['{"name": "clock", "arguments": {}}']]

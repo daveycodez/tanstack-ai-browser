@@ -258,6 +258,8 @@ export function toolCallReader() {
   let call: ParsedToolCall | undefined
   // Text after the call, in the piece that closed it.
   let trailing = ""
+  // The body of the fence the call was read from (between its delimiters).
+  let callBody: string | undefined
 
   const read = (): string => {
     let shown = ""
@@ -284,6 +286,7 @@ export function toolCallReader() {
       if (close === -1) return shown
       const fence = buffer.slice(0, close + start.end.length)
       call = parseToolCall(start.python ? fence : fence.slice(start.start.length, close))
+      if (call && !start.python) callBody = fence.slice(start.start.length, close)
       buffer = buffer.slice(fence.length)
       start = undefined
       if (call) trailing = buffer
@@ -295,6 +298,14 @@ export function toolCallReader() {
   return {
     get call() {
       return call
+    },
+    /**
+     * The text so far between a call's delimiters (not a Python-style call's), while its fence is open, and
+     * after it closed with the call: where a call written as JSON streams its arguments from.
+     */
+    get body() {
+      if (call) return callBody
+      return start && !start.python ? buffer.slice(start.start.length) : undefined
     },
     /** Text that came after the call: shown after it. */
     get trailing() {
@@ -310,6 +321,7 @@ export function toolCallReader() {
       if (start && !start.python) {
         const parsed = parseToolCall(buffer.slice(start.start.length))
         if (parsed) {
+          callBody = buffer.slice(start.start.length)
           call = parsed
           buffer = ""
           return ""

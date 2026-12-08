@@ -24,6 +24,7 @@ import type { Sampling, TransformersJsChatModel, TransformersJsModelReasoningByN
 import type { Device, Dtype, DtypeByFile, GenerationOptions, GenerationSettings, LoadSettings } from "./protocol.js"
 import { thinkingSplitter } from "./thinking.js"
 import type { Piece } from "./thinking.js"
+import { streamedCall } from "./streamed-call.js"
 import { toolCallReader } from "./tool-calls.js"
 
 export type TransformersJsConfig = {
@@ -226,7 +227,14 @@ export class TransformersJsTextAdapter<TModel extends string> extends BaseTextAd
       const card = (enableThinking && meta?.thinkingSampling) || meta?.sampling
       const generation = generationOptions(options.modelOptions, card, enableThinking === true)
       // Without tools, the reply is all text: nothing is read as a call.
-      const reader = tools.length > 0 ? toolCallReader(new Set(tools.map((tool) => tool.name))) : undefined
+      const names = new Set(tools.map((tool) => tool.name))
+      const reader = tools.length > 0 ? toolCallReader(names) : undefined
+      // A call written as JSON (`{"name": …, "arguments": {…}}`) goes out as it's written: its name once its
+      // arguments begin, then their text piece by piece (an app can show a tool's input while it's generated).
+      // Other formats go out whole once the call closes.
+      const streaming = streamedCall(names)
+      let streamedId: string | undefined
+      let streamedArgs = ""
       const splitter = thinkingSplitter()
       const reasoningId = nextId("reasoning")
       let reasoningOpen = false
@@ -244,6 +252,22 @@ export class TransformersJsTextAdapter<TModel extends string> extends BaseTextAd
         text += delta
         yield { type: EventType.TEXT_MESSAGE_CONTENT, messageId, delta, content: text, model, timestamp: timestamp() }
       }
+      /** The streamed call's start once its arguments begin (the text before it ended), then each piece of them. */
+      const streamedEvents = function* (): Generator<AdapterYieldChunk> {
+        const body = reader?.body
+        if (body === undefined) return
+        const { start, delta } = streaming.push(body)
+        if (start !== undefined) {
+          yield* closeReasoning()
+          if (text) yield { type: EventType.TEXT_MESSAGE_END, messageId, model, timestamp: timestamp() }
+          streamedId = nextId("call")
+          yield { type: EventType.TOOL_CALL_START, toolCallId: streamedId, toolCallName: start, parentMessageId: messageId, index: 0, model, timestamp: timestamp() }
+        }
+        if (streamedId !== undefined && delta) {
+          streamedArgs += delta
+          yield { type: EventType.TOOL_CALL_ARGS, toolCallId: streamedId, delta, args: streamedArgs, model, timestamp: timestamp() }
+        }
+      }
       /** Thinking as reasoning events; the answer through the tool-call reader. */
       const pieceEvents = function* (pieces: Array<Piece>): Generator<AdapterYieldChunk> {
         for (const { thinking, text: delta } of pieces) {
@@ -254,6 +278,7 @@ export class TransformersJsTextAdapter<TModel extends string> extends BaseTextAd
               continue
             }
             yield* textEvents(reader.push(delta))
+            yield* streamedEvents()
             // The first call ends the reply: the worker stops, and later text is dropped.
             if (reader.call) client.interrupt()
             continue
@@ -286,12 +311,13 @@ export class TransformersJsTextAdapter<TModel extends string> extends BaseTextAd
       yield* pieceEvents(splitter.end())
       yield* closeReasoning()
       yield* textEvents(reader?.end() ?? "")
-      if (text) yield { type: EventType.TEXT_MESSAGE_END, messageId, model, timestamp: timestamp() }
+      // (A streamed call ended the text when it began.)
+      if (text && streamedId === undefined) yield { type: EventType.TEXT_MESSAGE_END, messageId, model, timestamp: timestamp() }
       const call = reader?.call
       if (call) {
-        const toolCallId = nextId("call")
+        const toolCallId = streamedId ?? nextId("call")
         const args = JSON.stringify(call.arguments)
-        yield {
+        if (streamedId === undefined) yield {
           type: EventType.TOOL_CALL_START,
           toolCallId,
           toolCallName: call.name,
@@ -300,7 +326,7 @@ export class TransformersJsTextAdapter<TModel extends string> extends BaseTextAd
           model,
           timestamp: timestamp()
         }
-        yield { type: EventType.TOOL_CALL_ARGS, toolCallId, delta: args, args, model, timestamp: timestamp() }
+        if (streamedId === undefined) yield { type: EventType.TOOL_CALL_ARGS, toolCallId, delta: args, args, model, timestamp: timestamp() }
         yield {
           type: EventType.TOOL_CALL_END,
           toolCallId,

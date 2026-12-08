@@ -381,6 +381,33 @@ test("the turn's thinking goes back as TanStack replays it: another model's once
   assert.doesNotMatch(JSON.stringify(messages), /OPAQUE/)
 })
 
+test("a call written as the prompt asks streams its arguments as they're written: one TOOL_CALL_START, then a TOOL_CALL_ARGS a piece", async () => {
+  const tools = [{ name: "smallTalk", description: "", inputSchema: { type: "object", properties: { reply: { type: "string" } } } }]
+  const reply = 'Hi! ```tool_call\n{"name": "smallTalk", "arguments": {"reply": "Hello there, \\"friend\\" {not a brace}!"}}\n``` later'
+  control.chunks = [...(reply.match(/[\s\S]{1,3}/g) ?? []).map((content) => delta({ content })), delta({}, "stop")]
+  const { events } = await run(webLlmText(MODEL), { tools, messages: [{ role: "user", content: "Hi" }] })
+  const calls = events.filter((e) => String(e.type).startsWith("TOOL_CALL"))
+  assert.equal(calls[0]?.type, "TOOL_CALL_START")
+  assert.equal(calls.filter((e) => e.type === "TOOL_CALL_START").length, 1)
+  assert.equal(calls.at(-1)?.type, "TOOL_CALL_END")
+  const deltas = calls.filter((e) => e.type === "TOOL_CALL_ARGS").map((e) => e.delta)
+  assert.ok(deltas.length > 5, `${deltas.length} pieces`)
+  assert.equal(deltas.join(""), '{"reply": "Hello there, \\"friend\\" {not a brace}!"}')
+  assert.deepEqual(calls.at(-1)?.input, { reply: 'Hello there, "friend" {not a brace}!' })
+  assert.equal(events.filter((e) => e.type === "TEXT_MESSAGE_CONTENT").map((e) => e.delta).join(""), "Hi! ")
+  assert.equal((events.at(-1) as Chunk).finishReason, "tool_calls")
+})
+
+test("a call whose arguments come before its name goes out whole once its fence closes", async () => {
+  const tools = [{ name: "smallTalk", description: "", inputSchema: { type: "object", properties: { reply: { type: "string" } } } }]
+  const reply = '```tool_call\n{"arguments": {"reply": "Hello"}, "name": "smallTalk"}\n```'
+  control.chunks = [...(reply.match(/[\s\S]{1,3}/g) ?? []).map((content) => delta({ content })), delta({}, "stop")]
+  const { events } = await run(webLlmText(MODEL), { tools, messages: [{ role: "user", content: "Hi" }] })
+  const args = events.filter((e) => e.type === "TOOL_CALL_ARGS").map((e) => e.delta)
+  assert.deepEqual(args, ['{"reply":"Hello"}'])
+  assert.deepEqual(events.find((e) => e.type === "TOOL_CALL_END")?.input, { reply: "Hello" })
+})
+
 test("a fence the reply leaves open is the call if it holds a whole one", async () => {
   const tools = [{ name: "get_weather", description: "Weather", inputSchema: { type: "object", properties: { city: { type: "string" } } } }]
   control.chunks = [delta({ role: "assistant", content: '```tool_call\n{"name": "get_weather", "arguments": {"city": "Oslo"}}' }), delta({}, "stop")]
