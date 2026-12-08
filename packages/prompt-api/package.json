@@ -58,5 +58,8 @@
   "devDependencies": {
     "@tanstack/ai": "1.11.0",
     "esbuild": "0.28.2"
+  },
+  "dependencies": {
+    "@tanstack-ai-browser/shared": "workspace:*"
   }
 }

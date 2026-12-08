@@ -96,5 +96,8 @@
     "@tanstack/ai": "1.11.0",
     "electron": "^45.6.0",
     "node-api-headers": "1.9.0"
+  },
+  "dependencies": {
+    "@tanstack-ai-browser/shared": "workspace:*"
   }
 }

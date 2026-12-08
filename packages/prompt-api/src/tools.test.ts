@@ -1028,16 +1028,16 @@ test("schema keywords copied into the arguments go too", () => {
 const fence = (name: string, args: unknown) =>
   `\`\`\`tool_call\n${JSON.stringify({ name, arguments: args })}\n\`\`\``
 
-test("a key named like a schema keyword but not a copy of the schema's stays, for the schema's check to report", () => {
+test("a key named like a schema keyword but not a copy of the schema's goes too: the schema doesn't declare it", () => {
   const { call, repaired } = readWith(
     [editCards],
     [fence("edit_cards", { edits, required: ["cards"] })]
   )
-  assert.deepEqual(call?.arguments, { edits, required: ["cards"] })
-  assert.equal(repaired, false)
+  assert.deepEqual(call?.arguments, { edits })
+  assert.equal(repaired, true)
 })
 
-test("a misspelled optional argument stays: dropped, the call would be valid and do something else", () => {
+test("a misspelled optional argument becomes the property it clearly means", () => {
   const listEvents = {
     name: "list_events",
     description: "",
@@ -1052,8 +1052,8 @@ test("a misspelled optional argument stays: dropped, the call would be valid and
     [fence("list_events", { calendar_id: "work" }).slice(0, -4)]
   ]) {
     const { call, repaired } = readWith([listEvents], pieces)
-    assert.deepEqual(call?.arguments, { calendar_id: "work" })
-    assert.equal(repaired, false)
+    assert.deepEqual(call?.arguments, { calendarId: "work" })
+    assert.equal(repaired, true)
   }
 })
 
@@ -1143,7 +1143,7 @@ test("a tool that declares no arguments and closes its schema gets {}; an open o
   }
 })
 
-test("at every level a schema closes, an object that declares no keys loses them all and a copy of its own keyword goes; any other key stays", () => {
+test("at every level a schema closes, a near-miss key is renamed and any other undeclared key goes", () => {
   const empty = {
     type: "object",
     properties: {},
@@ -1195,8 +1195,8 @@ test("at every level a schema closes, an object that declares no keys loses them
     call: {
       name: "save_deck",
       arguments: {
-        // A copy of the card schema's "required" goes; a card's made-up count stays, for chat() to refuse.
-        cards: [{ name: "Opt" }, { name: "Duress", count: 2 }],
+        // A copy of the card schema's "required" goes, and so does a card's made-up count.
+        cards: [{ name: "Opt" }, { name: "Duress" }],
         pair: [{}],
         tuple: ["main", {}],
         // notes doesn't close: its keys stay.
@@ -1204,9 +1204,7 @@ test("at every level a schema closes, an object that declares no keys loses them
         boards: { side: {} },
         meta: {},
         options: {},
-        tag_main: {},
-        // The top level declares keys: a misspelled one stays, for chat() to refuse.
-        baord: "sideboard"
+        tag_main: {}
       }
     },
     repaired: true
@@ -1270,6 +1268,41 @@ test("anyOf, oneOf and $ref aren't read into: which branch a value takes isn't k
   }
 })
 
+test("a call's arguments are repaired for a closed schema: near-misses renamed, other undeclared keys gone", () => {
+  const addCard = {
+    name: "add_card",
+    description: "",
+    inputSchema: {
+      type: "object",
+      properties: {
+        cardName: { type: "string" },
+        board: { type: "string" },
+        deckId: { type: "string" },
+        deckIds: { type: "array", items: { type: "string" } },
+        quantity: { type: "integer" }
+      },
+      additionalProperties: false
+    } as JSONSchema
+  }
+  // card_name and baord are near-misses; color is made up; deck_idz is one edit from deckId and deckIds; quantitiy's
+  // property is already set.
+  const written = {
+    card_name: "Opt",
+    baord: "sideboard",
+    color: "blue",
+    deck_idz: "d1",
+    quantity: 1,
+    quantitiy: 2
+  }
+  assert.deepEqual(readWith([addCard], [fence("add_card", written)]), {
+    call: {
+      name: "add_card",
+      arguments: { cardName: "Opt", board: "sideboard", quantity: 1 }
+    },
+    repaired: true
+  })
+})
+
 test("a call with only declared keys is as written", () => {
   const { call, repaired } = readWith(
     [editCards],
@@ -1314,7 +1347,7 @@ test("a copy of the schema is dropped whatever order its keys are in; arrays kee
       [listEvents],
       [fence("list_events", { ...args, required: ["limit", "calendarId"] })]
     ).call?.arguments,
-    { ...args, required: ["limit", "calendarId"] }
+    args
   )
 })
 

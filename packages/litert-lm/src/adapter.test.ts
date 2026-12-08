@@ -3,15 +3,29 @@ import { beforeEach, test } from "node:test"
 
 import { chat } from "@tanstack/ai"
 import type { TextOptions } from "@tanstack/ai"
-import type { ConversationConfig, EngineSettings, Message, MessageLike } from "@litert-lm/core"
+import type {
+  ConversationConfig,
+  EngineSettings,
+  Message,
+  MessageLike
+} from "@litert-lm/core"
 
 import { litertLmText, modelInput } from "./adapter.js"
-import type { LiteRtLmRuntime, RuntimeConversation, RuntimeEngine } from "./runtime.js"
+import type {
+  LiteRtLmRuntime,
+  RuntimeConversation,
+  RuntimeEngine
+} from "./runtime.js"
 
 type Chunk = { type: string; [key: string]: unknown }
 
 const noop = () => undefined
-const logger = { request: noop, provider: noop, errors: noop, warn: noop } as unknown as TextOptions["logger"]
+const logger = {
+  request: noop,
+  provider: noop,
+  errors: noop,
+  warn: noop
+} as unknown as TextOptions["logger"]
 
 const GEMMA = "litert-community/gemma-4-E2B-it-litert-lm"
 const RAON = "KRAFTON/Raon-1-nano-litert-lm"
@@ -46,7 +60,10 @@ class FakeConversation implements RuntimeConversation {
   }
   async getBenchmarkInfo() {
     await this.counting
-    return { lastPrefillTokenCount: this.counts.read, lastDecodeTokenCount: this.counts.written }
+    return {
+      lastPrefillTokenCount: this.counts.read,
+      lastDecodeTokenCount: this.counts.written
+    }
   }
   async delete() {
     this.deleted++
@@ -79,9 +96,21 @@ class FakeRuntime implements LiteRtLmRuntime {
       const record = { settings, deleted: 0 }
       this.engines.push(record)
       return {
-        settings: { mainExecutorSettings: { maxNumTokens: settings.mainExecutorSettings?.maxNumTokens ?? 4096 } },
+        settings: {
+          mainExecutorSettings: {
+            maxNumTokens: settings.mainExecutorSettings?.maxNumTokens ?? 4096
+          }
+        },
         createConversation: async (config) => {
-          const conversation = new FakeConversation(config, this.replies.shift() ?? [{ role: "assistant", content: [{ type: "text", text: "ok" }] }], this.counts, this.hold, this.counting)
+          const conversation = new FakeConversation(
+            config,
+            this.replies.shift() ?? [
+              { role: "assistant", content: [{ type: "text", text: "ok" }] }
+            ],
+            this.counts,
+            this.hold,
+            this.counting
+          )
           this.conversations.push(conversation)
           return conversation
         },
@@ -91,7 +120,10 @@ class FakeRuntime implements LiteRtLmRuntime {
       }
     }
   }
-  async resolveModel(given: string | { url: string; accessToken?: string }, options?: { backend?: number; signal?: AbortSignal }) {
+  async resolveModel(
+    given: string | { url: string; accessToken?: string },
+    options?: { backend?: number; signal?: AbortSignal }
+  ) {
     const model = typeof given === "string" ? given : given.url
     this.resolved.push(model)
     this.asked.push({ model: given, backend: options?.backend })
@@ -99,10 +131,23 @@ class FakeRuntime implements LiteRtLmRuntime {
       const signal = options?.signal
       await Promise.race([
         this.resolving,
-        new Promise<never>((_, reject) => signal?.addEventListener("abort", () => reject(signal.reason ?? new Error("aborted")), { once: true }))
+        new Promise<never>((_, reject) =>
+          signal?.addEventListener(
+            "abort",
+            () => reject(signal.reason ?? new Error("aborted")),
+            { once: true }
+          )
+        )
       ])
     }
-    return { model: model.startsWith("hf://") ? { url: `https://huggingface.co/${model.slice(5)}/resolve/abc123/model.litertlm`, size: 100 } : model }
+    return {
+      model: model.startsWith("hf://")
+        ? {
+            url: `https://huggingface.co/${model.slice(5)}/resolve/abc123/model.litertlm`,
+            size: 100
+          }
+        : model
+    }
   }
   async loadLiteRtLm(path: string) {
     this.loaded.push(path)
@@ -114,52 +159,102 @@ beforeEach(() => {
   runtime = new FakeRuntime()
 })
 
-const text = (...pieces: Array<string>): Array<Message> => pieces.map((piece) => ({ role: "assistant", content: [{ type: "text", text: piece }] }))
+const text = (...pieces: Array<string>): Array<Message> =>
+  pieces.map((piece) => ({
+    role: "assistant",
+    content: [{ type: "text", text: piece }]
+  }))
 const user = (content: string) => ({ role: "user", content })
 const weather = {
   name: "get_weather",
   description: "Weather for a city",
-  inputSchema: { type: "object", properties: { city: { type: "string" } }, required: ["city"] }
+  inputSchema: {
+    type: "object",
+    properties: { city: { type: "string" } },
+    required: ["city"]
+  }
 }
 
-async function stream(model: string, options: Record<string, unknown>, config: Record<string, unknown> = {}) {
+async function stream(
+  model: string,
+  options: Record<string, unknown>,
+  config: Record<string, unknown> = {}
+) {
   const adapter = litertLmText(model, { runtime, ...config })
   const chunks: Array<Chunk> = []
-  for await (const chunk of adapter.chatStream({ threadId: "t", logger, ...options } as never)) chunks.push(chunk as Chunk)
+  for await (const chunk of adapter.chatStream({
+    threadId: "t",
+    logger,
+    ...options
+  } as never))
+    chunks.push(chunk as Chunk)
   return { adapter, chunks, types: chunks.map((c) => c.type) }
 }
 
 test("a reply streams as text events, with the engine's token counts", async () => {
   runtime.replies = [text("The capital ", "is Paris.")]
-  const { chunks, types } = await stream(GEMMA, { messages: [user("Capital of France?")] })
-  assert.deepEqual(types, ["RUN_STARTED", "TEXT_MESSAGE_START", "TEXT_MESSAGE_CONTENT", "TEXT_MESSAGE_CONTENT", "TEXT_MESSAGE_END", "RUN_FINISHED"])
+  const { chunks, types } = await stream(GEMMA, {
+    messages: [user("Capital of France?")]
+  })
+  assert.deepEqual(types, [
+    "RUN_STARTED",
+    "TEXT_MESSAGE_START",
+    "TEXT_MESSAGE_CONTENT",
+    "TEXT_MESSAGE_CONTENT",
+    "TEXT_MESSAGE_END",
+    "RUN_FINISHED"
+  ])
   assert.equal(chunks[3].content, "The capital is Paris.")
   const finished = chunks.at(-1) as Chunk
   assert.equal(finished.finishReason, "stop")
-  assert.deepEqual(finished.usage, { promptTokens: 20, completionTokens: 5, totalTokens: 25 })
+  assert.deepEqual(finished.usage, {
+    promptTokens: 20,
+    completionTokens: 5,
+    totalTokens: 25
+  })
   assert.equal(runtime.conversations[0].deleted, 1)
 })
 
 test("a repository name loads as its hf:// URI, with LiteRT-LM's settings as given", async () => {
-  await stream(GEMMA, { messages: [user("hi")] }, { engineSettings: { mainExecutorSettings: { maxNumTokens: 2048 } }, wasmPath: "/wasm/" })
+  await stream(
+    GEMMA,
+    { messages: [user("hi")] },
+    {
+      engineSettings: { mainExecutorSettings: { maxNumTokens: 2048 } },
+      wasmPath: "/wasm/"
+    }
+  )
   assert.deepEqual(runtime.resolved, [`hf://${GEMMA}`])
   assert.deepEqual(runtime.loaded, ["/wasm/"])
   // No Cache Storage here (Node): the runtime gets the file's URL and streams it itself.
   assert.deepEqual(runtime.created, [
-    { benchmarkEnabled: true, mainExecutorSettings: { maxNumTokens: 2048 }, model: `https://huggingface.co/${GEMMA}/resolve/abc123/model.litertlm` }
+    {
+      benchmarkEnabled: true,
+      mainExecutorSettings: { maxNumTokens: 2048 },
+      model: `https://huggingface.co/${GEMMA}/resolve/abc123/model.litertlm`
+    }
   ])
 })
 
 test("a URL and a hf:// URI go to LiteRT-LM as given", () => {
   assert.equal(modelInput("owner/name"), "hf://owner/name")
-  assert.equal(modelInput("hf://owner/name@main/file.litertlm"), "hf://owner/name@main/file.litertlm")
-  assert.equal(modelInput("https://example.com/model.litertlm"), "https://example.com/model.litertlm")
+  assert.equal(
+    modelInput("hf://owner/name@main/file.litertlm"),
+    "hf://owner/name@main/file.litertlm"
+  )
+  assert.equal(
+    modelInput("https://example.com/model.litertlm"),
+    "https://example.com/model.litertlm"
+  )
   assert.equal(modelInput("models/gemma.litertlm"), "models/gemma.litertlm")
 })
 
 test("an access token goes with the model's URL where the runtime downloads it", async () => {
   await stream(GEMMA, { messages: [user("hi")] }, { accessToken: "hf_user" })
-  assert.deepEqual(runtime.created[0].model, { url: `https://huggingface.co/${GEMMA}/resolve/abc123/model.litertlm`, accessToken: "hf_user" })
+  assert.deepEqual(runtime.created[0].model, {
+    url: `https://huggingface.co/${GEMMA}/resolve/abc123/model.litertlm`,
+    accessToken: "hf_user"
+  })
 })
 
 test("a step is one conversation: the system prompt, the history and the tools as its preface, the last message as its turn", async () => {
@@ -168,7 +263,17 @@ test("a step is one conversation: the system prompt, the history and the tools a
     tools: [weather],
     messages: [
       user("Weather in Paris?"),
-      { role: "assistant", content: "", toolCalls: [{ id: "c1", type: "function", function: { name: "get_weather", arguments: '{"city":"Paris"}' } }] },
+      {
+        role: "assistant",
+        content: "",
+        toolCalls: [
+          {
+            id: "c1",
+            type: "function",
+            function: { name: "get_weather", arguments: '{"city":"Paris"}' }
+          }
+        ]
+      },
       { role: "tool", toolCallId: "c1", content: '{"temperature_c":11}' }
     ]
   })
@@ -177,27 +282,69 @@ test("a step is one conversation: the system prompt, the history and the tools a
     messages: [
       { role: "system", content: "Be brief." },
       { role: "user", content: "Weather in Paris?" },
-      { role: "assistant", content: "", tool_calls: [{ type: "function", id: "c1", function: { name: "get_weather", arguments: { city: "Paris" } } }] }
+      {
+        role: "assistant",
+        content: "",
+        tool_calls: [
+          {
+            type: "function",
+            id: "c1",
+            function: { name: "get_weather", arguments: { city: "Paris" } }
+          }
+        ]
+      }
     ],
-    tools: [{ type: "function", function: { name: "get_weather", description: "Weather for a city", parameters: weather.inputSchema } }]
+    tools: [
+      {
+        type: "function",
+        function: {
+          name: "get_weather",
+          description: "Weather for a city",
+          parameters: weather.inputSchema
+        }
+      }
+    ]
   })
-  assert.deepEqual(conversation.sent, [{ role: "tool", content: [{ type: "tool_response", name: "get_weather", response: { temperature_c: 11 } }] }])
+  assert.deepEqual(conversation.sent, [
+    {
+      role: "tool",
+      content: [
+        {
+          type: "tool_response",
+          name: "get_weather",
+          response: { temperature_c: 11 }
+        }
+      ]
+    }
+  ])
 })
 
 test("reasoning switches the template's thinking, and enableThinking goes over it", async () => {
   await stream(GEMMA, { messages: [user("hi")], reasoning: { level: "high" } })
   await stream(GEMMA, { messages: [user("hi")], reasoning: { level: "off" } })
-  await stream(GEMMA, { messages: [user("hi")], reasoning: { level: "off" }, modelOptions: { enableThinking: true } })
+  await stream(GEMMA, {
+    messages: [user("hi")],
+    reasoning: { level: "off" },
+    modelOptions: { enableThinking: true }
+  })
   await stream(GEMMA, { messages: [user("hi")] })
   assert.deepEqual(
     runtime.conversations.map((c) => c.config?.preface?.extra_context),
-    [{ enable_thinking: true }, { enable_thinking: false }, { enable_thinking: true }, undefined]
+    [
+      { enable_thinking: true },
+      { enable_thinking: false },
+      { enable_thinking: true },
+      undefined
+    ]
   )
 })
 
 test("a listed model that doesn't think isn't asked to; one the catalog doesn't list gets the switch", async () => {
   await stream(RAON, { messages: [user("hi")], reasoning: { level: "high" } })
-  await stream("someone/other-litert-lm", { messages: [user("hi")], reasoning: { level: "high" } })
+  await stream("someone/other-litert-lm", {
+    messages: [user("hi")],
+    reasoning: { level: "high" }
+  })
   assert.deepEqual(
     runtime.conversations.map((c) => c.config?.preface?.extra_context),
     [undefined, { enable_thinking: true }]
@@ -212,7 +359,10 @@ test("thinking streams as reasoning, closed before the answer", async () => {
       { role: "assistant", content: [{ type: "text", text: "Yes." }] }
     ]
   ]
-  const { chunks, types } = await stream(GEMMA, { messages: [user("Is 7 prime?")], reasoning: { level: "high" } })
+  const { chunks, types } = await stream(GEMMA, {
+    messages: [user("Is 7 prime?")],
+    reasoning: { level: "high" }
+  })
   assert.deepEqual(types, [
     "RUN_STARTED",
     "REASONING_START",
@@ -227,9 +377,61 @@ test("thinking streams as reasoning, closed before the answer", async () => {
     "RUN_FINISHED"
   ])
   assert.deepEqual(
-    chunks.filter((c) => c.type === "REASONING_MESSAGE_CONTENT").map((c) => c.delta),
+    chunks
+      .filter((c) => c.type === "REASONING_MESSAGE_CONTENT")
+      .map((c) => c.delta),
     ["Let me ", "think."]
   )
+})
+
+test("a call's arguments are repaired for a closed schema: near-misses renamed, other undeclared keys gone", async () => {
+  const addCard = {
+    name: "add_card",
+    description: "",
+    inputSchema: {
+      type: "object",
+      properties: {
+        cardName: { type: "string" },
+        board: { type: "string" },
+        deckId: { type: "string" },
+        deckIds: { type: "array", items: { type: "string" } },
+        quantity: { type: "integer" }
+      },
+      additionalProperties: false
+    }
+  }
+  // card_name and baord are near-misses; color is made up; deck_idz is one edit from deckId and deckIds; quantitiy's
+  // property is already set.
+  const written = {
+    card_name: "Opt",
+    baord: "sideboard",
+    color: "blue",
+    deck_idz: "d1",
+    quantity: 1,
+    quantitiy: 2
+  }
+  runtime.replies = [
+    [
+      {
+        role: "assistant",
+        tool_calls: [
+          {
+            type: "function",
+            id: "call_1",
+            function: { name: "add_card", arguments: written }
+          }
+        ]
+      }
+    ]
+  ]
+  const { chunks } = await stream(GEMMA, {
+    messages: [user("Add Opt to my sideboard.")],
+    tools: [addCard]
+  })
+  const end = chunks.find((c) => c.type === "TOOL_CALL_END")
+  const repaired = { cardName: "Opt", board: "sideboard", quantity: 1 }
+  assert.deepEqual(end?.input, repaired)
+  assert.equal(end?.args, JSON.stringify(repaired))
 })
 
 test("the runtime's tool calls come out as calls", async () => {
@@ -238,14 +440,33 @@ test("the runtime's tool calls come out as calls", async () => {
       {
         role: "assistant",
         tool_calls: [
-          { type: "function", id: "call_7", function: { name: "get_weather", arguments: { city: "Paris" } } },
-          { type: "function", function: { name: "get_weather", arguments: { city: "Rome" } } }
+          {
+            type: "function",
+            id: "call_7",
+            function: { name: "get_weather", arguments: { city: "Paris" } }
+          },
+          {
+            type: "function",
+            function: { name: "get_weather", arguments: { city: "Rome" } }
+          }
         ]
       }
     ]
   ]
-  const { chunks, types } = await stream(GEMMA, { messages: [user("Weather in Paris and Rome?")], tools: [weather] })
-  assert.deepEqual(types, ["RUN_STARTED", "TOOL_CALL_START", "TOOL_CALL_ARGS", "TOOL_CALL_END", "TOOL_CALL_START", "TOOL_CALL_ARGS", "TOOL_CALL_END", "RUN_FINISHED"])
+  const { chunks, types } = await stream(GEMMA, {
+    messages: [user("Weather in Paris and Rome?")],
+    tools: [weather]
+  })
+  assert.deepEqual(types, [
+    "RUN_STARTED",
+    "TOOL_CALL_START",
+    "TOOL_CALL_ARGS",
+    "TOOL_CALL_END",
+    "TOOL_CALL_START",
+    "TOOL_CALL_ARGS",
+    "TOOL_CALL_END",
+    "RUN_FINISHED"
+  ])
   const ends = chunks.filter((c) => c.type === "TOOL_CALL_END")
   assert.equal(ends[0].toolCallId, "call_7")
   assert.deepEqual(ends[0].input, { city: "Paris" })
@@ -258,20 +479,39 @@ test("the runtime's tool calls come out as calls", async () => {
 
 test("toolChoice none offers no tools, and a named one only that tool", async () => {
   const other = { ...weather, name: "get_time" }
-  await stream(GEMMA, { messages: [user("hi")], tools: [weather, other], toolChoice: "none" })
-  await stream(GEMMA, { messages: [user("hi")], tools: [weather, other], toolChoice: { type: "function", name: "get_time" } })
-  const offered = runtime.conversations.map((c) => (c.config?.preface?.tools ?? []).map((tool) => (tool as { function: { name: string } }).function.name))
+  await stream(GEMMA, {
+    messages: [user("hi")],
+    tools: [weather, other],
+    toolChoice: "none"
+  })
+  await stream(GEMMA, {
+    messages: [user("hi")],
+    tools: [weather, other],
+    toolChoice: { type: "function", name: "get_time" }
+  })
+  const offered = runtime.conversations.map((c) =>
+    (c.config?.preface?.tools ?? []).map(
+      (tool) => (tool as { function: { name: string } }).function.name
+    )
+  )
   assert.deepEqual(offered, [[], ["get_time"]])
 })
 
 test("modelOptions are LiteRT-LM's own session and conversation settings", async () => {
   await stream(GEMMA, {
     messages: [user("hi")],
-    modelOptions: { samplerParams: { temperature: 0.7, k: 40, p: 0.9, seed: 1 }, maxOutputTokens: 64, enableConstrainedDecoding: true }
+    modelOptions: {
+      samplerParams: { temperature: 0.7, k: 40, p: 0.9, seed: 1 },
+      maxOutputTokens: 64,
+      enableConstrainedDecoding: true
+    }
   })
   await stream(GEMMA, { messages: [user("hi")] })
   const [set, unset] = runtime.conversations.map((c) => c.config)
-  assert.deepEqual(set?.sessionConfig, { samplerParams: { temperature: 0.7, k: 40, p: 0.9, seed: 1 }, maxOutputTokens: 64 })
+  assert.deepEqual(set?.sessionConfig, {
+    samplerParams: { temperature: 0.7, k: 40, p: 0.9, seed: 1 },
+    maxOutputTokens: 64
+  })
   assert.equal(set?.enableConstrainedDecoding, true)
   assert.equal(unset?.sessionConfig, undefined)
   assert.equal("enableConstrainedDecoding" in (unset ?? {}), false)
@@ -279,7 +519,10 @@ test("modelOptions are LiteRT-LM's own session and conversation settings", async
 
 test("a reply that used its whole token cap finishes with length", async () => {
   runtime.counts = { read: 10, written: 16 }
-  const { chunks } = await stream(GEMMA, { messages: [user("A long story")], modelOptions: { maxOutputTokens: 16 } })
+  const { chunks } = await stream(GEMMA, {
+    messages: [user("A long story")],
+    modelOptions: { maxOutputTokens: 16 }
+  })
   assert.equal((chunks.at(-1) as Chunk).finishReason, "length")
 })
 
@@ -296,7 +539,12 @@ test("stopping a reply cancels the generation and ends the run as aborted", asyn
   const controller = new AbortController()
   const adapter = litertLmText(GEMMA, { runtime })
   const chunks: Array<Chunk> = []
-  for await (const chunk of adapter.chatStream({ threadId: "t", logger, messages: [user("A story")], abortController: controller } as never)) {
+  for await (const chunk of adapter.chatStream({
+    threadId: "t",
+    logger,
+    messages: [user("A story")],
+    abortController: controller
+  } as never)) {
     chunks.push(chunk as Chunk)
     if (chunk.type === "TEXT_MESSAGE_CONTENT") controller.abort()
   }
@@ -312,7 +560,10 @@ test("stopping a reply cancels the generation and ends the run as aborted", asyn
 test("a request stopped before it starts makes no conversation", async () => {
   const controller = new AbortController()
   controller.abort()
-  const { chunks } = await stream(GEMMA, { messages: [user("hi")], abortController: controller })
+  const { chunks } = await stream(GEMMA, {
+    messages: [user("hi")],
+    abortController: controller
+  })
   assert.equal((chunks.at(-1) as Chunk).code, "aborted")
   assert.equal(runtime.conversations.length, 0)
 })
@@ -329,7 +580,17 @@ test("a model that fails to load ends the run with the runtime's error, and load
 
 test("anything but text in a message ends the run as unsupported input", async () => {
   const { chunks } = await stream(GEMMA, {
-    messages: [{ role: "user", content: [{ type: "image", source: { type: "url", value: "https://example.com/a.png" } }] }]
+    messages: [
+      {
+        role: "user",
+        content: [
+          {
+            type: "image",
+            source: { type: "url", value: "https://example.com/a.png" }
+          }
+        ]
+      }
+    ]
   })
   assert.equal((chunks.at(-1) as Chunk).code, "unsupported-input")
   assert.equal(runtime.conversations.length, 0)
@@ -351,9 +612,15 @@ test("the page keeps one engine: another model deletes the one before it, the sa
 test("create loads the model and reports 1; destroy deletes its engine", async () => {
   const heard: Array<number> = []
   const calls: Array<number> = []
-  const adapter = litertLmText(GEMMA, { runtime, onDownloadProgress: (value) => heard.push(value) })
+  const adapter = litertLmText(GEMMA, {
+    runtime,
+    onDownloadProgress: (value) => heard.push(value)
+  })
   assert.equal(await adapter.contextSize(), undefined)
-  assert.equal(await adapter.create({ onDownloadProgress: (value) => calls.push(value) }), adapter)
+  assert.equal(
+    await adapter.create({ onDownloadProgress: (value) => calls.push(value) }),
+    adapter
+  )
   assert.deepEqual(heard, [1])
   assert.deepEqual(calls, [1])
   assert.equal(await adapter.contextSize(), 4096)
@@ -366,9 +633,15 @@ test("availability is unavailable without WebGPU, and available once the engine 
   const adapter = litertLmText(GEMMA, { runtime })
   const original = Object.getOwnPropertyDescriptor(globalThis, "navigator")
   try {
-    Object.defineProperty(globalThis, "navigator", { value: {}, configurable: true })
+    Object.defineProperty(globalThis, "navigator", {
+      value: {},
+      configurable: true
+    })
     assert.equal(await adapter.availability(), "unavailable")
-    Object.defineProperty(globalThis, "navigator", { value: { gpu: {} }, configurable: true })
+    Object.defineProperty(globalThis, "navigator", {
+      value: { gpu: {} },
+      configurable: true
+    })
     assert.equal(await adapter.availability(), "downloadable")
     await adapter.create()
     assert.equal(await adapter.availability(), "available")
@@ -381,14 +654,28 @@ test("availability is unavailable without WebGPU, and available once the engine 
 test("a structured answer has its schema in the system instruction, thinking off, and is read as JSON", async () => {
   runtime.replies = [text('```json\n{"city":"Paris"}\n', "```")]
   const adapter = litertLmText(GEMMA, { runtime })
-  const schema = { type: "object", properties: { city: { type: "string" } }, required: ["city"] }
+  const schema = {
+    type: "object",
+    properties: { city: { type: "string" } },
+    required: ["city"]
+  }
   const result = await adapter.structuredOutput({
     outputSchema: schema,
-    chatOptions: { threadId: "t", logger, systemPrompts: ["Be brief."], tools: [weather], messages: [user("Capital of France?")] }
+    chatOptions: {
+      threadId: "t",
+      logger,
+      systemPrompts: ["Be brief."],
+      tools: [weather],
+      messages: [user("Capital of France?")]
+    }
   } as never)
   assert.deepEqual(result.data, { city: "Paris" })
   assert.equal(result.rawText, '{"city":"Paris"}')
-  assert.deepEqual(result.usage, { promptTokens: 20, completionTokens: 5, totalTokens: 25 })
+  assert.deepEqual(result.usage, {
+    promptTokens: 20,
+    completionTokens: 5,
+    totalTokens: 25
+  })
   const preface = runtime.conversations[0].config?.preface
   assert.equal(preface?.tools, undefined)
   assert.deepEqual(preface?.extra_context, { enable_thinking: false })
@@ -404,7 +691,12 @@ test("a structured answer cut off at its token cap fails with the code length", 
   await assert.rejects(
     adapter.structuredOutput({
       outputSchema: { type: "object" },
-      chatOptions: { threadId: "t", logger, messages: [user("Capital?")], modelOptions: { maxOutputTokens: 8 } }
+      chatOptions: {
+        threadId: "t",
+        logger,
+        messages: [user("Capital?")],
+        modelOptions: { maxOutputTokens: 8 }
+      }
     } as never),
     (error: { code?: string }) => error.code === "length"
   )
@@ -412,7 +704,17 @@ test("a structured answer cut off at its token cap fails with the code length", 
 
 test("chat() runs a tool and sends its result back as the next step's turn", async () => {
   runtime.replies = [
-    [{ role: "assistant", tool_calls: [{ type: "function", function: { name: "get_weather", arguments: { city: "Paris" } } }] }],
+    [
+      {
+        role: "assistant",
+        tool_calls: [
+          {
+            type: "function",
+            function: { name: "get_weather", arguments: { city: "Paris" } }
+          }
+        ]
+      }
+    ],
     text("It is 11°C in Paris.")
   ]
   let said = ""
@@ -426,7 +728,18 @@ test("chat() runs a tool and sends its result back as the next step's turn", asy
   }
   assert.equal(said, "It is 11°C in Paris.")
   assert.equal(runtime.conversations.length, 2)
-  assert.deepEqual(runtime.conversations[1].sent, [{ role: "tool", content: [{ type: "tool_response", name: "get_weather", response: { temperature_c: 11 } }] }])
+  assert.deepEqual(runtime.conversations[1].sent, [
+    {
+      role: "tool",
+      content: [
+        {
+          type: "tool_response",
+          name: "get_weather",
+          response: { temperature_c: 11 }
+        }
+      ]
+    }
+  ])
   assert.equal(runtime.engines.length, 1)
 })
 
@@ -439,7 +752,10 @@ test("a caller that stops waiting for a shared load doesn't fail the others", as
   const waiting = adapter.create()
   await new Promise((resolve) => setTimeout(resolve, 5))
   first.abort()
-  await assert.rejects(stopped, (error: { name?: string }) => error.name === "AbortError")
+  await assert.rejects(
+    stopped,
+    (error: { name?: string }) => error.name === "AbortError"
+  )
   open()
   assert.equal(await waiting, adapter)
   assert.equal(runtime.engines.length, 1)
@@ -450,11 +766,18 @@ test("a load every caller has stopped waiting for is stopped, and the next call 
   const adapter = litertLmText(GEMMA, { runtime })
   const first = new AbortController()
   const second = new AbortController()
-  const loads = [adapter.create({ signal: first.signal }), adapter.create({ signal: second.signal })]
+  const loads = [
+    adapter.create({ signal: first.signal }),
+    adapter.create({ signal: second.signal })
+  ]
   await new Promise((resolve) => setTimeout(resolve, 5))
   first.abort()
   second.abort()
-  for (const load of loads) await assert.rejects(load, (error: { name?: string }) => error.name === "AbortError")
+  for (const load of loads)
+    await assert.rejects(
+      load,
+      (error: { name?: string }) => error.name === "AbortError"
+    )
   assert.equal(runtime.engines.length, 0)
   runtime.resolving = undefined
   assert.equal(await adapter.create(), adapter)
@@ -464,13 +787,23 @@ test("a load every caller has stopped waiting for is stopped, and the next call 
 
 test("every caller of a shared load hears its progress", async () => {
   const heard: Array<string> = []
-  const adapter = litertLmText(GEMMA, { runtime, onDownloadProgress: () => heard.push("adapter") })
-  await Promise.all([adapter.create({ onDownloadProgress: () => heard.push("first") }), adapter.create({ onDownloadProgress: () => heard.push("second") })])
+  const adapter = litertLmText(GEMMA, {
+    runtime,
+    onDownloadProgress: () => heard.push("adapter")
+  })
+  await Promise.all([
+    adapter.create({ onDownloadProgress: () => heard.push("first") }),
+    adapter.create({ onDownloadProgress: () => heard.push("second") })
+  ])
   assert.deepEqual(heard.sort(), ["adapter", "adapter", "first", "second"])
 })
 
 test("the engine's backend chooses the repository's file too", async () => {
-  await stream(GEMMA, { messages: [user("hi")] }, { engineSettings: { backend: 3 } })
+  await stream(
+    GEMMA,
+    { messages: [user("hi")] },
+    { engineSettings: { backend: 3 } }
+  )
   await stream(GEMMA, { messages: [user("hi")] })
   assert.deepEqual(
     runtime.asked.map((asked) => asked.backend),
@@ -480,13 +813,28 @@ test("the engine's backend chooses the repository's file too", async () => {
 
 test("an access token goes with the model's resolution, not only its download", async () => {
   await stream(GEMMA, { messages: [user("hi")] }, { accessToken: "hf_user" })
-  assert.deepEqual(runtime.asked[0].model, { url: `hf://${GEMMA}`, accessToken: "hf_user" })
+  assert.deepEqual(runtime.asked[0].model, {
+    url: `hf://${GEMMA}`,
+    accessToken: "hf_user"
+  })
 })
 
 test("a request stopped while the response's token counts are read makes no calls", async () => {
   let counted: () => void = noop
   runtime.counting = new Promise<void>((resolve) => (counted = resolve))
-  runtime.replies = [[{ role: "assistant", tool_calls: [{ type: "function", function: { name: "get_weather", arguments: { city: "Paris" } } }] }]]
+  runtime.replies = [
+    [
+      {
+        role: "assistant",
+        tool_calls: [
+          {
+            type: "function",
+            function: { name: "get_weather", arguments: { city: "Paris" } }
+          }
+        ]
+      }
+    ]
+  ]
   const controller = new AbortController()
   const adapter = litertLmText(GEMMA, { runtime })
   const chunks: Array<Chunk> = []
@@ -494,7 +842,13 @@ test("a request stopped while the response's token counts are read makes no call
     controller.abort()
     counted()
   }, 10)
-  for await (const chunk of adapter.chatStream({ threadId: "t", logger, messages: [user("Weather?")], tools: [weather], abortController: controller } as never)) {
+  for await (const chunk of adapter.chatStream({
+    threadId: "t",
+    logger,
+    messages: [user("Weather?")],
+    tools: [weather],
+    abortController: controller
+  } as never)) {
     chunks.push(chunk as Chunk)
   }
   assert.deepEqual(
@@ -515,7 +869,15 @@ test("a structured answer stopped while its token counts are read fails as stopp
     counted()
   }, 10)
   await assert.rejects(
-    adapter.structuredOutput({ outputSchema: { type: "object" }, chatOptions: { threadId: "t", logger, messages: [user("Capital?")], abortController: controller } } as never),
+    adapter.structuredOutput({
+      outputSchema: { type: "object" },
+      chatOptions: {
+        threadId: "t",
+        logger,
+        messages: [user("Capital?")],
+        abortController: controller
+      }
+    } as never),
     (error: { name?: string }) => error.name === "AbortError"
   )
 })
@@ -524,7 +886,10 @@ test("a create already stopped starts no load: nothing is resolved, and no engin
   const controller = new AbortController()
   controller.abort()
   const adapter = litertLmText(GEMMA, { runtime })
-  await assert.rejects(adapter.create({ signal: controller.signal }), (error: { name?: string }) => error.name === "AbortError")
+  await assert.rejects(
+    adapter.create({ signal: controller.signal }),
+    (error: { name?: string }) => error.name === "AbortError"
+  )
   await new Promise((resolve) => setTimeout(resolve, 5))
   assert.deepEqual(runtime.resolved, [])
   assert.equal(runtime.engines.length, 0)

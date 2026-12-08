@@ -28,7 +28,9 @@
  * (`Call refresh{}`) stay text: nothing in them tells an example from a call.
  * So does a call to a tool the step doesn't offer, or one whose arguments
  * TanStack AI's own validator (`validateJsonSchema`, as `chat()` checks a
- * tool's input) turns away.
+ * tool's input) turns away, once they are as the tool's schema allows them
+ * (`declaredArguments`: a near-miss key renamed, any other undeclared key
+ * gone, where the schema closes with `additionalProperties: false`).
  *
  * The reply is read with one cursor: text inside a value (a call written in a
  * note's body) is part of that value, never a call of its own, and a value
@@ -47,6 +49,7 @@
  */
 import { validateJsonSchema } from "@tanstack/ai"
 import type { Tool } from "@tanstack/ai"
+import { declaredArguments } from "@tanstack-ai-browser/shared"
 
 export type WrittenCall = { name: string; arguments: Record<string, unknown> }
 
@@ -411,8 +414,17 @@ export class WrittenCallStream {
       while (i > floor && /\s/.test(text[i - 1] as string)) i--
       return i
     }
-    const found = (calls: Array<WrittenCall>) =>
-      calls.length > 0 && calls.every((call) => fits(call, this.tools))
+    // Each call's arguments as its tool's schema allows them (`declaredArguments`), before the check: a near-miss
+    // key renamed, or a made-up one gone, makes a call that fits.
+    const found = (calls: Array<WrittenCall>) => {
+      for (const call of calls) {
+        const tool = this.tools.get(call.name)
+        if (tool)
+          call.arguments = declaredArguments(tool.inputSchema, call.arguments)
+            .args as Record<string, unknown>
+      }
+      return calls.length > 0 && calls.every((call) => fits(call, this.tools))
+    }
     if (this.tools.size === 0) return show(text.length)
     let i = start
     // Text that goes on a string in double quotes from an earlier piece: nothing in it is a call.

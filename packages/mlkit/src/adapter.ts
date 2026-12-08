@@ -25,6 +25,7 @@ import type {
   StructuredOutputResult
 } from "@tanstack/ai/adapters"
 
+import { withDeclaredArguments } from "@tanstack-ai-browser/shared"
 import { callTextFilter } from "./call-text.js"
 import {
   heldSchema,
@@ -453,7 +454,14 @@ export class MlKitTextAdapter extends BaseTextAdapter<
     }
   }
 
-  async *chatStream(
+  chatStream(
+    options: TextOptions<MlKitTextModelOptions>
+  ): AsyncIterable<AdapterYieldChunk> {
+    // Each call's arguments as its tool's schema allows them, however the model made the call.
+    return withDeclaredArguments(this.chatSteps(options), options.tools)
+  }
+
+  private async *chatSteps(
     options: TextOptions<MlKitTextModelOptions>
   ): AsyncIterable<AdapterYieldChunk> {
     const runId = options.runId ?? nextId("run")

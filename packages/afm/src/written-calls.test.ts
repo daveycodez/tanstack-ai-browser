@@ -90,6 +90,35 @@ test("a call in the model's own format, <ctrl46> strings and all, is read back",
   ])
 })
 
+test("a written call's arguments are repaired for a closed schema before its check: near-misses renamed, other undeclared keys gone", () => {
+  const addCard = {
+    name: "add_card",
+    description: "",
+    inputSchema: {
+      type: "object",
+      properties: {
+        cardName: { type: "string" },
+        board: { type: "string" },
+        deckId: { type: "string" },
+        deckIds: { type: "array", items: { type: "string" } },
+        quantity: { type: "integer" }
+      },
+      required: ["cardName", "board"],
+      additionalProperties: false
+    }
+  } as unknown as Tool
+  // card_name and baord are near-misses (as written, the call fails its schema: cardName and board are required);
+  // color is made up; deck_idz is one edit from deckId and deckIds; quantitiy's property is already set.
+  const reply =
+    "Call add_card{card_name:<ctrl46>Opt<ctrl46>,baord:<ctrl46>sideboard<ctrl46>,color:<ctrl46>blue<ctrl46>,deck_idz:<ctrl46>d1<ctrl46>,quantity:1,quantitiy:2}"
+  assert.deepEqual(writtenCalls(reply, [addCard]), [
+    {
+      name: "add_card",
+      arguments: { cardName: "Opt", board: "sideboard", quantity: 1 }
+    }
+  ])
+})
+
 test("the same format in a fence, without Call, is read back", () => {
   const reply =
     'Splendid! I’ll call it "Azorius Pauper"!\n\n```bash\nupdate_deck_settings{deck_description:<ctrl46>Azorius Pauper<ctrl46>,deck_name:<ctrl46>Azorius Pauper<ctrl46>,format:<ctrl46>pauper<ctrl46>}\n```\n\nThe deck now sparkles as "Azorius Pauper"! ✨'

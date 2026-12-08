@@ -57,7 +57,8 @@
     "@tanstack/ai": "^1.2.0"
   },
   "dependencies": {
-    "@litert-lm/core": "0.20.0"
+    "@litert-lm/core": "0.20.0",
+    "@tanstack-ai-browser/shared": "workspace:*"
   },
   "devDependencies": {
     "@tanstack/ai": "1.11.0"

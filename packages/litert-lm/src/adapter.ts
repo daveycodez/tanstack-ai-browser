@@ -14,18 +14,52 @@
  * (runtime.ts).
  */
 import { buildBaseUsage, EventType, normalizeSystemPrompts } from "@tanstack/ai"
-import type { AdapterYieldChunk, ModelReasoning, SystemPrompt, TextOptions, TokenUsage, Tool } from "@tanstack/ai"
+import type {
+  AdapterYieldChunk,
+  ModelReasoning,
+  SystemPrompt,
+  TextOptions,
+  TokenUsage,
+  Tool
+} from "@tanstack/ai"
 import { resolveReasoning } from "@tanstack/ai/adapter-internals"
 import type { ModelReasoningCapability } from "@tanstack/ai/adapter-internals"
 import { BaseTextAdapter } from "@tanstack/ai/adapters"
-import type { StructuredOutputOptions, StructuredOutputResult } from "@tanstack/ai/adapters"
-import type { ConversationConfig, EngineSettings, Message, SessionConfig, Tool as LiteRtTool } from "@litert-lm/core"
+import type {
+  StructuredOutputOptions,
+  StructuredOutputResult
+} from "@tanstack/ai/adapters"
+import type {
+  ConversationConfig,
+  EngineSettings,
+  Message,
+  SessionConfig,
+  Tool as LiteRtTool
+} from "@litert-lm/core"
 
+import { withDeclaredArguments } from "@tanstack-ai-browser/shared"
 import { historyAndTurn, toLiteRtMessages } from "./messages.js"
-import { listed, LITERT_LM_MODEL_REASONING, THINKING_SWITCH } from "./model-meta.js"
+import {
+  listed,
+  LITERT_LM_MODEL_REASONING,
+  THINKING_SWITCH
+} from "./model-meta.js"
 import type { LiteRtLmChatModel } from "./model-meta.js"
-import { abortError, currentEngine, defaultRuntime, engineFor, releaseEngine, runtimeId, waitForEngine } from "./runtime.js"
-import type { LiteRtLmRuntime, Loaded, RuntimeConversation, RuntimeEngine } from "./runtime.js"
+import {
+  abortError,
+  currentEngine,
+  defaultRuntime,
+  engineFor,
+  releaseEngine,
+  runtimeId,
+  waitForEngine
+} from "./runtime.js"
+import type {
+  LiteRtLmRuntime,
+  Loaded,
+  RuntimeConversation,
+  RuntimeEngine
+} from "./runtime.js"
 import { downloadFile, readFile, removeFile, storedFile } from "./storage.js"
 import type { ModelFile, StoredModel } from "./storage.js"
 
@@ -70,42 +104,64 @@ export type LiteRtLmConfig = {
  * Per-call `modelOptions`: LiteRT-LM's own `SessionConfig` sampling and
  * reply length, and its conversation switches, under their own names.
  */
-export type LiteRtLmTextModelOptions = Pick<SessionConfig, "samplerParams" | "maxOutputTokens"> & {
+export type LiteRtLmTextModelOptions = Pick<
+  SessionConfig,
+  "samplerParams" | "maxOutputTokens"
+> & {
   /** LiteRT-LM holds the model's tool calls to the tools' schemas (`ConversationConfig.enableConstrainedDecoding`). */
   enableConstrainedDecoding?: boolean
   /** Thinking (the chat template's `enable_thinking`), over `chat()`'s `reasoning`. */
   enableThinking?: boolean
 }
 
-export type Availability = "unavailable" | "downloadable" | "downloading" | "available"
+export type Availability =
+  "unavailable" | "downloadable" | "downloading" | "available"
 
-type MetadataByModality = { text: unknown; image: unknown; audio: unknown; video: unknown; document: unknown }
+type MetadataByModality = {
+  text: unknown
+  image: unknown
+  audio: unknown
+  video: unknown
+  document: unknown
+}
 
 /** The catalog's models that think, each with its levels. */
 type ReasoningByName = {
-  [K in LiteRtLmChatModel as (typeof LITERT_LM_MODEL_REASONING)[K] extends false ? never : K]: ModelReasoningCapability<typeof THINKING_SWITCH>
+  [
+    K in LiteRtLmChatModel as (typeof LITERT_LM_MODEL_REASONING)[K] extends false
+      ? never
+      : K
+  ]: ModelReasoningCapability<typeof THINKING_SWITCH>
 }
 
 /** A model's reasoning levels: a listed model's, none for a listed one that doesn't think, else the switch. */
-type ResolveReasoning<TModel extends string> = TModel extends keyof ReasoningByName
-  ? ReasoningByName[TModel]
-  : TModel extends LiteRtLmChatModel
-    ? never
-    : { levels: "off" | "high"; budget: false }
+type ResolveReasoning<TModel extends string> =
+  TModel extends keyof ReasoningByName
+    ? ReasoningByName[TModel]
+    : TModel extends LiteRtLmChatModel
+      ? never
+      : { levels: "off" | "high"; budget: false }
 
 /** The model as LiteRT-LM takes it: a repository name as its `hf://` URI, anything else as given. */
 export const modelInput = (model: string) =>
-  /^[\w.-]+\/[\w.-]+$/.test(model) && !/\.(litertlm|task)$/i.test(model) ? `hf://${model}` : model
+  /^[\w.-]+\/[\w.-]+$/.test(model) && !/\.(litertlm|task)$/i.test(model)
+    ? `hf://${model}`
+    : model
 
-function offeredTools(options: Pick<TextOptions, "toolChoice" | "tools">): ReadonlyArray<Tool> {
+function offeredTools(
+  options: Pick<TextOptions, "toolChoice" | "tools">
+): ReadonlyArray<Tool> {
   const { toolChoice, tools = [] } = options
   if (toolChoice === "none") return []
-  if (typeof toolChoice === "object") return tools.filter((tool) => tool.name === toolChoice.name)
+  if (typeof toolChoice === "object")
+    return tools.filter((tool) => tool.name === toolChoice.name)
   return tools
 }
 
 /** The system instruction: the caller's system prompts, as given. */
-const instructionOf = (systemPrompts: ReadonlyArray<SystemPrompt | string> | undefined) =>
+const instructionOf = (
+  systemPrompts: ReadonlyArray<SystemPrompt | string> | undefined
+) =>
   normalizeSystemPrompts(systemPrompts as Array<SystemPrompt> | undefined)
     .map((p) => p.content)
     .filter(Boolean)
@@ -123,15 +179,24 @@ const unfenced = (text: string) => {
 
 /** A chunk's answer text: its string, or its text parts. */
 const chunkText = (content: Message["content"]) =>
-  typeof content === "string" ? content : (content ?? []).map((part) => (part.type === "text" ? part.text : "")).join("")
+  typeof content === "string"
+    ? content
+    : (content ?? [])
+        .map((part) => (part.type === "text" ? part.text : ""))
+        .join("")
 
 let ids = 0
-const nextId = (prefix: string) => `${prefix}_${Date.now().toString(36)}_${(ids++).toString(36)}`
+const nextId = (prefix: string) =>
+  `${prefix}_${Date.now().toString(36)}_${(ids++).toString(36)}`
 
 const signalOf = (options: TextOptions<LiteRtLmTextModelOptions>) =>
-  options.abortController?.signal ?? (options.request as RequestInit | undefined)?.signal ?? undefined
+  options.abortController?.signal ??
+  (options.request as RequestInit | undefined)?.signal ??
+  undefined
 
-export class LiteRtLmTextAdapter<TModel extends LiteRtLmModel> extends BaseTextAdapter<
+export class LiteRtLmTextAdapter<
+  TModel extends LiteRtLmModel
+> extends BaseTextAdapter<
   TModel,
   LiteRtLmTextModelOptions,
   readonly ["text"],
@@ -166,12 +231,22 @@ export class LiteRtLmTextAdapter<TModel extends LiteRtLmModel> extends BaseTextA
     this.onDownloadProgress = config.onDownloadProgress
     const runtime = config.runtime
     this.runtimeId = runtimeId(runtime)
-    this.runtime = typeof runtime === "function" ? runtime : runtime ? () => Promise.resolve(runtime) : defaultRuntime
+    this.runtime =
+      typeof runtime === "function"
+        ? runtime
+        : runtime
+          ? () => Promise.resolve(runtime)
+          : defaultRuntime
   }
 
   /** What the page's engine is made for: the model and everything it's loaded with. */
   private get key() {
-    return JSON.stringify([this.model, this.engineSettings, this.wasmPath ?? null, this.runtimeId])
+    return JSON.stringify([
+      this.model,
+      this.engineSettings,
+      this.wasmPath ?? null,
+      this.runtimeId
+    ])
   }
 
   /** The model as it's stored: its name, and the backend its file is picked for. */
@@ -182,7 +257,9 @@ export class LiteRtLmTextAdapter<TModel extends LiteRtLmModel> extends BaseTextA
 
   /** The model's thinking levels: a listed model's, else the switch (a hint its template ignores where it has none). */
   private get reasoning(): ModelReasoning {
-    return listed(this.model) ? LITERT_LM_MODEL_REASONING[this.model] : THINKING_SWITCH
+    return listed(this.model)
+      ? LITERT_LM_MODEL_REASONING[this.model]
+      : THINKING_SWITCH
   }
 
   /**
@@ -192,7 +269,8 @@ export class LiteRtLmTextAdapter<TModel extends LiteRtLmModel> extends BaseTextA
    * "downloadable" (it downloads at `create`, or at the first `chat()`).
    */
   async availability(): Promise<Availability> {
-    if (typeof navigator === "undefined" || !("gpu" in navigator)) return "unavailable"
+    if (typeof navigator === "undefined" || !("gpu" in navigator))
+      return "unavailable"
     if (currentEngine()?.key === this.key) return "available"
     if (this.downloading > 0) return "downloading"
     return (await storedFile(this.stored)) ? "available" : "downloadable"
@@ -202,7 +280,8 @@ export class LiteRtLmTextAdapter<TModel extends LiteRtLmModel> extends BaseTextA
   async contextSize(): Promise<number | undefined> {
     const loaded = currentEngine()
     if (loaded?.key !== this.key) return undefined
-    const size = (await loaded.engine.catch(() => undefined))?.settings?.mainExecutorSettings?.maxNumTokens
+    const size = (await loaded.engine.catch(() => undefined))?.settings
+      ?.mainExecutorSettings?.maxNumTokens
     return typeof size === "number" && size > 0 ? size : undefined
   }
 
@@ -214,12 +293,19 @@ export class LiteRtLmTextAdapter<TModel extends LiteRtLmModel> extends BaseTextA
    * `signal` stops this call's wait; a load others are waiting for too goes
    * on for them, and stops once nobody waits for it.
    */
-  create(options: { onDownloadProgress?: DownloadProgressCallback; signal?: AbortSignal } = {}): Promise<this> {
-    const ready = this.engine(options.signal, options.onDownloadProgress).then(() => {
-      options.onDownloadProgress?.(1)
-      this.onDownloadProgress?.(1)
-      return this
-    })
+  create(
+    options: {
+      onDownloadProgress?: DownloadProgressCallback
+      signal?: AbortSignal
+    } = {}
+  ): Promise<this> {
+    const ready = this.engine(options.signal, options.onDownloadProgress).then(
+      () => {
+        options.onDownloadProgress?.(1)
+        this.onDownloadProgress?.(1)
+        return this
+      }
+    )
     // Callers may leave it: an unawaited failure isn't an unhandled rejection.
     ready.catch(() => undefined)
     return ready
@@ -244,29 +330,56 @@ export class LiteRtLmTextAdapter<TModel extends LiteRtLmModel> extends BaseTextA
    * the runtime streams itself. A name is resolved as the engine will load
    * it: for the engine's backend, and with the model's access token.
    */
-  private async source(runtime: LiteRtLmRuntime, signal: AbortSignal, report: DownloadProgressCallback): Promise<EngineSettings["model"]> {
+  private async source(
+    runtime: LiteRtLmRuntime,
+    signal: AbortSignal,
+    report: DownloadProgressCallback
+  ): Promise<EngineSettings["model"]> {
     let file = await storedFile(this.stored)
     if (!file) {
       const input = modelInput(this.model)
       const { backend } = this.engineSettings
       const resolved = (
-        await runtime.resolveModel(this.accessToken ? { url: input, accessToken: this.accessToken } : input, {
-          ...(backend !== undefined && { backend }),
-          signal
-        })
+        await runtime.resolveModel(
+          this.accessToken
+            ? { url: input, accessToken: this.accessToken }
+            : input,
+          {
+            ...(backend !== undefined && { backend }),
+            signal
+          }
+        )
       ).model
       const found: ModelFile | undefined =
         typeof resolved === "string"
           ? { url: resolved }
           : resolved && typeof (resolved as ModelFile).url === "string"
-            ? { url: (resolved as ModelFile).url, size: (resolved as ModelFile).size, sha256: (resolved as ModelFile).sha256 }
+            ? {
+                url: (resolved as ModelFile).url,
+                size: (resolved as ModelFile).size,
+                sha256: (resolved as ModelFile).sha256
+              }
             : undefined
-      if (!found) throw new Error(`${this.model} didn't resolve to a file's URL`)
-      file = { ...found, url: typeof document === "undefined" ? found.url : new URL(found.url, document.baseURI).href }
-      if (typeof caches === "undefined") return this.accessToken ? { url: file.url, accessToken: this.accessToken } : file.url
+      if (!found)
+        throw new Error(`${this.model} didn't resolve to a file's URL`)
+      file = {
+        ...found,
+        url:
+          typeof document === "undefined"
+            ? found.url
+            : new URL(found.url, document.baseURI).href
+      }
+      if (typeof caches === "undefined")
+        return this.accessToken
+          ? { url: file.url, accessToken: this.accessToken }
+          : file.url
       this.downloading++
       try {
-        await downloadFile(this.stored, file, { onProgress: report, signal, ...(this.accessToken && { accessToken: this.accessToken }) })
+        await downloadFile(this.stored, file, {
+          onProgress: report,
+          signal,
+          ...(this.accessToken && { accessToken: this.accessToken })
+        })
       } finally {
         this.downloading--
       }
@@ -282,14 +395,20 @@ export class LiteRtLmTextAdapter<TModel extends LiteRtLmModel> extends BaseTextA
    * stops this caller's wait, and the load itself only once nobody else waits
    * for it; `progress` hears the download while this caller waits.
    */
-  private engine(signal?: AbortSignal, progress?: DownloadProgressCallback): Promise<RuntimeEngine> {
+  private engine(
+    signal?: AbortSignal,
+    progress?: DownloadProgressCallback
+  ): Promise<RuntimeEngine> {
     // A caller already stopped starts no load: one nobody waits for would go on unclaimed.
     if (signal?.aborted) return Promise.reject(abortError(signal))
     this.loaded = engineFor(this.key, async (stopped, report) => {
       const runtime = await this.runtime()
       if (this.wasmPath) await runtime.loadLiteRtLm?.(this.wasmPath)
       const model = await this.source(runtime, stopped, report)
-      const engine = await runtime.Engine.create({ ...this.engineSettings, model })
+      const engine = await runtime.Engine.create({
+        ...this.engineSettings,
+        model
+      })
       // Stopped while the engine was made: nobody waits for it.
       if (stopped.aborted) {
         await engine.delete().catch(() => undefined)
@@ -300,12 +419,16 @@ export class LiteRtLmTextAdapter<TModel extends LiteRtLmModel> extends BaseTextA
     return waitForEngine(
       this.loaded,
       signal,
-      [this.onDownloadProgress, progress].filter((listener) => listener !== undefined)
+      [this.onDownloadProgress, progress].filter(
+        (listener) => listener !== undefined
+      )
     )
   }
 
   /** Thinking for a step: `enableThinking`, else `reasoning` at the model's levels. Undefined: the template's own default. */
-  private thinking(options: TextOptions<LiteRtLmTextModelOptions>): boolean | undefined {
+  private thinking(
+    options: TextOptions<LiteRtLmTextModelOptions>
+  ): boolean | undefined {
     const asked = options.modelOptions?.enableThinking
     if (asked !== undefined) return asked
     const level = resolveReasoning(options.reasoning, this.reasoning)?.value
@@ -315,26 +438,46 @@ export class LiteRtLmTextAdapter<TModel extends LiteRtLmModel> extends BaseTextA
   /** A step's conversation: LiteRT-LM's `ConversationConfig`, with the history as its preface. */
   private conversationConfig(
     options: TextOptions<LiteRtLmTextModelOptions>,
-    step: { system: string; history: Array<Message>; tools: ReadonlyArray<Tool>; thinking: boolean | undefined }
+    step: {
+      system: string
+      history: Array<Message>
+      tools: ReadonlyArray<Tool>
+      thinking: boolean | undefined
+    }
   ): ConversationConfig {
-    const { samplerParams, maxOutputTokens, enableConstrainedDecoding } = options.modelOptions ?? {}
+    const { samplerParams, maxOutputTokens, enableConstrainedDecoding } =
+      options.modelOptions ?? {}
     const tools = step.tools.map(
       (tool) =>
         ({
           type: "function",
-          function: { name: tool.name, description: tool.description ?? "", parameters: tool.inputSchema ?? { type: "object", properties: {} } }
+          function: {
+            name: tool.name,
+            description: tool.description ?? "",
+            parameters: tool.inputSchema ?? { type: "object", properties: {} }
+          }
         }) as LiteRtTool
     )
     return {
       preface: {
-        messages: [...(step.system ? [{ role: "system", content: step.system }] : []), ...step.history],
+        messages: [
+          ...(step.system ? [{ role: "system", content: step.system }] : []),
+          ...step.history
+        ],
         ...(tools.length > 0 && { tools }),
-        ...(step.thinking !== undefined && { extra_context: { enable_thinking: step.thinking } })
+        ...(step.thinking !== undefined && {
+          extra_context: { enable_thinking: step.thinking }
+        })
       },
       ...((samplerParams !== undefined || maxOutputTokens !== undefined) && {
-        sessionConfig: { ...(samplerParams !== undefined && { samplerParams }), ...(maxOutputTokens !== undefined && { maxOutputTokens }) }
+        sessionConfig: {
+          ...(samplerParams !== undefined && { samplerParams }),
+          ...(maxOutputTokens !== undefined && { maxOutputTokens })
+        }
       }),
-      ...(enableConstrainedDecoding !== undefined && { enableConstrainedDecoding })
+      ...(enableConstrainedDecoding !== undefined && {
+        enableConstrainedDecoding
+      })
     }
   }
 
@@ -380,17 +523,36 @@ export class LiteRtLmTextAdapter<TModel extends LiteRtLmModel> extends BaseTextA
   }
 
   /** A response's token counts, from the engine's benchmark: nothing where it isn't on, or counted none. */
-  private async usage(conversation: RuntimeConversation): Promise<{ usage: TokenUsage; written: number } | undefined> {
+  private async usage(
+    conversation: RuntimeConversation
+  ): Promise<{ usage: TokenUsage; written: number } | undefined> {
     try {
-      const { lastPrefillTokenCount: read, lastDecodeTokenCount: written } = await conversation.getBenchmarkInfo()
+      const { lastPrefillTokenCount: read, lastDecodeTokenCount: written } =
+        await conversation.getBenchmarkInfo()
       if (!(read > 0) && !(written > 0)) return undefined
-      return { usage: buildBaseUsage({ promptTokens: read, completionTokens: written, totalTokens: read + written }), written }
+      return {
+        usage: buildBaseUsage({
+          promptTokens: read,
+          completionTokens: written,
+          totalTokens: read + written
+        }),
+        written
+      }
     } catch {
       return undefined
     }
   }
 
-  async *chatStream(options: TextOptions<LiteRtLmTextModelOptions>): AsyncIterable<AdapterYieldChunk> {
+  chatStream(
+    options: TextOptions<LiteRtLmTextModelOptions>
+  ): AsyncIterable<AdapterYieldChunk> {
+    // Each call's arguments as its tool's schema allows them, however the model made the call.
+    return withDeclaredArguments(this.chatSteps(options), options.tools)
+  }
+
+  private async *chatSteps(
+    options: TextOptions<LiteRtLmTextModelOptions>
+  ): AsyncIterable<AdapterYieldChunk> {
     const runId = options.runId ?? nextId("run")
     const { threadId } = options
     const messageId = nextId("msg")
@@ -409,7 +571,9 @@ export class LiteRtLmTextAdapter<TModel extends LiteRtLmModel> extends BaseTextA
 
     try {
       signal?.throwIfAborted()
-      const { history, turn } = historyAndTurn(toLiteRtMessages(options.messages))
+      const { history, turn } = historyAndTurn(
+        toLiteRtMessages(options.messages)
+      )
       const config = this.conversationConfig(options, {
         system: instructionOf(options.systemPrompts),
         history,
@@ -422,46 +586,122 @@ export class LiteRtLmTextAdapter<TModel extends LiteRtLmModel> extends BaseTextA
       const closeReasoning = function* (): Generator<AdapterYieldChunk> {
         if (!reasoningOpen) return
         reasoningOpen = false
-        yield { type: EventType.REASONING_MESSAGE_END, messageId: reasoningId, model, timestamp: timestamp() }
-        yield { type: EventType.REASONING_END, messageId: reasoningId, model, timestamp: timestamp() }
+        yield {
+          type: EventType.REASONING_MESSAGE_END,
+          messageId: reasoningId,
+          model,
+          timestamp: timestamp()
+        }
+        yield {
+          type: EventType.REASONING_END,
+          messageId: reasoningId,
+          model,
+          timestamp: timestamp()
+        }
       }
-      const textEvents = function* (delta: string): Generator<AdapterYieldChunk> {
+      const textEvents = function* (
+        delta: string
+      ): Generator<AdapterYieldChunk> {
         if (!delta) return
         yield* closeReasoning()
-        if (!text) yield { type: EventType.TEXT_MESSAGE_START, messageId, role: "assistant", model, timestamp: timestamp() }
+        if (!text)
+          yield {
+            type: EventType.TEXT_MESSAGE_START,
+            messageId,
+            role: "assistant",
+            model,
+            timestamp: timestamp()
+          }
         text += delta
-        yield { type: EventType.TEXT_MESSAGE_CONTENT, messageId, delta, content: text, model, timestamp: timestamp() }
+        yield {
+          type: EventType.TEXT_MESSAGE_CONTENT,
+          messageId,
+          delta,
+          content: text,
+          model,
+          timestamp: timestamp()
+        }
       }
-      const reasoningEvents = function* (delta: string): Generator<AdapterYieldChunk> {
+      const reasoningEvents = function* (
+        delta: string
+      ): Generator<AdapterYieldChunk> {
         if (!delta) return
         if (!reasoningOpen) {
           reasoningOpen = true
-          yield { type: EventType.REASONING_START, messageId: reasoningId, model, timestamp: timestamp() }
-          yield { type: EventType.REASONING_MESSAGE_START, messageId: reasoningId, role: "reasoning", model, timestamp: timestamp() }
+          yield {
+            type: EventType.REASONING_START,
+            messageId: reasoningId,
+            model,
+            timestamp: timestamp()
+          }
+          yield {
+            type: EventType.REASONING_MESSAGE_START,
+            messageId: reasoningId,
+            role: "reasoning",
+            model,
+            timestamp: timestamp()
+          }
         }
-        yield { type: EventType.REASONING_MESSAGE_CONTENT, messageId: reasoningId, delta, model, timestamp: timestamp() }
+        yield {
+          type: EventType.REASONING_MESSAGE_CONTENT,
+          messageId: reasoningId,
+          delta,
+          model,
+          timestamp: timestamp()
+        }
       }
 
       const calls: Array<{ id: string; name: string; arguments: string }> = []
       let counted: Awaited<ReturnType<LiteRtLmTextAdapter<TModel>["usage"]>>
-      for await (const chunk of this.respond(config, turn, signal, async (conversation) => {
-        counted = await this.usage(conversation)
-      })) {
+      for await (const chunk of this.respond(
+        config,
+        turn,
+        signal,
+        async (conversation) => {
+          counted = await this.usage(conversation)
+        }
+      )) {
         // Thinking comes in the chunk's channels, the answer in its content, calls as calls.
-        for (const thought of Object.values(chunk.channels ?? {})) yield* reasoningEvents(thought)
+        for (const thought of Object.values(chunk.channels ?? {}))
+          yield* reasoningEvents(thought)
         yield* textEvents(chunkText(chunk.content))
         for (const call of chunk.tool_calls ?? []) {
-          calls.push({ id: call.id || nextId("call"), name: call.function.name, arguments: JSON.stringify(call.function.arguments ?? {}) })
+          calls.push({
+            id: call.id || nextId("call"),
+            name: call.function.name,
+            arguments: JSON.stringify(call.function.arguments ?? {})
+          })
         }
       }
       // Stopped after the last chunk, while the conversation was closed: no calls go out, and the run doesn't finish.
       signal?.throwIfAborted()
 
       yield* closeReasoning()
-      if (text) yield { type: EventType.TEXT_MESSAGE_END, messageId, model, timestamp: timestamp() }
+      if (text)
+        yield {
+          type: EventType.TEXT_MESSAGE_END,
+          messageId,
+          model,
+          timestamp: timestamp()
+        }
       for (const [index, call] of calls.entries()) {
-        yield { type: EventType.TOOL_CALL_START, toolCallId: call.id, toolCallName: call.name, parentMessageId: messageId, index, model, timestamp: timestamp() }
-        yield { type: EventType.TOOL_CALL_ARGS, toolCallId: call.id, delta: call.arguments, args: call.arguments, model, timestamp: timestamp() }
+        yield {
+          type: EventType.TOOL_CALL_START,
+          toolCallId: call.id,
+          toolCallName: call.name,
+          parentMessageId: messageId,
+          index,
+          model,
+          timestamp: timestamp()
+        }
+        yield {
+          type: EventType.TOOL_CALL_ARGS,
+          toolCallId: call.id,
+          delta: call.arguments,
+          args: call.arguments,
+          model,
+          timestamp: timestamp()
+        }
         yield {
           type: EventType.TOOL_CALL_END,
           toolCallId: call.id,
@@ -479,12 +719,22 @@ export class LiteRtLmTextAdapter<TModel extends LiteRtLmModel> extends BaseTextA
         threadId,
         model,
         timestamp: timestamp(),
-        finishReason: calls.length > 0 ? "tool_calls" : cap !== undefined && counted !== undefined && counted.written >= cap ? "length" : "stop",
+        finishReason:
+          calls.length > 0
+            ? "tool_calls"
+            : cap !== undefined &&
+                counted !== undefined &&
+                counted.written >= cap
+              ? "length"
+              : "stop",
         ...(counted && { usage: counted.usage })
       }
     } catch (error) {
       const aborted = !!signal?.aborted
-      options.logger.errors("litert-lm chatStream failed", { error, source: "litert-lm.chatStream" })
+      options.logger.errors("litert-lm chatStream failed", {
+        error,
+        source: "litert-lm.chatStream"
+      })
       const message = error instanceof Error ? error.message : String(error)
       const code = aborted ? "aborted" : (error as { code?: unknown })?.code
       yield {
@@ -507,13 +757,22 @@ export class LiteRtLmTextAdapter<TModel extends LiteRtLmModel> extends BaseTextA
    * JSON, with thinking off. Nothing holds the model to the schema: check the
    * answer (`chat()` does, with the schema).
    */
-  async structuredOutput(options: StructuredOutputOptions<LiteRtLmTextModelOptions>): Promise<StructuredOutputResult<unknown>> {
+  async structuredOutput(
+    options: StructuredOutputOptions<LiteRtLmTextModelOptions>
+  ): Promise<StructuredOutputResult<unknown>> {
     const { chatOptions, outputSchema } = options
     const signal = signalOf(chatOptions)
     signal?.throwIfAborted()
-    const { history, turn } = historyAndTurn(toLiteRtMessages(chatOptions.messages))
+    const { history, turn } = historyAndTurn(
+      toLiteRtMessages(chatOptions.messages)
+    )
     const config = this.conversationConfig(chatOptions, {
-      system: [instructionOf(chatOptions.systemPrompts), schemaInstruction(outputSchema)].filter(Boolean).join("\n\n"),
+      system: [
+        instructionOf(chatOptions.systemPrompts),
+        schemaInstruction(outputSchema)
+      ]
+        .filter(Boolean)
+        .join("\n\n"),
       history,
       tools: [],
       // Off where the model has the switch: the answer is the JSON alone.
@@ -521,20 +780,35 @@ export class LiteRtLmTextAdapter<TModel extends LiteRtLmModel> extends BaseTextA
     })
     let text = ""
     let counted: Awaited<ReturnType<LiteRtLmTextAdapter<TModel>["usage"]>>
-    for await (const chunk of this.respond(config, turn, signal, async (conversation) => {
-      counted = await this.usage(conversation)
-    })) {
+    for await (const chunk of this.respond(
+      config,
+      turn,
+      signal,
+      async (conversation) => {
+        counted = await this.usage(conversation)
+      }
+    )) {
       text += chunkText(chunk.content)
     }
     // Stopped after the last chunk, while the conversation was closed: no answer.
     signal?.throwIfAborted()
     const cap = chatOptions.modelOptions?.maxOutputTokens
     if (cap !== undefined && counted !== undefined && counted.written >= cap) {
-      throw Object.assign(new Error("The answer was cut off before it was complete (maxOutputTokens)"), { code: "length" })
+      throw Object.assign(
+        new Error(
+          "The answer was cut off before it was complete (maxOutputTokens)"
+        ),
+        { code: "length" }
+      )
     }
     const rawText = unfenced(text)
     // A SyntaxError, TanStack's parse failure, if it isn't JSON.
-    return { data: JSON.parse(rawText) as unknown, rawText, model: this.model, ...(counted && { usage: counted.usage }) }
+    return {
+      data: JSON.parse(rawText) as unknown,
+      rawText,
+      model: this.model,
+      ...(counted && { usage: counted.usage })
+    }
   }
 }
 
@@ -549,6 +823,9 @@ export class LiteRtLmTextAdapter<TModel extends LiteRtLmModel> extends BaseTextA
  * }
  * ```
  */
-export function litertLmText<TModel extends LiteRtLmModel>(model: TModel, config: LiteRtLmConfig = {}): LiteRtLmTextAdapter<TModel> {
+export function litertLmText<TModel extends LiteRtLmModel>(
+  model: TModel,
+  config: LiteRtLmConfig = {}
+): LiteRtLmTextAdapter<TModel> {
   return new LiteRtLmTextAdapter(config, model)
 }

@@ -51,6 +51,7 @@
     "test": "node --import @swc-node/register/esm-register --test \"src/**/*.test.ts\""
   },
   "dependencies": {
+    "@tanstack-ai-browser/shared": "workspace:*",
     "@tanstack/ai-openai": "^1.2.1"
   },
   "peerDependencies": {
