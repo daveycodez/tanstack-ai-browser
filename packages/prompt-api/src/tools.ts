@@ -101,7 +101,9 @@ export function declaredArguments(
     // Closed with no keys declared: `{}` is the only valid input.
     const none =
       closed && Object.keys(properties).length === 0 && patterns.length === 0
-    const kept: Record<string, unknown> = {}
+    // Entries, then `Object.fromEntries`: every key stays an own property ("__proto__" assigned to `{}` would set
+    // the prototype, and the key would be lost).
+    const kept: Array<[string, unknown]> = []
     for (const [key, item] of Object.entries(value)) {
       const matched = patterns.filter(({ pattern }) => pattern.test(key))
       const named = Object.hasOwn(properties, key)
@@ -113,16 +115,16 @@ export function declaredArguments(
           dropped = true
           continue
         }
-        kept[key] = allowed(schema.additionalProperties, item)
+        kept.push([key, allowed(schema.additionalProperties, item)])
         continue
       }
       const subs = [
         ...(named ? [properties[key]] : []),
         ...matched.map(({ sub }) => sub)
       ]
-      kept[key] = subs.reduce<unknown>((v, sub) => allowed(sub, v), item)
+      kept.push([key, subs.reduce<unknown>((v, sub) => allowed(sub, v), item)])
     }
-    return kept
+    return Object.fromEntries(kept)
   }
   const kept = allowed(tool?.inputSchema, args)
   return dropped ? { args: kept, dropped } : { args, dropped }

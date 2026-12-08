@@ -1213,6 +1213,33 @@ test("at every level a schema closes, an object that declares no keys loses them
   })
 })
 
+test("a repair keeps every other key as written, __proto__ included", () => {
+  const tool = {
+    name: "tag_issue",
+    description: "",
+    inputSchema: {
+      type: "object",
+      properties: {
+        labels: { type: "object", additionalProperties: { type: "string" } },
+        options: { type: "object", properties: {}, additionalProperties: false }
+      },
+      additionalProperties: false
+    } as JSONSchema
+  }
+  // JSON.parse, as a call is read: "__proto__" is an own key, not the prototype.
+  const args = JSON.parse(
+    '{"labels": {"__proto__": "documentation", "bug": "yes"}, "options": {"fast": true}}'
+  ) as Record<string, unknown>
+  const { call, repaired } = readWith([tool], [fence("tag_issue", args)])
+  assert.equal(repaired, true)
+  const labels = (call?.arguments as Record<string, unknown>).labels
+  assert.deepEqual(Object.keys(labels as object), ["__proto__", "bug"])
+  assert.equal(
+    JSON.stringify(call?.arguments),
+    '{"labels":{"__proto__":"documentation","bug":"yes"},"options":{}}'
+  )
+})
+
 test("anyOf, oneOf and $ref aren't read into: which branch a value takes isn't known", () => {
   const branch = {
     type: "object",
