@@ -50,7 +50,8 @@ type Schema = {
  * every key, as written.
  *
  * Read into: `properties`, `patternProperties`, an `additionalProperties`
- * schema, `items`, `prefixItems` and `allOf`, which every value must pass. Not
+ * schema, `items`, `prefixItems`, a tuple's `additionalItems` and `allOf`,
+ * which every value must pass. Not
  * `anyOf`, `oneOf` or `$ref`: which branch a value takes isn't known here.
  * `dropped` says whether a key went.
  */
@@ -79,7 +80,11 @@ export function declaredArguments(
         : Array.isArray(schema.items)
           ? schema.items
           : []
-      const rest = Array.isArray(schema.items) ? undefined : schema.items
+      // After the prefix: `items` beside `prefixItems`, `additionalItems` beside an array of `items` (a tuple).
+      const rest =
+        !Array.isArray(schema.prefixItems) && Array.isArray(schema.items)
+          ? schema.additionalItems
+          : schema.items
       return value.map((item, i) =>
         allowed(i < prefix.length ? prefix[i] : rest, item)
       )

@@ -1143,7 +1143,7 @@ test("a tool that declares no arguments and closes its schema gets {}; an open o
   }
 })
 
-test("keys go at every level a schema closes: properties, items, prefixItems, patternProperties, additionalProperties schemas and allOf", () => {
+test("keys go at every level a schema closes: properties, items, prefixItems, a tuple's additionalItems, patternProperties, additionalProperties schemas and allOf", () => {
   const closedCard = {
     type: "object",
     properties: { name: { type: "string" } },
@@ -1157,6 +1157,11 @@ test("keys go at every level a schema closes: properties, items, prefixItems, pa
       properties: {
         cards: { type: "array", items: closedCard },
         pair: { type: "array", prefixItems: [closedCard] },
+        tuple: {
+          type: "array",
+          items: [{ type: "string" }],
+          additionalItems: closedCard
+        },
         notes: { type: "object", properties: { text: { type: "string" } } },
         boards: { type: "object", additionalProperties: closedCard },
         meta: { allOf: [closedCard] }
@@ -1168,6 +1173,7 @@ test("keys go at every level a schema closes: properties, items, prefixItems, pa
   const args = {
     cards: [{ name: "Opt", count: 4 }, { name: "Duress" }],
     pair: [{ name: "Opt", side: true }],
+    tuple: ["main", { name: "Opt", extra: true }],
     notes: { text: "fast", mood: "good" },
     boards: { side: { name: "Duress", count: 2 } },
     tag_main: { name: "Opt", color: "blue" },
@@ -1180,6 +1186,7 @@ test("keys go at every level a schema closes: properties, items, prefixItems, pa
       arguments: {
         cards: [{ name: "Opt" }, { name: "Duress" }],
         pair: [{ name: "Opt" }],
+        tuple: ["main", { name: "Opt" }],
         // notes doesn't close: its own keys stay.
         notes: { text: "fast", mood: "good" },
         boards: { side: { name: "Duress" } },
