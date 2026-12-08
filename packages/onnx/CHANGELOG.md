@@ -1,3 +1,7 @@
+## 0.3.15 (2026-12-08)
+
+This was a version bump only for onnx to align it with other projects, there were no code changes.
+
 ## 0.3.14 (2026-12-07)
 
 This was a version bump only for onnx to align it with other projects, there were no code changes.

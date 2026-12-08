@@ -1,3 +1,15 @@
+## 0.3.15 (2026-12-08)
+
+### 🩹 Fixes
+
+- **afm:** every type in a forced call's schema gets a name of its tool's own, nested ones included ([2c75e06](https://github.com/daveycodez/tanstack-ai-browser/commit/2c75e06))
+- **afm:** a forced call stays forced when its response resumes; each tool's schema definitions keep their own names ([96f28d1](https://github.com/daveycodez/tanstack-ai-browser/commit/96f28d1))
+- **afm:** resume a waiting response in the next step's tool-calling mode; force required calls before iOS/macOS 27 ([9243e20](https://github.com/daveycodez/tanstack-ai-browser/commit/9243e20))
+
+### ❤️ Thank You
+
+- daveycodez
+
 ## 0.3.14 (2026-12-07)
 
 This was a version bump only for afm to align it with other projects, there were no code changes.
