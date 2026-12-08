@@ -1843,6 +1843,101 @@ test("a step that must call one tool, named, answers a call to that tool alone; 
   )
 })
 
+const decodingFailure: Event = {
+  type: "error",
+  code: "decodingFailure",
+  message:
+    'decodingFailure(FoundationModels.LanguageModelSession.GenerationError.Context(debugDescription: "Failed to extract content", underlyingErrors: []))'
+}
+
+test("before iOS/macOS 27, a forced call the framework fails to decode is asked again of a new session, and the step still makes its call", async () => {
+  native.replies = [
+    [decodingFailure],
+    [
+      {
+        type: "done",
+        text: '{"name": "add_to_cart", "arguments": {"item": "tea", "quantity": 1}}'
+      }
+    ]
+  ]
+  const messages = [
+    user("I like tea"),
+    { role: "assistant", content: "Tea is lovely." },
+    user("can you add one?")
+  ]
+  const chunks = await run(afmText({ native }), {
+    tools: [weather, cart],
+    toolChoice: "required",
+    messages,
+    modelOptions: { maximumResponseTokens: 300 }
+  })
+  assert.ok(!chunks.some((c) => c.type === "RUN_ERROR"))
+  const end = chunks.find((c) => c.type === "TOOL_CALL_END")
+  assert.equal(end?.toolCallName, "add_to_cart")
+  assert.deepEqual(end?.input, { item: "tea", quantity: 1 })
+  assert.equal(chunks.at(-1)?.finishReason, "tool_calls")
+  // Asked twice, under the same schema, prompt and cap; the second time of a new session holding the conversation before
+  // the message, and the failed one is gone.
+  const [first, second] = native.named("respond") as Array<{
+    sessionId: string
+    prompt: string
+    schema?: unknown
+    options: Record<string, unknown>
+  }>
+  assert.ok(first.schema)
+  assert.deepEqual(second.schema, first.schema)
+  assert.equal(second.prompt, "can you add one?")
+  assert.equal(second.prompt, first.prompt)
+  assert.equal(second.options.maximumResponseTokens, 300)
+  assert.notEqual(second.sessionId, first.sessionId)
+  const sessions = native.named("createSession") as Array<{
+    sessionId: string
+    messages: Array<{ role: string; text: string }>
+  }>
+  const fresh = sessions.find((s) => s.sessionId === second.sessionId)
+  assert.deepEqual(
+    fresh?.messages.map((m) => [m.role, m.text]),
+    [
+      ["user", "I like tea"],
+      ["assistant", "Tea is lovely."]
+    ]
+  )
+  assert.ok(
+    native.named("deleteSession").some((o) => o.sessionId === first.sessionId)
+  )
+})
+
+test("a forced call that fails to decode every time it's asked ends with the framework's error; other errors aren't asked again", async () => {
+  native.replies = [[decodingFailure], [decodingFailure], [decodingFailure]]
+  const chunks = await run(afmText({ native }), {
+    tools: [weather, cart],
+    toolChoice: "required"
+  })
+  const error = chunks.at(-1) as { type: string; error?: { code?: string } }
+  assert.equal(error.type, "RUN_ERROR")
+  assert.equal(error.error?.code, "decodingFailure")
+  assert.equal(native.named("respond").length, 3)
+
+  // A refusal is the guardrails' answer: asking again gets it again.
+  native = new FakeNative()
+  native.replies = [
+    [{ type: "error", code: "guardrailViolation", message: "Refused" }]
+  ]
+  const refused = await run(afmText({ native }), {
+    tools: [weather, cart],
+    toolChoice: "required"
+  })
+  assert.equal(refused.at(-1)?.type, "RUN_ERROR")
+  assert.equal(native.named("respond").length, 1)
+
+  // A step free to answer in words isn't asked again either: nothing here held it to a schema.
+  native = new FakeNative()
+  native.replies = [[decodingFailure]]
+  const free = await run(afmText({ native }), { tools: [weather, cart] })
+  assert.equal(free.at(-1)?.type, "RUN_ERROR")
+  assert.equal(native.named("respond").length, 1)
+})
+
 test("before iOS/macOS 27, a forced call's response that called a tool first is still read as a call when the next step resumes it", async () => {
   // The schema's response called a tool (a lookup) before answering: the step with its result resumes it, and the
   // answer that ends it is the call the first step had to make, not text.

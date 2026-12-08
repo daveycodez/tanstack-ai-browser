@@ -211,6 +211,8 @@ type Thread = {
    * is still the call.
    */
   forced?: boolean
+  /** The `maximumResponseTokens` of the forced response under way: one asked again (see `FORCED_CALL_RETRIES`) gets the same. */
+  forcedTokens?: number
 }
 
 /** A native side that changes no session's conversation (see `AfmTextAdapter.able`). */
@@ -316,6 +318,12 @@ function callSchema(
     definitions
   }
 }
+
+/**
+ * How many times a forced call (see `callSchema`) is asked again when the framework fails to decode its answer
+ * (`decodingFailure`), before the step fails with that error.
+ */
+const FORCED_CALL_RETRIES = 2
 
 /** What a step without notes prompts its session with: its message, or after a tool's results `resultsReplyPrompt`. */
 /** A step under way in a thread, from before its RUN_STARTED (see the adapter's `active`). */
@@ -1091,6 +1099,7 @@ export class AfmTextAdapter extends BaseTextAdapter<
             ? callSchema(offeredTools(options))
             : undefined
         thread.forced = !!call
+        thread.forcedTokens = call ? tokens : undefined
         schema ??= call
         this.alive(since)
         const queue = new EventQueue()
@@ -1543,7 +1552,9 @@ export class AfmTextAdapter extends BaseTextAdapter<
           ...(usage && { usage })
         }
       }.bind(this)
-      const queue = thread.queue as EventQueue
+      let queue = thread.queue as EventQueue
+      // Forced calls (see `callSchema`) asked again after the framework failed to decode one.
+      let reasked = 0
       for (;;) {
         const event: NativeEvent = first ?? (await queue.next(signal))
         first = undefined
@@ -1698,6 +1709,34 @@ export class AfmTextAdapter extends BaseTextAdapter<
             ...(usage && { usage })
           }
           return
+        } else if (
+          thread.forced &&
+          event.code === "decodingFailure" &&
+          !text &&
+          reasked < FORCED_CALL_RETRIES
+        ) {
+          // A call the step had to make whose answer the framework failed to decode: asked again of a new session
+          // that holds the conversation as chat() has it, under the same schema. The step still makes a call, and
+          // the caller doesn't get the framework's error. AFM 2 Core (an iPad, iOS 26) threw it now and then at
+          // DeckGen's "can you add one?" under `toolChoice: "required"` ("Failed to extract content"); the same call
+          // passed on other runs. (A structured answer cut off at `maximumResponseTokens` is a "length" error, not this.)
+          reasked += 1
+          thread.thought = undefined
+          thread.handed.clear()
+          await this.renew(
+            thread,
+            options,
+            toNativeMessages(
+              options.messages.at(-1)?.role === "user"
+                ? options.messages.slice(0, -1)
+                : options.messages
+            )
+          )
+          queue = await respond(
+            askOf(options, step.prompt, await this.editsTranscript()),
+            thread.forcedTokens,
+            "required"
+          )
         } else {
           throw Object.assign(new Error(event.message), { code: event.code })
         }
