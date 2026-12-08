@@ -205,6 +205,12 @@ type Thread = {
    * call id, put back in its place once the turn's reply is done.
    */
   handed: Map<string, string>
+  /**
+   * Whether the response under way answers `callSchema`: a call it must make where the framework can't make it.
+   * The response's, not a step's: one that calls a tool first goes on in the step with the result, and its answer
+   * is still the call.
+   */
+  forced?: boolean
 }
 
 /** A native side that changes no session's conversation (see `AfmTextAdapter.able`). */
@@ -253,16 +259,45 @@ function callSchema(
   tools: ReadonlyArray<Tool>
 ): NativeGenerationSchema | undefined {
   if (tools.length === 0) return undefined
-  // Each tool's named types, once each: two tools' types of one name are taken to be one.
-  const definitions = new Map<string, NativeSchema>()
+  const definitions: Array<NativeSchema> = []
   const calls = tools.map((tool): NativeSchema => {
     const args = toNativeSchema(
       tool.inputSchema ?? { type: "object", properties: {} },
       tool.name
     )
-    for (const definition of args.definitions)
-      if ("name" in definition && !definitions.has(definition.name))
-        definitions.set(definition.name, definition)
+    // Each tool's named types under its own name: two tools' `$defs.Item` are two types.
+    const own = (name: string) => `${tool.name}_${name}`
+    const named = new Set(
+      args.definitions.flatMap((d) => ("name" in d ? [d.name] : []))
+    )
+    const rename = (schema: NativeSchema): NativeSchema => {
+      switch (schema.kind) {
+        case "reference":
+          return named.has(schema.name)
+            ? { ...schema, name: own(schema.name) }
+            : schema
+        case "object":
+          return {
+            ...schema,
+            properties: schema.properties.map((p) => ({
+              ...p,
+              schema: rename(p.schema)
+            }))
+          }
+        case "anyOf":
+          return { ...schema, choices: schema.choices.map(rename) }
+        case "array":
+          return { ...schema, items: rename(schema.items) }
+        default:
+          return schema
+      }
+    }
+    for (const definition of args.definitions) {
+      const renamed = rename(definition)
+      definitions.push(
+        "name" in renamed ? { ...renamed, name: own(renamed.name) } : renamed
+      )
+    }
     return {
       kind: "object",
       name: `${tool.name}Call`,
@@ -272,7 +307,7 @@ function callSchema(
           optional: false,
           schema: { kind: "string", constant: tool.name }
         },
-        { name: "arguments", optional: false, schema: args.root }
+        { name: "arguments", optional: false, schema: rename(args.root) }
       ]
     }
   })
@@ -281,7 +316,7 @@ function callSchema(
       calls.length === 1
         ? (calls[0] as NativeSchema)
         : { kind: "anyOf", name: "ToolCall", choices: calls },
-    definitions: [...definitions.values()]
+    definitions
   }
 }
 
@@ -1043,8 +1078,6 @@ export class AfmTextAdapter extends BaseTextAdapter<
         options.modelOptions ?? {}
       // A new message starts a new turn: nothing of an earlier turn's thinking is left to take out.
       if (!step.results) thread.thought = undefined
-      // Whether the step's reply is a call held to `callSchema`: one it must make where the framework can't make it.
-      let forced = false
       // A response of the session's to `prompt`, as events.
       const respond = async (
         prompt: string,
@@ -1060,7 +1093,7 @@ export class AfmTextAdapter extends BaseTextAdapter<
           !(await this.forcesCalls())
             ? callSchema(offeredTools(options))
             : undefined
-        forced = !!call
+        thread.forced = !!call
         schema ??= call
         this.alive(since)
         const queue = new EventQueue()
@@ -1575,11 +1608,12 @@ export class AfmTextAdapter extends BaseTextAdapter<
             ...(usage && { usage })
           }
           return
-        } else if (event.type === "done" && forced) {
+        } else if (event.type === "done" && thread.forced) {
           // A call the step had to make, as the schema's answer: the step's call. The session holds it as a
           // structured answer, not a call: it ends, and the step with the call's result starts a new one, which
           // holds it as a call.
           thread.queue = undefined
+          thread.forced = false
           this.queues.delete(thread.sessionId)
           let call: WrittenCall
           try {

@@ -1811,6 +1811,92 @@ test("a step that must call one tool, named, answers a call to that tool alone; 
   )
 })
 
+test("before iOS/macOS 27, a forced call's response that called a tool first is still read as a call when the next step resumes it", async () => {
+  // The schema's response called a tool (a lookup) before answering: the step with its result resumes it, and the
+  // answer that ends it is the call the first step had to make, not text.
+  native.replies = [pausedCall]
+  native.resumes = [
+    [
+      {
+        type: "done",
+        text: '{"name": "add_to_cart", "arguments": {"item": "tea", "quantity": 1}}'
+      }
+    ]
+  ]
+  const adapter = afmText({ native })
+  await run(adapter, { tools: [weather, cart], toolChoice: "required" })
+  assert.ok((native.named("respond")[0] as { schema?: unknown }).schema)
+  const second = await run(adapter, {
+    tools: [weather, cart],
+    toolChoice: "required",
+    messages: afterCall()
+  })
+  assert.equal(native.named("submitToolResult").length, 1)
+  assert.equal(textIn(second), "")
+  const end = second.find((c) => c.type === "TOOL_CALL_END")
+  assert.equal(end?.toolCallName, "add_to_cart")
+  assert.deepEqual(end?.input, { item: "tea", quantity: 1 })
+  assert.equal(second.at(-1)?.finishReason, "tool_calls")
+})
+
+test("a forced call's schema keeps each tool's own definitions: two tools' types of one name stay apart", async () => {
+  const withItem = (name: string, required: string) => ({
+    name,
+    description: name,
+    inputSchema: {
+      type: "object",
+      properties: { item: { $ref: "#/$defs/Item" } },
+      required: ["item"],
+      $defs: {
+        Item: {
+          type: "object",
+          properties: { [required]: { type: "string" } },
+          required: [required]
+        }
+      }
+    }
+  })
+  native.replies = [
+    [
+      {
+        type: "done",
+        text: '{"name": "read_item", "arguments": {"item": {"id": "1"}}}'
+      }
+    ]
+  ]
+  await run(afmText({ native }), {
+    tools: [withItem("read_item", "id"), withItem("write_item", "text")],
+    toolChoice: "required"
+  })
+  type Node = {
+    kind: string
+    name?: string
+    properties?: Array<{ name: string; schema: Node }>
+    choices?: Array<Node>
+  }
+  const schema = (
+    native.named("respond")[0] as unknown as {
+      schema: { root: Node; definitions: Array<Node> }
+    }
+  ).schema
+  const names = schema.definitions.map((d) => d.name)
+  assert.equal(new Set(names).size, names.length)
+  // Each call's `item` refers to a definition holding its own tool's property.
+  for (const [call, field] of [
+    [0, "id"],
+    [1, "text"]
+  ] as const) {
+    const args = schema.root.choices?.[call].properties?.[1].schema
+    const ref = args?.properties?.[0].schema
+    assert.equal(ref?.kind, "reference")
+    const target = schema.definitions.find((d) => d.name === ref?.name)
+    assert.deepEqual(
+      target?.properties?.map((p) => p.name),
+      [field]
+    )
+  }
+})
+
 test("a request already stopped starts no native work, even when the bridge would answer at once", async () => {
   const adapter = afmText({ native })
   native.replies = [[{ type: "done", text: "Finished anyway." }]]
