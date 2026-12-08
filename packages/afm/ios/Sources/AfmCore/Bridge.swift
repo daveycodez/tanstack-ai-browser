@@ -268,8 +268,6 @@ final class BridgeSession: @unchecked Sendable {
     private var answered: Set<String> = []
     /// The session's tokens when the current pass of the model began (see `usage()`).
     private var passStart: (input: Int, cached: Int, output: Int)?
-    /// Whether the response in progress has called a tool (see `run`, on the word "null" and tool names).
-    private var called = false
 
     /// Whether the session's own transcript can be changed: iOS/macOS 27, unless it's `fixed`.
     private var inPlace: Bool {
@@ -321,7 +319,6 @@ final class BridgeSession: @unchecked Sendable {
             guard task == nil else { throw Schema.Unsupported(description: "Session \(id) is responding") }
             self.turn = turn
             answered = []
-            called = false
             task = Task { [self] in await run(prompt, options, schema, includeSchemaInPrompt) }
         }
     }
@@ -353,30 +350,38 @@ final class BridgeSession: @unchecked Sendable {
                     throw CutOff(cap: options.maximumResponseTokens ?? 0)
                 }
             } else {
-                // A response whose whole text is the word "null", or the name of one of the
-                // session's tools, is held back until it's known whether it calls a tool: before a
+                // Text that is so far the word "null", or the name of one of the session's tools (or
+                // the start of one), is held back until it's known whether it's the answer: before a
                 // tool call, the model sometimes writes that and nothing else as its text (AFM 2 Core
                 // on an iPad: "null" in replies after notes, 4 of 52 such responses; the name of the
                 // tool it then calls, as in "lookupCardsByName" before that tool's call, 3 of 3 runs
-                // of one app's input). It isn't sent then. Before or after the calls: the stream gave
-                // it after the calls were made.
-                let words: Set<String> = Set(["null"] + tools.map(\.name))
+                // of one app's input). The stream may give it after the calls were made, and a name
+                // may come in parts. Text that goes on past it is sent whole; text that begins again
+                // (the pass after a call) leaves it unsent. Held to the end, it's sent if it's the
+                // response's answer: the transcript's last entry. Before a call, it isn't.
+                let words = ["null"] + tools.map(\.name)
                 var held = false
                 for try await snapshot in session.streamResponse(to: prompt, options: options) {
                     let content = snapshot.content
-                    if words.contains(content), text.isEmpty || held {
+                    let restarted = !content.hasPrefix(text)
+                    if !content.isEmpty, text.isEmpty || held || restarted, words.contains(where: { $0.hasPrefix(content) }) {
                         text = content
                         held = true
                         continue
                     }
-                    // What was held is sent with what follows it, unless the text began again after a tool call.
-                    let delta = content.hasPrefix(text) ? (held ? content : String(content.dropFirst(text.count))) : content
+                    let delta = restarted || held ? content : String(content.dropFirst(text.count))
                     held = false
                     text = content
                     if !delta.isEmpty { send(["type": "delta", "text": delta]) }
                 }
-                // Nothing but that word or name: the answer where no tool was called, else nothing.
-                if held, lock.withLock({ called }) { text = "" }
+                if held {
+                    let last = lock.withLock { session.transcript.last }
+                    if case .response = last, TokenEstimate.text(of: last!) == text {
+                        send(["type": "delta", "text": text])
+                    } else {
+                        text = ""
+                    }
+                }
             }
             // A stopped response's stream may just end.
             try Task.checkCancellation()
@@ -443,7 +448,6 @@ final class BridgeSession: @unchecked Sendable {
         let calls = waiting.indices.filter { !waiting[$0].reported }
         guard !calls.isEmpty else { return }
         for index in calls { waiting[index].reported = true }
-        called = true
         var event: [String: Any] = ["type": "toolCalls", "calls": calls.map { ["id": waiting[$0].id, "name": waiting[$0].name, "arguments": waiting[$0].arguments] }]
         if let pass = passUsage() {
             event["usage"] = pass.usage
