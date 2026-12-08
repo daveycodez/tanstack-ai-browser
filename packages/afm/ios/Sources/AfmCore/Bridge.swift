@@ -268,7 +268,7 @@ final class BridgeSession: @unchecked Sendable {
     private var answered: Set<String> = []
     /// The session's tokens when the current pass of the model began (see `usage()`).
     private var passStart: (input: Int, cached: Int, output: Int)?
-    /// Whether the response in progress has called a tool (see `run`, on the word "null").
+    /// Whether the response in progress has called a tool (see `run`, on the word "null" and tool names).
     private var called = false
 
     /// Whether the session's own transcript can be changed: iOS/macOS 27, unless it's `fixed`.
@@ -353,16 +353,18 @@ final class BridgeSession: @unchecked Sendable {
                     throw CutOff(cap: options.maximumResponseTokens ?? 0)
                 }
             } else {
-                // A response whose whole text is the word "null" is held back until it's known
-                // whether it calls a tool: before a tool call, the model sometimes writes that word
-                // and nothing else as its text (AFM 2 Core on an iPad, in replies after notes: 4 of
-                // 52 such responses; the session's transcript then holds a response "null" ahead of
-                // the calls). It isn't sent then. Before or after the calls: the stream gave it after
-                // the calls were made.
+                // A response whose whole text is the word "null", or the name of one of the
+                // session's tools, is held back until it's known whether it calls a tool: before a
+                // tool call, the model sometimes writes that and nothing else as its text (AFM 2 Core
+                // on an iPad: "null" in replies after notes, 4 of 52 such responses; the name of the
+                // tool it then calls, as in "lookupCardsByName" before that tool's call, 3 of 3 runs
+                // of one app's input). It isn't sent then. Before or after the calls: the stream gave
+                // it after the calls were made.
+                let words: Set<String> = Set(["null"] + tools.map(\.name))
                 var held = false
                 for try await snapshot in session.streamResponse(to: prompt, options: options) {
                     let content = snapshot.content
-                    if content == "null", text.isEmpty || held {
+                    if words.contains(content), text.isEmpty || held {
                         text = content
                         held = true
                         continue
@@ -373,7 +375,7 @@ final class BridgeSession: @unchecked Sendable {
                     text = content
                     if !delta.isEmpty { send(["type": "delta", "text": delta]) }
                 }
-                // Nothing but that word: the answer where no tool was called, else nothing.
+                // Nothing but that word or name: the answer where no tool was called, else nothing.
                 if held, lock.withLock({ called }) { text = "" }
             }
             // A stopped response's stream may just end.
