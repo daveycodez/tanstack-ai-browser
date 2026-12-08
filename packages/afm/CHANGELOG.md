@@ -1,3 +1,14 @@
+## 0.3.17 (2026-12-08)
+
+### 🩹 Fixes
+
+- **afm:** a written call's control tokens are lowercase, as the conversation's are read ([85fb1de](https://github.com/daveycodez/tanstack-ai-browser/commit/85fb1de))
+- **afm:** read back a written call that stands between one more pair of control tokens ([07d632f](https://github.com/daveycodez/tanstack-ai-browser/commit/07d632f))
+
+### ❤️ Thank You
+
+- daveycodez
+
 ## 0.3.16 (2026-12-08)
 
 ### 🩹 Fixes
