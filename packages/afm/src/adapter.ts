@@ -321,7 +321,8 @@ function callSchema(
 
 /**
  * How many times a forced call (see `callSchema`) is asked again when the framework fails to decode its answer
- * (`decodingFailure`), before the step fails with that error.
+ * (`decodingFailure`), before the step fails with that error. Uncapped calls only: on iOS 26 a capped one's failure
+ * comes as "length" (see the bridge's `run`).
  */
 const FORCED_CALL_RETRIES = 2
 
@@ -1098,6 +1099,8 @@ export class AfmTextAdapter extends BaseTextAdapter<
           !(await this.forcesCalls())
             ? callSchema(offeredTools(options))
             : undefined
+        // A request stopped while its session was set up (a forced call asked again opens a new one) starts no response.
+        signal?.throwIfAborted()
         thread.forced = !!call
         thread.forcedTokens = call ? tokens : undefined
         schema ??= call
@@ -1719,7 +1722,9 @@ export class AfmTextAdapter extends BaseTextAdapter<
           // that holds the conversation as chat() has it, under the same schema. The step still makes a call, and
           // the caller doesn't get the framework's error. AFM 2 Core (an iPad, iOS 26) threw it now and then at
           // DeckGen's "can you add one?" under `toolChoice: "required"` ("Failed to extract content"); the same call
-          // passed on other runs. (A structured answer cut off at `maximumResponseTokens` is a "length" error, not this.)
+          // passed on other runs. Only an uncapped call: with `maximumResponseTokens` set, iOS 26's bridge reports any
+          // failure to decode a structured answer as "length" (it has no token counts to tell a cut-off from anything
+          // else), and a cut-off isn't asked again: it would be cut off again.
           reasked += 1
           thread.thought = undefined
           thread.handed.clear()

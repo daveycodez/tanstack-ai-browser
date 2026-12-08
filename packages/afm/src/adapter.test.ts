@@ -1868,16 +1868,15 @@ test("before iOS/macOS 27, a forced call the framework fails to decode is asked 
   const chunks = await run(afmText({ native }), {
     tools: [weather, cart],
     toolChoice: "required",
-    messages,
-    modelOptions: { maximumResponseTokens: 300 }
+    messages
   })
   assert.ok(!chunks.some((c) => c.type === "RUN_ERROR"))
   const end = chunks.find((c) => c.type === "TOOL_CALL_END")
   assert.equal(end?.toolCallName, "add_to_cart")
   assert.deepEqual(end?.input, { item: "tea", quantity: 1 })
   assert.equal(chunks.at(-1)?.finishReason, "tool_calls")
-  // Asked twice, under the same schema, prompt and cap; the second time of a new session holding the conversation before
-  // the message, and the failed one is gone.
+  // Asked twice, under the same schema and prompt (and no cap); the second time of a new session holding the conversation
+  // before the message, and the failed one is gone.
   const [first, second] = native.named("respond") as Array<{
     sessionId: string
     prompt: string
@@ -1888,7 +1887,7 @@ test("before iOS/macOS 27, a forced call the framework fails to decode is asked 
   assert.deepEqual(second.schema, first.schema)
   assert.equal(second.prompt, "can you add one?")
   assert.equal(second.prompt, first.prompt)
-  assert.equal(second.options.maximumResponseTokens, 300)
+  assert.equal(second.options.maximumResponseTokens, undefined)
   assert.notEqual(second.sessionId, first.sessionId)
   const sessions = native.named("createSession") as Array<{
     sessionId: string
@@ -1930,12 +1929,65 @@ test("a forced call that fails to decode every time it's asked ends with the fra
   assert.equal(refused.at(-1)?.type, "RUN_ERROR")
   assert.equal(native.named("respond").length, 1)
 
+  // A capped call that fails to decode comes from iOS 26's bridge as "length" (it can't tell a cut-off from it): a
+  // cut-off isn't asked again, it would be cut off again.
+  native = new FakeNative()
+  native.replies = [
+    [
+      {
+        type: "error",
+        code: "length",
+        message:
+          "The answer passed maximumResponseTokens (300) before it was complete"
+      }
+    ]
+  ]
+  const capped = await run(afmText({ native }), {
+    tools: [weather, cart],
+    toolChoice: "required",
+    modelOptions: { maximumResponseTokens: 300 }
+  })
+  const cut = capped.at(-1) as { type: string; error?: { code?: string } }
+  assert.equal(cut.type, "RUN_ERROR")
+  assert.equal(cut.error?.code, "length")
+  assert.equal(native.named("respond").length, 1)
+
   // A step free to answer in words isn't asked again either: nothing here held it to a schema.
   native = new FakeNative()
   native.replies = [[decodingFailure]]
   const free = await run(afmText({ native }), { tools: [weather, cart] })
   assert.equal(free.at(-1)?.type, "RUN_ERROR")
   assert.equal(native.named("respond").length, 1)
+})
+
+test("a request stopped while a forced call's new session opens starts no second response", async () => {
+  const controller = new AbortController()
+  class StoppedOnReopen extends FakeNative {
+    override async createSession(options: Record<string, unknown>) {
+      await super.createSession(options)
+      if (this.named("createSession").length === 2) controller.abort()
+    }
+  }
+  native = new StoppedOnReopen()
+  native.replies = [
+    [decodingFailure],
+    [
+      {
+        type: "done",
+        text: '{"name": "add_to_cart", "arguments": {"item": "tea", "quantity": 1}}'
+      }
+    ]
+  ]
+  const chunks = await run(afmText({ native }), {
+    tools: [weather, cart],
+    toolChoice: "required",
+    abortController: controller
+  })
+  assert.equal(native.named("createSession").length, 2)
+  assert.equal(native.named("respond").length, 1)
+  assert.equal(chunks.at(-1)?.type, "RUN_ERROR")
+  assert.equal(chunks.at(-1)?.code, "aborted")
+  assert.ok(!chunks.some((c) => c.type === "TOOL_CALL_END"))
 })
 
 test("before iOS/macOS 27, a forced call's response that called a tool first is still read as a call when the next step resumes it", async () => {
