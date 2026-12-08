@@ -37,23 +37,28 @@ type Schema = {
 }
 
 /**
- * A call's arguments without the keys its tool's schema doesn't allow: at
- * every level the schema closes with `additionalProperties: false`, a key it
- * doesn't declare (in `properties`, or by a `patternProperties` pattern) goes.
- * A repair, so callers never see keys the model made up: Gemini Nano (Chrome)
- * copied the schema's `"required": ["edits"]` into an `edit_cards` call beside
- * the right `edits`, wrote another tool's `from` and `to` into
- * `add_cards_to_deck`, and made up a card for a tool that takes no arguments,
- * which kept, went back in its history and its next turn talked about. A
- * misspelled optional argument goes too: the call is what the schema allows,
- * and `chat()` runs it without the key. A schema that doesn't close keeps
- * every key, as written.
+ * A call's arguments without the keys its tool's schema rules out by itself,
+ * at every level the schema closes with `additionalProperties: false`:
  *
- * Read into: `properties`, `patternProperties`, an `additionalProperties`
- * schema, `items`, `prefixItems`, a tuple's `additionalItems` and `allOf`,
- * which every value must pass. Not
- * `anyOf`, `oneOf` or `$ref`: which branch a value takes isn't known here.
- * `dropped` says whether a key went.
+ * - An object that declares no keys (no `properties`, no `patternProperties`)
+ *   loses every key: `{}` is its only valid input. Gemini Nano (Chrome) made
+ *   up `{"cardName":"Brainstorm","cardQuantity":1}` for a tool that takes no
+ *   arguments, and kept, the card went back in its history and its next turn
+ *   talked about a card that was never added.
+ * - An object that declares keys loses only a key it doesn't declare whose
+ *   name and value copy one of that object's own schema keywords, as
+ *   `"required": ["edits"]` does. Gemini Nano copied the schema's
+ *   `"required": ["edits"]` into an `edit_cards` call beside the right
+ *   `edits`, and the schema's check then refused the whole call. Any other
+ *   key it doesn't declare stays, for that check to refuse and report to the
+ *   model: a misspelled `baord` dropped would be a valid call that adds the
+ *   card to the default board.
+ *
+ * A schema that doesn't close keeps every key. Read into: `properties`,
+ * `patternProperties`, an `additionalProperties` schema, `items`,
+ * `prefixItems`, a tuple's `additionalItems` and `allOf`, which every value
+ * must pass. Not `anyOf`, `oneOf` or `$ref`: which branch a value takes isn't
+ * known here. `dropped` says whether a key went.
  */
 export function declaredArguments(
   tool: Pick<Tool, "inputSchema"> | undefined,
@@ -92,12 +97,19 @@ export function declaredArguments(
     if (!isObject(value)) return value
     const properties = isObject(schema.properties) ? schema.properties : {}
     const patterns = patternsOf(schema)
+    const closed = schema.additionalProperties === false
+    // Closed with no keys declared: `{}` is the only valid input.
+    const none =
+      closed && Object.keys(properties).length === 0 && patterns.length === 0
     const kept: Record<string, unknown> = {}
     for (const [key, item] of Object.entries(value)) {
       const matched = patterns.filter(({ pattern }) => pattern.test(key))
       const named = Object.hasOwn(properties, key)
       if (!named && matched.length === 0) {
-        if (schema.additionalProperties === false) {
+        if (
+          none ||
+          (closed && Object.hasOwn(schema, key) && sameJson(schema[key], item))
+        ) {
           dropped = true
           continue
         }
@@ -136,9 +148,8 @@ const pointerToken = (key: string) =>
  * written, for its own input repair and its check, which sends the model what
  * it can't repair. Arguments that aren't an object keep nothing to pin: asked
  * again for an array of cards where the tool wanted `{ cards }`, the model
- * wrote other cards. Keys a schema closed with `additionalProperties: false`
- * doesn't declare are gone already (`declaredArguments`); an open schema
- * allows them. The repair is
+ * wrote other cards. A key no tool declares is unexplained (`baord` for
+ * `board`): dropped, the call would go to the default board. The repair is
  * deterministic: "1" for an integer becomes 1 (asked again, the
  * model wrote 4 for that count), and a `null` for an optional property goes
  * (asked again, the model wrote an `action` the call left out). An issue with
@@ -243,6 +254,26 @@ export function filledArguments(
     filled
   )
   return checked.issues ? undefined : filled
+}
+
+/** Whether two JSON values are equal: objects whatever their keys' order, arrays in order. */
+function sameJson(a: unknown, b: unknown): boolean {
+  if (Array.isArray(a) || Array.isArray(b))
+    return (
+      Array.isArray(a) &&
+      Array.isArray(b) &&
+      a.length === b.length &&
+      a.every((item, i) => sameJson(item, b[i]))
+    )
+  if (isObject(a) || isObject(b)) {
+    if (!isObject(a) || !isObject(b)) return false
+    const keys = Object.keys(a)
+    return (
+      keys.length === Object.keys(b).length &&
+      keys.every((key) => Object.hasOwn(b, key) && sameJson(a[key], b[key]))
+    )
+  }
+  return a === b
 }
 
 /** A tool's parameter names in Python signature order: the required ones, then the rest. */
@@ -816,7 +847,7 @@ export function toolCallReader(
   let call: ParsedToolCall | undefined
   // Text after the call, in the piece that closed it.
   let trailing = ""
-  // The call as read isn't the model's text: `end` added a fence's closing brackets, or keys its schema doesn't allow went.
+  // The call as read isn't the model's text: `end` added a fence's closing brackets, or keys its schema rules out went.
   let repaired = false
   // With `named`, the fence of a call that names its tool but couldn't be read: its arguments are still to write.
   let unread: string | undefined
@@ -838,7 +869,7 @@ export function toolCallReader(
     return name && names.includes(name) ? name : undefined
   }
 
-  /** A call to one of `tools` (any, when not given), without keys its schema doesn't allow (`declaredArguments`). */
+  /** A call to one of `tools` (any, when not given), without keys its schema rules out (`declaredArguments`). */
   const known = (
     parsed: ParsedToolCall | undefined
   ): ParsedToolCall | undefined => {

@@ -1028,16 +1028,16 @@ test("schema keywords copied into the arguments go too", () => {
 const fence = (name: string, args: unknown) =>
   `\`\`\`tool_call\n${JSON.stringify({ name, arguments: args })}\n\`\`\``
 
-test("a key named like a schema keyword but not a copy of the schema's goes too: the schema doesn't declare it", () => {
+test("a key named like a schema keyword but not a copy of the schema's stays, for the schema's check to report", () => {
   const { call, repaired } = readWith(
     [editCards],
     [fence("edit_cards", { edits, required: ["cards"] })]
   )
-  assert.deepEqual(call?.arguments, { edits })
-  assert.equal(repaired, true)
+  assert.deepEqual(call?.arguments, { edits, required: ["cards"] })
+  assert.equal(repaired, false)
 })
 
-test("a misspelled optional argument goes: the call is what its closed schema allows", () => {
+test("a misspelled optional argument stays: dropped, the call would be valid and do something else", () => {
   const listEvents = {
     name: "list_events",
     description: "",
@@ -1052,8 +1052,8 @@ test("a misspelled optional argument goes: the call is what its closed schema al
     [fence("list_events", { calendar_id: "work" }).slice(0, -4)]
   ]) {
     const { call, repaired } = readWith([listEvents], pieces)
-    assert.deepEqual(call?.arguments, {})
-    assert.equal(repaired, true)
+    assert.deepEqual(call?.arguments, { calendar_id: "work" })
+    assert.equal(repaired, false)
   }
 })
 
@@ -1128,7 +1128,7 @@ test("a tool that declares no arguments and closes its schema gets {}; an open o
       repaired: true
     })
   }
-  assert.deepEqual(
+  assert.equal(
     readWith([closed], [fence("mutateDeckCards", {})]).repaired,
     false
   )
@@ -1143,10 +1143,16 @@ test("a tool that declares no arguments and closes its schema gets {}; an open o
   }
 })
 
-test("keys go at every level a schema closes: properties, items, prefixItems, a tuple's additionalItems, patternProperties, additionalProperties schemas and allOf", () => {
-  const closedCard = {
+test("at every level a schema closes, an object that declares no keys loses them all and a copy of its own keyword goes; any other key stays", () => {
+  const empty = {
+    type: "object",
+    properties: {},
+    additionalProperties: false
+  }
+  const card = {
     type: "object",
     properties: { name: { type: "string" } },
+    required: ["name"],
     additionalProperties: false
   }
   const deck = {
@@ -1155,43 +1161,52 @@ test("keys go at every level a schema closes: properties, items, prefixItems, a 
     inputSchema: {
       type: "object",
       properties: {
-        cards: { type: "array", items: closedCard },
-        pair: { type: "array", prefixItems: [closedCard] },
+        cards: { type: "array", items: card },
+        pair: { type: "array", prefixItems: [empty] },
         tuple: {
           type: "array",
           items: [{ type: "string" }],
-          additionalItems: closedCard
+          additionalItems: empty
         },
         notes: { type: "object", properties: { text: { type: "string" } } },
-        boards: { type: "object", additionalProperties: closedCard },
-        meta: { allOf: [closedCard] }
+        boards: { type: "object", additionalProperties: empty },
+        meta: { allOf: [empty] },
+        options: empty
       },
-      patternProperties: { "^tag_": closedCard },
+      patternProperties: { "^tag_": empty },
       additionalProperties: false
     } as JSONSchema
   }
   const args = {
-    cards: [{ name: "Opt", count: 4 }, { name: "Duress" }],
-    pair: [{ name: "Opt", side: true }],
-    tuple: ["main", { name: "Opt", extra: true }],
+    cards: [
+      { name: "Opt", required: ["name"] },
+      { name: "Duress", count: 2 }
+    ],
+    pair: [{ side: true }],
+    tuple: ["main", { extra: true }],
     notes: { text: "fast", mood: "good" },
-    boards: { side: { name: "Duress", count: 2 } },
-    tag_main: { name: "Opt", color: "blue" },
-    meta: { name: "v1", extra: 1 },
-    made_up: true
+    boards: { side: { count: 2 } },
+    meta: { extra: 1 },
+    options: { fast: true },
+    tag_main: { color: "blue" },
+    baord: "sideboard"
   }
   assert.deepEqual(readWith([deck], [fence("save_deck", args)]), {
     call: {
       name: "save_deck",
       arguments: {
-        cards: [{ name: "Opt" }, { name: "Duress" }],
-        pair: [{ name: "Opt" }],
-        tuple: ["main", { name: "Opt" }],
-        // notes doesn't close: its own keys stay.
+        // A copy of the card schema's "required" goes; a card's made-up count stays, for chat() to refuse.
+        cards: [{ name: "Opt" }, { name: "Duress", count: 2 }],
+        pair: [{}],
+        tuple: ["main", {}],
+        // notes doesn't close: its keys stay.
         notes: { text: "fast", mood: "good" },
-        boards: { side: { name: "Duress" } },
-        tag_main: { name: "Opt" },
-        meta: { name: "v1" }
+        boards: { side: {} },
+        meta: {},
+        options: {},
+        tag_main: {},
+        // The top level declares keys: a misspelled one stays, for chat() to refuse.
+        baord: "sideboard"
       }
     },
     repaired: true
@@ -1201,7 +1216,7 @@ test("keys go at every level a schema closes: properties, items, prefixItems, a 
 test("anyOf, oneOf and $ref aren't read into: which branch a value takes isn't known", () => {
   const branch = {
     type: "object",
-    properties: { name: { type: "string" } },
+    properties: {},
     additionalProperties: false
   }
   for (const card of [
@@ -1272,7 +1287,7 @@ test("a copy of the schema is dropped whatever order its keys are in; arrays kee
       [listEvents],
       [fence("list_events", { ...args, required: ["limit", "calendarId"] })]
     ).call?.arguments,
-    args
+    { ...args, required: ["limit", "calendarId"] }
   )
 })
 
