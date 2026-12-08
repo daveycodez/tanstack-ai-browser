@@ -9,7 +9,9 @@
  *
  * - its own call format, its strings between control tokens:
  *   `Call remove_cards_from_deck_by_name{cards:[{board:<ctrl46>deck<ctrl46>,card_name:<ctrl46>Searing Blood<ctrl46>,quantity:1}]}`
- *   (also in a ```bash fence, with no "Call");
+ *   (also in a ```bash fence, with no "Call"), and at times the whole call
+ *   between one more pair of the same token:
+ *   `<ctrl46>lookupCards{name:<ctrl46>Thoughtseize<ctrl46>}<ctrl46>`;
  * - JSON in a ```json fence: `{"tool_calls": [{"name": "lookup_similar_cards", "arguments": {…}}]}`.
  *
  * The same requests on a Mac (AFM 3 Core Advanced) and an iPad (AFM 2 Core)
@@ -301,26 +303,40 @@ export class WrittenCallStream {
     const call = this.callAt(text, 0)
     if (!call) return []
     const read = readValue(text, call.brace, this.supplied)
-    return read &&
-      read.end === text.length &&
-      read.tokens > 0 &&
-      isRecord(read.value)
+    if (!read || !isRecord(read.value)) return []
+    const end = call.wrap
+      ? text.startsWith(call.wrap, read.end) && read.end + call.wrap.length
+      : read.end
+    return end === text.length && read.tokens + this.wrapTokens(call) > 0
       ? [{ name: call.name, arguments: read.value }]
       : []
   }
 
-  /** The model's own call that could start at `i`, a tool's name (with "Call" before it) at a word's start: the tool, and where its arguments' brace opens. */
+  /**
+   * The model's own call that could start at `i`, a tool's name (with "Call" before it) at a word's start: the
+   * tool, where its arguments' brace opens, and the control token the whole call stands between, where it
+   * does (`<ctrl46>name{…}<ctrl46>`).
+   */
   private callAt(
     text: string,
     i: number
-  ): { name: string; brace: number } | undefined {
+  ): { name: string; brace: number; wrap?: string } | undefined {
     if (i > 0 && /[\w-]/.test(text[i - 1] as string)) return undefined
-    const own = /(?:call\b[:\s]*)?([A-Za-z_][\w-]*)\s*\{/iy
+    const own = /(<ctrl\d+>)?(?:call\b[:\s]*)?([A-Za-z_][\w-]*)\s*\{/iy
     own.lastIndex = i
     const match = own.exec(text)
-    return match && this.tools.has(match[1] as string)
-      ? { name: match[1] as string, brace: i + match[0].length - 1 }
+    return match && this.tools.has(match[2] as string)
+      ? {
+          name: match[2] as string,
+          brace: i + match[0].length - 1,
+          ...(match[1] ? { wrap: match[1] } : {})
+        }
       : undefined
+  }
+
+  /** The control tokens a call stands between that the conversation doesn't hold: the same signal as its strings'. */
+  private wrapTokens(call: { wrap?: string }): number {
+    return call.wrap && !this.supplied.has(call.wrap) ? 1 : 0
   }
 
   /**
@@ -457,17 +473,35 @@ export class WrittenCallStream {
         if (closing(text, brace) === -1)
           return final ? show(text.length) : show(back(i))
         const read = readValue(text, brace, this.supplied)
+        // A call between control tokens ends with the same token, else it isn't one; still to come, it waits.
+        const rest = text.slice(read?.end ?? 0)
+        const wrapped =
+          !call.wrap || (read !== undefined && rest.startsWith(call.wrap))
+        if (
+          read &&
+          call.wrap &&
+          !wrapped &&
+          !final &&
+          call.wrap.startsWith(rest)
+        )
+          return show(back(i))
+        if (read && !wrapped) {
+          i = floor = read.end
+          continue
+        }
         if (read) {
           // A call stands alone, as the model writes one: at a line's start (not indented as code), and
           // nothing after it on its line. One in a sentence is an example.
-          let after = read.end
+          let after = read.end + (call.wrap?.length ?? 0)
           while (text[after] === " " || text[after] === "\t") after++
           const ends = lineEnds(text, after, final)
           if (ends === "open") return show(back(i))
           const alone = startsLine(text, i) && ends === "end"
           // The signal that it's a call: its strings between control tokens.
           const calls =
-            alone && isRecord(read.value) && read.tokens > 0
+            alone &&
+            isRecord(read.value) &&
+            read.tokens + this.wrapTokens(call) > 0
               ? [{ name, arguments: read.value }]
               : []
           if (found(calls)) return show(i, calls)
@@ -486,10 +520,10 @@ export class WrittenCallStream {
       i++
     }
     if (final) return show(text.length)
-    // A word at the end that could still become a tool's name or "Call" (or a fence's first backticks, or
-    // whitespace) waits.
+    // A word at the end that could still become a tool's name or "Call" (or a fence's first backticks, a
+    // control token the call could open with, or whitespace) waits.
     const tail =
-      /\s*(?:\bcall\b[:\s]*)?([A-Za-z_][\w-]*)?\s*$|\s*`{1,2}$/i.exec(
+      /\s*(?:<(?:c(?:t(?:r(?:l\d*>?)?)?)?)?)?(?:\bcall\b[:\s]*)?([A-Za-z_][\w-]*)?\s*$|\s*`{1,2}$/i.exec(
         text.slice(start)
       )
     if (tail && tail[0].length > 0) {
