@@ -260,44 +260,41 @@ function callSchema(
 ): NativeGenerationSchema | undefined {
   if (tools.length === 0) return undefined
   const definitions: Array<NativeSchema> = []
-  const calls = tools.map((tool): NativeSchema => {
+  const calls = tools.map((tool, index): NativeSchema => {
     const args = toNativeSchema(
       tool.inputSchema ?? { type: "object", properties: {} },
       tool.name
     )
-    // Each tool's named types under its own name: two tools' `$defs.Item` are two types.
-    const own = (name: string) => `${tool.name}_${name}`
-    const named = new Set(
-      args.definitions.flatMap((d) => ("name" in d ? [d.name] : []))
-    )
+    // Every type of a tool's, nested ones and its definitions included, under a name of the tool's own: the
+    // framework resolves types by name, and two tools' `$defs.Item` (or their `Item.details`) are two types.
+    // References name definitions, which are renamed alike. ("c1_" can't begin a name of "c11_"'s.)
+    const own = (name: string) => `c${index}_${name}`
     const rename = (schema: NativeSchema): NativeSchema => {
       switch (schema.kind) {
         case "reference":
-          return named.has(schema.name)
-            ? { ...schema, name: own(schema.name) }
-            : schema
+          return { ...schema, name: own(schema.name) }
         case "object":
           return {
             ...schema,
+            name: own(schema.name),
             properties: schema.properties.map((p) => ({
               ...p,
               schema: rename(p.schema)
             }))
           }
         case "anyOf":
-          return { ...schema, choices: schema.choices.map(rename) }
+          return {
+            ...schema,
+            name: own(schema.name),
+            choices: schema.choices.map(rename)
+          }
         case "array":
           return { ...schema, items: rename(schema.items) }
         default:
           return schema
       }
     }
-    for (const definition of args.definitions) {
-      const renamed = rename(definition)
-      definitions.push(
-        "name" in renamed ? { ...renamed, name: own(renamed.name) } : renamed
-      )
-    }
+    definitions.push(...args.definitions.map(rename))
     return {
       kind: "object",
       name: `${tool.name}Call`,

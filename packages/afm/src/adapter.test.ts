@@ -1839,8 +1839,9 @@ test("before iOS/macOS 27, a forced call's response that called a tool first is 
   assert.equal(second.at(-1)?.finishReason, "tool_calls")
 })
 
-test("a forced call's schema keeps each tool's own definitions: two tools' types of one name stay apart", async () => {
-  const withItem = (name: string, required: string) => ({
+test("a forced call's schema keeps each tool's own types, nested ones too: two tools' types of one name stay apart", async () => {
+  // Both tools define Item, each with a nested `details` object: the read tool's needs `id`, the write tool's `text`.
+  const withItem = (name: string, field: string) => ({
     name,
     description: name,
     inputSchema: {
@@ -1850,8 +1851,14 @@ test("a forced call's schema keeps each tool's own definitions: two tools' types
       $defs: {
         Item: {
           type: "object",
-          properties: { [required]: { type: "string" } },
-          required: [required]
+          properties: {
+            details: {
+              type: "object",
+              properties: { [field]: { type: "string" } },
+              required: [field]
+            }
+          },
+          required: ["details"]
         }
       }
     }
@@ -1860,7 +1867,7 @@ test("a forced call's schema keeps each tool's own definitions: two tools' types
     [
       {
         type: "done",
-        text: '{"name": "read_item", "arguments": {"item": {"id": "1"}}}'
+        text: '{"name": "write_item", "arguments": {"item": {"details": {"text": "hi"}}}}'
       }
     ]
   ]
@@ -1873,25 +1880,45 @@ test("a forced call's schema keeps each tool's own definitions: two tools' types
     name?: string
     properties?: Array<{ name: string; schema: Node }>
     choices?: Array<Node>
+    items?: Node
   }
   const schema = (
     native.named("respond")[0] as unknown as {
       schema: { root: Node; definitions: Array<Node> }
     }
   ).schema
-  const names = schema.definitions.map((d) => d.name)
-  assert.equal(new Set(names).size, names.length)
-  // Each call's `item` refers to a definition holding its own tool's property.
+  // Every object and anyOf, nested ones included, has a name of its own: the framework resolves types by name.
+  const names: Array<string> = []
+  const collect = (node: Node | undefined) => {
+    if (!node) return
+    if ((node.kind === "object" || node.kind === "anyOf") && node.name)
+      names.push(node.name)
+    node.properties?.forEach((p) => collect(p.schema))
+    node.choices?.forEach(collect)
+    collect(node.items)
+  }
+  collect(schema.root)
+  schema.definitions.forEach(collect)
+  assert.equal(new Set(names).size, names.length, names.join(", "))
+  // A type as the framework resolves it: a reference is the definition of its name, an object the first of its name.
+  const byName = new Map<string, Node>()
+  for (const d of schema.definitions) if (d.name) byName.set(d.name, d)
+  const resolve = (node: Node | undefined): Node | undefined =>
+    node?.kind === "reference" ? byName.get(node.name ?? "") : node
+  // Each call's item.details holds its own tool's field.
   for (const [call, field] of [
     [0, "id"],
     [1, "text"]
   ] as const) {
-    const args = schema.root.choices?.[call].properties?.[1].schema
-    const ref = args?.properties?.[0].schema
-    assert.equal(ref?.kind, "reference")
-    const target = schema.definitions.find((d) => d.name === ref?.name)
+    const args = resolve(schema.root.choices?.[call].properties?.[1].schema)
+    const item = resolve(
+      args?.properties?.find((p) => p.name === "item")?.schema
+    )
+    const details = resolve(
+      item?.properties?.find((p) => p.name === "details")?.schema
+    )
     assert.deepEqual(
-      target?.properties?.map((p) => p.name),
+      details?.properties?.map((p) => p.name),
       [field]
     )
   }
