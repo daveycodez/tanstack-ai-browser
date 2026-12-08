@@ -1,3 +1,7 @@
+## 0.3.18 (2026-12-08)
+
+This was a version bump only for wllama to align it with other projects, there were no code changes.
+
 ## 0.3.17 (2026-12-08)
 
 This was a version bump only for wllama to align it with other projects, there were no code changes.

@@ -1,3 +1,14 @@
+## 0.3.18 (2026-12-08)
+
+### 🩹 Fixes
+
+- **afm:** start no response for a request stopped while its session opens; forced-call retries are uncapped only ([1ef867c](https://github.com/daveycodez/tanstack-ai-browser/commit/1ef867c))
+- **afm:** ask a forced call again when the framework fails to decode it ([8a11a5b](https://github.com/daveycodez/tanstack-ai-browser/commit/8a11a5b))
+
+### ❤️ Thank You
+
+- daveycodez
+
 ## 0.3.17 (2026-12-08)
 
 ### 🩹 Fixes

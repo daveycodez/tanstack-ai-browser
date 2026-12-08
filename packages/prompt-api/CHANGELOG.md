@@ -1,3 +1,17 @@
+## 0.3.18 (2026-12-08)
+
+### 🩹 Fixes
+
+- **prompt-api:** a repair keeps a __proto__ key as written ([94278a2](https://github.com/daveycodez/tanstack-ai-browser/commit/94278a2))
+- **prompt-api:** strip every key only where a closed object declares none ([d118a20](https://github.com/daveycodez/tanstack-ai-browser/commit/d118a20))
+- **prompt-api:** a tuple's additionalItems is repaired too; README states the closed-schema rule ([b88fd66](https://github.com/daveycodez/tanstack-ai-browser/commit/b88fd66))
+- **prompt-api:** drop every key a closed schema doesn't declare, at every level ([26356cd](https://github.com/daveycodez/tanstack-ai-browser/commit/26356cd))
+- **prompt-api:** a call to a tool that declares no arguments gets {} ([324b1d1](https://github.com/daveycodez/tanstack-ai-browser/commit/324b1d1))
+
+### ❤️ Thank You
+
+- daveycodez
+
 ## 0.3.17 (2026-12-08)
 
 This was a version bump only for prompt-api to align it with other projects, there were no code changes.
