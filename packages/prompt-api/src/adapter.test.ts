@@ -3821,7 +3821,7 @@ test("a call that lacks required properties is asked again under its whole schem
   }
 })
 
-test("a call chat() repairs or refuses as written isn't asked again: a value of the wrong type, a value its schema refuses, an issue inside a property, a key no tool declares, or arguments that aren't an object", async () => {
+test("a call chat() repairs or refuses as written isn't asked again: a value of the wrong type, a value its schema refuses, an issue inside a property, or arguments that aren't an object; a key its closed schema doesn't declare just goes", async () => {
   const asks = () => control.prompts.filter(heldToSchema).length
   // chat()'s own repair makes "1" the integer 1, and the tool runs with it; asked again, the model wrote 4.
   control.pieces = [
@@ -3975,7 +3975,8 @@ test("a call chat() repairs or refuses as written isn't asked again: a value of 
   assert.deepEqual(acted, { deck: "Draft" })
   assert.equal(asks(), 0)
 
-  // A misspelled key no tool declares: it stays, for chat() to refuse. Dropped, the card went to the mainboard.
+  // A misspelled key its schema, closed with additionalProperties: false, doesn't declare: it goes, as a repair,
+  // and the call that passes the schema is the model's, not asked again.
   const toBoard = {
     name: "add_cards_to_deck",
     description: "",
@@ -4024,14 +4025,14 @@ test("a call chat() repairs or refuses as written isn't asked again: a value of 
     })
     assert.deepEqual(
       written.find((c) => c.type === "TOOL_CALL_END")?.input,
-      args,
+      args === misspelled ? { cards: misspelled.cards } : args,
       JSON.stringify(args)
     )
     assert.equal(asks(), 0, JSON.stringify(args))
   }
 })
 
-test("without notes, a call with keys its schema doesn't allow that another tool declares is asked again, its sound properties pinned: another tool's from and to go, its cards stay as written", async () => {
+test("without notes, keys a closed schema doesn't allow go as a repair: another tool's from and to go, and a property still missing is asked again with the cards pinned as written", async () => {
   // Gemini Nano (Chrome), its thinking off, at "add them all" after a list of similar cards.
   const add = {
     name: "add_cards_to_deck",
@@ -4082,47 +4083,52 @@ test("without notes, a call with keys its schema doesn't allow that another tool
     JSON.stringify({ name: "add_cards_to_deck", arguments: args }) +
     "\n```"
   const addAll = [{ role: "user", content: "add them all" }]
+  // The borrowed keys go, and the call passes its schema: the model's, nothing asked again.
   control.pieces = [fenced({ cards, from: "deck", to: "mainboard" })]
-  // An answer with other cards: the call's own stay.
-  control.answer = JSON.stringify({
-    name: "add_cards_to_deck",
-    arguments: { cards: cards.slice(0, 1) }
-  })
   const chunks = await run({ tools: [add, move], messages: addAll })
   assert.deepEqual(chunks.find((c) => c.type === "TOOL_CALL_END")?.input, {
     cards
+  })
+  assert.equal(undecided().length, 1)
+
+  // With a property the schema requires still missing, the rest is asked again, the cards pinned. An answer with
+  // other cards: the call's own stay.
+  const withDeck = {
+    ...add,
+    inputSchema: {
+      ...add.inputSchema,
+      properties: { ...add.inputSchema.properties, deck: { type: "string" } },
+      required: ["cards", "deck"]
+    }
+  }
+  Object.assign(control, {
+    prompts: [],
+    answer: JSON.stringify({
+      name: "add_cards_to_deck",
+      arguments: { cards: cards.slice(0, 1), deck: "Draft" }
+    })
+  })
+  const asked = await run({
+    tools: [withDeck, move],
+    messages: addAll,
+    threadId: "asked"
+  })
+  assert.deepEqual(asked.find((c) => c.type === "TOOL_CALL_END")?.input, {
+    cards,
+    deck: "Draft"
   })
   assert.deepEqual(
     undecided().at(-1)?.options.responseConstraint,
     callTo({
       name: "add_cards_to_deck",
       inputSchema: {
-        ...add.inputSchema,
+        ...withDeck.inputSchema,
         allOf: [
           { properties: { cards: { const: cards } }, required: ["cards"] }
         ]
       }
     })
   )
-
-  // An answer that keeps a key the schema refuses: the call goes as written, for chat() to report.
-  Object.assign(control, {
-    prompts: [],
-    answer: JSON.stringify({
-      name: "add_cards_to_deck",
-      arguments: { cards, to: "mainboard" }
-    })
-  })
-  const kept = await run({
-    tools: [add, move],
-    messages: addAll,
-    threadId: "kept"
-  })
-  assert.deepEqual(kept.find((c) => c.type === "TOOL_CALL_END")?.input, {
-    cards,
-    from: "deck",
-    to: "mainboard"
-  })
 
   // A call its schema passes is the model's as written: nothing is asked again.
   Object.assign(control, { prompts: [], pieces: [fenced({ cards })] })

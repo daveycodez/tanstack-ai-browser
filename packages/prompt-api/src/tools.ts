@@ -37,92 +37,78 @@ type Schema = {
 }
 
 /**
- * A call's arguments without keys that copy its tool's schema: a key the
- * schema doesn't declare (in `properties` or by a `patternProperties`
- * pattern) whose name and value are one of the schema's own top-level
- * keywords, as `"required": ["edits"]` is, where the schema allows no other
- * keys (`additionalProperties: false`). Gemini Nano (Chrome) copied the
- * schema's `"required": ["edits"]` into an `edit_cards` call beside the right
- * `edits`, and the schema's check then refused the whole call. Any other key
- * the schema doesn't allow stays, for that check to report: a misspelled
- * optional argument dropped would be a valid call that does something else.
+ * A call's arguments without the keys its tool's schema doesn't allow: at
+ * every level the schema closes with `additionalProperties: false`, a key it
+ * doesn't declare (in `properties`, or by a `patternProperties` pattern) goes.
+ * A repair, so callers never see keys the model made up: Gemini Nano (Chrome)
+ * copied the schema's `"required": ["edits"]` into an `edit_cards` call beside
+ * the right `edits`, wrote another tool's `from` and `to` into
+ * `add_cards_to_deck`, and made up a card for a tool that takes no arguments,
+ * which kept, went back in its history and its next turn talked about. A
+ * misspelled optional argument goes too: the call is what the schema allows,
+ * and `chat()` runs it without the key. A schema that doesn't close keeps
+ * every key, as written.
  *
- * A tool that takes no arguments (`noArguments`) gets `{}`, whatever the call
- * wrote: there is nothing to misspell, so nothing dropped can make it another
- * call. Gemini Nano (Chrome) wrote `{"cardName":"Brainstorm","cardQuantity":1}`
- * for a tool whose schema is `{ type: "object", properties: {} }`, and kept,
- * the made-up card went back in its history and its next turn talked about it.
+ * Read into: `properties`, `patternProperties`, an `additionalProperties`
+ * schema, `items`, `prefixItems` and `allOf`, which every value must pass. Not
+ * `anyOf`, `oneOf` or `$ref`: which branch a value takes isn't known here.
  * `dropped` says whether a key went.
  */
 export function declaredArguments(
   tool: Pick<Tool, "inputSchema"> | undefined,
   args: unknown
 ): { args: unknown; dropped: boolean } {
-  if (noArguments(tool?.inputSchema))
-    return isObject(args) && Object.keys(args).length === 0
-      ? { args, dropped: false }
-      : { args: {}, dropped: true }
-  const schema = (tool?.inputSchema ?? {}) as Schema & Record<string, unknown>
-  if (schema.additionalProperties !== false || !isObject(args))
-    return { args, dropped: false }
-  const patterns = Object.keys(schema.patternProperties ?? {}).flatMap(
-    (pattern) => {
+  let dropped = false
+  const patternsOf = (schema: Record<string, unknown>) =>
+    Object.entries(
+      isObject(schema.patternProperties) ? schema.patternProperties : {}
+    ).flatMap(([pattern, sub]) => {
       try {
-        return [new RegExp(pattern, "u")]
+        return [{ pattern: new RegExp(pattern, "u"), sub }]
       } catch {
         return []
       }
+    })
+  const allowed = (schema: unknown, value: unknown): unknown => {
+    if (!isObject(schema)) return value
+    if (Array.isArray(schema.allOf))
+      value = schema.allOf.reduce<unknown>((v, sub) => allowed(sub, v), value)
+    if (Array.isArray(value)) {
+      const prefix: Array<unknown> = Array.isArray(schema.prefixItems)
+        ? schema.prefixItems
+        : Array.isArray(schema.items)
+          ? schema.items
+          : []
+      const rest = Array.isArray(schema.items) ? undefined : schema.items
+      return value.map((item, i) =>
+        allowed(i < prefix.length ? prefix[i] : rest, item)
+      )
     }
-  )
-  const declared = (key: string) =>
-    Object.hasOwn(schema.properties ?? {}, key) ||
-    patterns.some((pattern) => pattern.test(key))
-  const copied = (key: string, value: unknown) =>
-    Object.hasOwn(schema, key) && sameJson(schema[key], value)
-  const kept = Object.fromEntries(
-    Object.entries(args).filter(
-      ([key, value]) => declared(key) || !copied(key, value)
-    )
-  )
-  return {
-    args: kept,
-    dropped: Object.keys(kept).length !== Object.keys(args).length
+    if (!isObject(value)) return value
+    const properties = isObject(schema.properties) ? schema.properties : {}
+    const patterns = patternsOf(schema)
+    const kept: Record<string, unknown> = {}
+    for (const [key, item] of Object.entries(value)) {
+      const matched = patterns.filter(({ pattern }) => pattern.test(key))
+      const named = Object.hasOwn(properties, key)
+      if (!named && matched.length === 0) {
+        if (schema.additionalProperties === false) {
+          dropped = true
+          continue
+        }
+        kept[key] = allowed(schema.additionalProperties, item)
+        continue
+      }
+      const subs = [
+        ...(named ? [properties[key]] : []),
+        ...matched.map(({ sub }) => sub)
+      ]
+      kept[key] = subs.reduce<unknown>((v, sub) => allowed(sub, v), item)
+    }
+    return kept
   }
-}
-
-/** Keywords a schema that takes no arguments may still have: none of them declares a key. */
-const NO_ARGUMENT_KEYWORDS = new Set([
-  "type",
-  "properties",
-  "required",
-  "additionalProperties",
-  "title",
-  "description",
-  "$schema",
-  "$id",
-  "$comment"
-])
-
-/**
- * Whether an input schema declares no arguments at all: an object with no
- * `properties` keys, nothing required, and other keys allowed or not
- * (`additionalProperties` true, false or left out). A schema with anything
- * else, `patternProperties`, an `additionalProperties` schema, `anyOf` or a
- * `$ref`, may declare keys some other way, and isn't one.
- */
-function noArguments(schema: unknown): boolean {
-  if (!isObject(schema)) return false
-  const { type, properties, required, additionalProperties } = schema
-  return (
-    Object.keys(schema).every((key) => NO_ARGUMENT_KEYWORDS.has(key)) &&
-    (type === undefined || type === "object") &&
-    (properties === undefined ||
-      (isObject(properties) && Object.keys(properties).length === 0)) &&
-    (required === undefined ||
-      (Array.isArray(required) && required.length === 0)) &&
-    (additionalProperties === undefined ||
-      typeof additionalProperties === "boolean")
-  )
+  const kept = allowed(tool?.inputSchema, args)
+  return dropped ? { args: kept, dropped } : { args, dropped }
 }
 
 /** A key as a JSON Pointer token, URI-encoded, as the schema check writes an issue's location. */
@@ -145,8 +131,9 @@ const pointerToken = (key: string) =>
  * written, for its own input repair and its check, which sends the model what
  * it can't repair. Arguments that aren't an object keep nothing to pin: asked
  * again for an array of cards where the tool wanted `{ cards }`, the model
- * wrote other cards. A key no tool declares is unexplained (`baord` for
- * `board`): dropped, the call would go to the default board. The repair is
+ * wrote other cards. Keys a schema closed with `additionalProperties: false`
+ * doesn't declare are gone already (`declaredArguments`); an open schema
+ * allows them. The repair is
  * deterministic: "1" for an integer becomes 1 (asked again, the
  * model wrote 4 for that count), and a `null` for an optional property goes
  * (asked again, the model wrote an `action` the call left out). An issue with
@@ -251,26 +238,6 @@ export function filledArguments(
     filled
   )
   return checked.issues ? undefined : filled
-}
-
-/** Whether two JSON values are equal: objects whatever their keys' order, arrays in order. */
-function sameJson(a: unknown, b: unknown): boolean {
-  if (Array.isArray(a) || Array.isArray(b))
-    return (
-      Array.isArray(a) &&
-      Array.isArray(b) &&
-      a.length === b.length &&
-      a.every((item, i) => sameJson(item, b[i]))
-    )
-  if (isObject(a) || isObject(b)) {
-    if (!isObject(a) || !isObject(b)) return false
-    const keys = Object.keys(a)
-    return (
-      keys.length === Object.keys(b).length &&
-      keys.every((key) => Object.hasOwn(b, key) && sameJson(a[key], b[key]))
-    )
-  }
-  return a === b
 }
 
 /** A tool's parameter names in Python signature order: the required ones, then the rest. */
@@ -844,7 +811,7 @@ export function toolCallReader(
   let call: ParsedToolCall | undefined
   // Text after the call, in the piece that closed it.
   let trailing = ""
-  // The call as read isn't the model's text: `end` added a fence's closing brackets, or keys copying its schema went.
+  // The call as read isn't the model's text: `end` added a fence's closing brackets, or keys its schema doesn't allow went.
   let repaired = false
   // With `named`, the fence of a call that names its tool but couldn't be read: its arguments are still to write.
   let unread: string | undefined
@@ -866,7 +833,7 @@ export function toolCallReader(
     return name && names.includes(name) ? name : undefined
   }
 
-  /** A call to one of `tools` (any, when not given), without keys that copy its schema's own keywords. */
+  /** A call to one of `tools` (any, when not given), without keys its schema doesn't allow (`declaredArguments`). */
   const known = (
     parsed: ParsedToolCall | undefined
   ): ParsedToolCall | undefined => {

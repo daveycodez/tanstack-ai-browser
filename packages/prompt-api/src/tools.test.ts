@@ -1,6 +1,8 @@
 import assert from "node:assert/strict"
 import { test } from "node:test"
 
+import type { JSONSchema } from "@tanstack/ai"
+
 import {
   callDecision,
   DECIDES,
@@ -1026,16 +1028,16 @@ test("schema keywords copied into the arguments go too", () => {
 const fence = (name: string, args: unknown) =>
   `\`\`\`tool_call\n${JSON.stringify({ name, arguments: args })}\n\`\`\``
 
-test("a key named like a schema keyword but not a copy of the schema's stays, for the schema's check to report", () => {
+test("a key named like a schema keyword but not a copy of the schema's goes too: the schema doesn't declare it", () => {
   const { call, repaired } = readWith(
     [editCards],
     [fence("edit_cards", { edits, required: ["cards"] })]
   )
-  assert.deepEqual(call?.arguments, { edits, required: ["cards"] })
-  assert.equal(repaired, false)
+  assert.deepEqual(call?.arguments, { edits })
+  assert.equal(repaired, true)
 })
 
-test("a misspelled optional argument stays: dropped, the call would be valid and do something else", () => {
+test("a misspelled optional argument goes: the call is what its closed schema allows", () => {
   const listEvents = {
     name: "list_events",
     description: "",
@@ -1050,8 +1052,8 @@ test("a misspelled optional argument stays: dropped, the call would be valid and
     [fence("list_events", { calendar_id: "work" }).slice(0, -4)]
   ]) {
     const { call, repaired } = readWith([listEvents], pieces)
-    assert.deepEqual(call?.arguments, { calendar_id: "work" })
-    assert.equal(repaired, false)
+    assert.deepEqual(call?.arguments, {})
+    assert.equal(repaired, true)
   }
 })
 
@@ -1105,59 +1107,116 @@ test("a schema that allows other keys keeps them, and the call is the model's te
   assert.equal(repaired, false)
 })
 
-test("a tool that declares no arguments gets {} whatever the call wrote: Gemini Nano's made-up card", () => {
+test("a tool that declares no arguments and closes its schema gets {}; an open one keeps what the call wrote", () => {
   const made = { cardName: "Brainstorm", cardQuantity: 1 }
-  for (const inputSchema of [
-    { type: "object", properties: {} },
-    { type: "object", properties: {}, additionalProperties: false },
-    { type: "object", properties: {}, required: [], description: "" }
+  const mutate = (inputSchema: JSONSchema) => ({
+    name: "mutateDeckCards",
+    description: "",
+    inputSchema
+  })
+  const closed = mutate({
+    type: "object",
+    properties: {},
+    additionalProperties: false
+  })
+  for (const pieces of [
+    [fence("mutateDeckCards", made)],
+    [fence("mutateDeckCards", made).slice(0, -4)]
   ]) {
-    const mutate = { name: "mutateDeckCards", description: "", inputSchema }
-    for (const pieces of [
-      [fence("mutateDeckCards", made)],
-      [fence("mutateDeckCards", made).slice(0, -4)],
-      [fence("mutateDeckCards", ["Lightning Bolt"])]
-    ]) {
-      const { call, repaired } = readWith([mutate], pieces)
-      assert.deepEqual(
-        call,
-        { name: "mutateDeckCards", arguments: {} },
-        JSON.stringify(inputSchema)
-      )
-      assert.equal(repaired, true)
-    }
-    const { call, repaired } = readWith(
-      [mutate],
-      [fence("mutateDeckCards", {})]
-    )
-    assert.deepEqual(call?.arguments, {})
-    assert.equal(repaired, false)
+    assert.deepEqual(readWith([closed], pieces), {
+      call: { name: "mutateDeckCards", arguments: {} },
+      repaired: true
+    })
+  }
+  assert.deepEqual(
+    readWith([closed], [fence("mutateDeckCards", {})]).repaired,
+    false
+  )
+  for (const open of [
+    mutate({ type: "object", properties: {} }),
+    { name: "mutateDeckCards", description: "" }
+  ]) {
+    assert.deepEqual(readWith([open], [fence("mutateDeckCards", made)]), {
+      call: { name: "mutateDeckCards", arguments: made },
+      repaired: false
+    })
   }
 })
 
-test("a schema that may declare keys some other way, or no schema at all, keeps the call's keys", () => {
-  for (const inputSchema of [
-    {
+test("keys go at every level a schema closes: properties, items, prefixItems, patternProperties, additionalProperties schemas and allOf", () => {
+  const closedCard = {
+    type: "object",
+    properties: { name: { type: "string" } },
+    additionalProperties: false
+  }
+  const deck = {
+    name: "save_deck",
+    description: "",
+    inputSchema: {
       type: "object",
-      properties: {},
-      additionalProperties: { type: "string" }
+      properties: {
+        cards: { type: "array", items: closedCard },
+        pair: { type: "array", prefixItems: [closedCard] },
+        notes: { type: "object", properties: { text: { type: "string" } } },
+        boards: { type: "object", additionalProperties: closedCard },
+        meta: { allOf: [closedCard] }
+      },
+      patternProperties: { "^tag_": closedCard },
+      additionalProperties: false
+    } as JSONSchema
+  }
+  const args = {
+    cards: [{ name: "Opt", count: 4 }, { name: "Duress" }],
+    pair: [{ name: "Opt", side: true }],
+    notes: { text: "fast", mood: "good" },
+    boards: { side: { name: "Duress", count: 2 } },
+    tag_main: { name: "Opt", color: "blue" },
+    meta: { name: "v1", extra: 1 },
+    made_up: true
+  }
+  assert.deepEqual(readWith([deck], [fence("save_deck", args)]), {
+    call: {
+      name: "save_deck",
+      arguments: {
+        cards: [{ name: "Opt" }, { name: "Duress" }],
+        pair: [{ name: "Opt" }],
+        // notes doesn't close: its own keys stay.
+        notes: { text: "fast", mood: "good" },
+        boards: { side: { name: "Duress" } },
+        tag_main: { name: "Opt" },
+        meta: { name: "v1" }
+      }
     },
-    { type: "object", patternProperties: { "^card": { type: "string" } } },
-    {
-      type: "object",
-      properties: {},
-      anyOf: [{ properties: { cardName: { type: "string" } } }]
-    },
-    { type: "object", properties: {}, required: ["cardName"] },
-    { $ref: "#/$defs/card", $defs: { card: { type: "object" } } },
-    undefined
+    repaired: true
+  })
+})
+
+test("anyOf, oneOf and $ref aren't read into: which branch a value takes isn't known", () => {
+  const branch = {
+    type: "object",
+    properties: { name: { type: "string" } },
+    additionalProperties: false
+  }
+  for (const card of [
+    { anyOf: [branch] },
+    { oneOf: [branch] },
+    { $ref: "#/$defs/card" }
   ]) {
-    const tool = { name: "mutateDeckCards", description: "", inputSchema }
+    const tool = {
+      name: "add_card",
+      description: "",
+      inputSchema: {
+        type: "object",
+        properties: { card },
+        $defs: { card: branch },
+        additionalProperties: false
+      } as JSONSchema
+    }
+    const args = { card: { name: "Opt", count: 4 } }
     assert.deepEqual(
-      readWith([tool], [fence("mutateDeckCards", { cardName: "Brainstorm" })])
-        .call?.arguments,
-      { cardName: "Brainstorm" },
-      JSON.stringify(inputSchema)
+      readWith([tool], [fence("add_card", args)]).call?.arguments,
+      args,
+      JSON.stringify(card)
     )
   }
 })
@@ -1206,7 +1265,7 @@ test("a copy of the schema is dropped whatever order its keys are in; arrays kee
       [listEvents],
       [fence("list_events", { ...args, required: ["limit", "calendarId"] })]
     ).call?.arguments,
-    { ...args, required: ["limit", "calendarId"] }
+    args
   )
 })
 
