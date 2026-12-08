@@ -78,6 +78,9 @@ public final class AfmBridge: @unchecked Sendable {
         result["contextSize"] = model.contextSize
         // A session's own transcript can be changed from iOS/macOS 27 (see `BridgeSession.setTranscript`).
         if #available(iOS 27.0, macOS 27.0, *) { result["editsTranscript"] = true }
+        // `toolCallingMode` holds the model to calling tools or not (iOS/macOS 27), and
+        // `submitToolResult` can change it for the rest of the response it resumes.
+        if #available(iOS 27.0, macOS 27.0, *) { result["toolCallingModes"] = true }
         // `rewriteTurn` puts a tool's output back in its result's place (`outputs`).
         result["rewritesToolOutputs"] = true
         // `rewriteResponse` sets a session's last response.
@@ -132,10 +135,11 @@ public final class AfmBridge: @unchecked Sendable {
             messages: options["messages"] as? [Any] ?? []
         )
         state.model = Self.model(options)
-        state.session = LanguageModelSession(model: state.model, tools: tools, transcript: transcript)
+        state.instructions = options["instructions"] as? String
+        state.tools = tools
+        state.session = state.makeSession(Array(transcript))
         // As a session whose own transcript can't be changed (before iOS/macOS 27), whatever the OS: to try that way on 27.
         state.fixed = options["fixedTranscript"] as? Bool ?? false
-        state.tools = tools
         state.hasTools = !tools.isEmpty
         state.toolTexts = tools.map { TokenEstimate.text(ofTool: $0.name, description: $0.description, parameters: $0.parameters) }
         state.permissive = (options["guardrails"] as? String) == "permissiveContentTransformations"
@@ -161,14 +165,11 @@ public final class AfmBridge: @unchecked Sendable {
             maximumResponseTokens: (settings["maximumResponseTokens"] as? NSNumber)?.intValue
         )
         // Whether the model may call tools ("allowed"), must ("required") or
-        // mustn't ("disallowed"): iOS/macOS 27. Left out, the framework decides.
-        if #available(iOS 27.0, macOS 27.0, *), let mode = settings["toolCallingMode"] as? String {
-            switch mode {
-            case "required": generation.toolCallingMode = .required
-            case "disallowed": generation.toolCallingMode = .disallowed
-            default: generation.toolCallingMode = .allowed
-            }
-        }
+        // mustn't ("disallowed"): iOS/macOS 27. Left out, the framework decides. It's
+        // the session's mode, not the response's options: a response's options hold for
+        // every pass of the model, and "required" there makes it call a tool again after
+        // every result, so the response never ends (see `BridgeProfile`).
+        state.setToolCallingMode(settings["toolCallingMode"] as? String)
         let schema = try options["schema"].map(Schema.generationSchema)
         let include = settings["includeSchemaInPrompt"] as? Bool ?? true
         try state.respond(prompt: options["prompt"] as? String ?? "", turn: options["turn"] as? Int ?? 0, options: generation, schema: schema, includeSchemaInPrompt: include)
@@ -206,8 +207,13 @@ public final class AfmBridge: @unchecked Sendable {
     }
 
     /// A tool's result (`sessionId`, `callId`, `output`): the waiting call returns it.
+    /// With `toolCallingMode` ("allowed", "required" or "disallowed", iOS/macOS 27), the
+    /// response goes on in that mode from its next pass of the model, the one that reads
+    /// the results: a step that made its calls under "required" can go on under "allowed".
     public func submitToolResult(_ options: [String: Any]) throws {
-        try session(options).resolve(callId: try Self.string(options, "callId"), output: options["output"] as? String ?? "")
+        let state = try session(options)
+        if let mode = options["toolCallingMode"] as? String { state.setToolCallingMode(mode) }
+        try state.resolve(callId: try Self.string(options, "callId"), output: options["output"] as? String ?? "")
     }
 
     /// Stops a session's response; the session stays.
@@ -241,8 +247,11 @@ final class BridgeSession: @unchecked Sendable {
     var session: LanguageModelSession!
     /// The session's model: it counts the session's tokens before iOS/macOS 27 (see `countedPass`).
     var model = SystemLanguageModel.default
-    /// The session's tools, for the session that takes its place before iOS/macOS 27 (see `setTranscript`).
+    /// The session's instructions and tools, for the session that takes its place (see `setTranscript`).
+    var instructions: String?
     var tools: [BridgedTool] = []
+    /// The tool-calling mode the session's model is held to now (iOS/macOS 27, see `BridgeProfile`).
+    private var toolCallingMode: String?
     /// As before iOS/macOS 27 whatever the OS: the session's own transcript isn't changed (see `inPlace`).
     var fixed = false
     var hasTools = false
@@ -279,6 +288,32 @@ final class BridgeSession: @unchecked Sendable {
     init(id: String, emit: @escaping AfmBridge.Emit) {
         self.id = id
         self.emit = emit
+    }
+
+    /// A session holding `entries` (instructions first, if any). From iOS/macOS 27 it's
+    /// made from a profile (`BridgeProfile`), which holds the model to the session's
+    /// tool-calling mode as it is at each pass of the model.
+    func makeSession(_ entries: [Transcript.Entry]) -> LanguageModelSession {
+        if #available(iOS 27.0, macOS 27.0, *) {
+            let history = entries.filter { if case .instructions = $0 { false } else { true } }
+            return LanguageModelSession(profile: BridgeProfile(instructions: instructions, tools: tools, model: model, state: self), history: history)
+        }
+        return LanguageModelSession(model: model, tools: tools, transcript: Transcript(entries: entries))
+    }
+
+    func setToolCallingMode(_ mode: String?) {
+        lock.withLock { toolCallingMode = mode }
+    }
+
+    /// The session's tool-calling mode, read at each pass of the model (see `BridgeProfile`).
+    @available(iOS 27.0, macOS 27.0, *)
+    var currentToolCallingMode: GenerationOptions.ToolCallingMode? {
+        switch lock.withLock({ toolCallingMode }) {
+        case "required": return .required
+        case "disallowed": return .disallowed
+        case nil: return nil
+        default: return .allowed
+        }
     }
 
     func respond(prompt: String, turn: Int, options: GenerationOptions, schema: GenerationSchema?, includeSchemaInPrompt: Bool = true) throws {
@@ -520,7 +555,7 @@ final class BridgeSession: @unchecked Sendable {
         if #available(iOS 27.0, macOS 27.0, *), inPlace {
             session.transcript = Transcript(entries: entries)
         } else {
-            session = LanguageModelSession(model: model, tools: tools, transcript: Transcript(entries: entries))
+            session = makeSession(entries)
             session.prewarm()
         }
     }
@@ -615,6 +650,35 @@ final class BridgeSession: @unchecked Sendable {
 /// Prompt API adapter's capped answer is.
 struct CutOff: Error {
     let cap: Int
+}
+
+/// A session's instructions, tools and model, as a profile (iOS/macOS 27): the framework
+/// reads its body again at each pass of the model, so the tool-calling mode it holds the
+/// model to is the session's as it is then. A response's own options hold for all of
+/// its passes, and under "required" (macOS 27.2, AFM 3 Core Advanced) the model called
+/// a tool again after every result, never answering: asked to add a card, it added it,
+/// then removed it, and went on removing it. Under this profile the mode can change
+/// while the response waits for its tools' results (`submitToolResult`): required for
+/// the pass that makes the calls, allowed for the one that reads their results, it made
+/// the call and then answered, 3 times in 3.
+@available(iOS 27.0, macOS 27.0, *)
+struct BridgeProfile: LanguageModelSession.DynamicProfile {
+    let instructions: String?
+    let tools: [BridgedTool]
+    let model: SystemLanguageModel
+    weak var state: BridgeSession?
+    /// Read so the body depends on each pass's transcript, and is read again at each.
+    @SessionProperty(\.history) var history
+
+    var body: some LanguageModelSession.DynamicProfile {
+        let _ = history.count
+        LanguageModelSession.Profile {
+            if let instructions, !instructions.isEmpty { Instructions(instructions) }
+            tools as [any Tool]
+        }
+        .model(model)
+        .toolCallingMode(state?.currentToolCallingMode)
+    }
 }
 
 /// A tool the JavaScript side runs, as the framework sees it.

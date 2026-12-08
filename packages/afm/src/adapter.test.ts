@@ -1551,6 +1551,7 @@ test("an edited tool call in the conversation starts a new session", async () =>
 })
 
 test("a session without tools gets the system prompt alone; tool choice sets the framework's tool-calling mode", async () => {
+  native.answer = { ...native.answer, toolCallingModes: true }
   const adapter = afmText({ native })
   await run(adapter, { systemPrompts: ["Be brief."], threadId: "no-tools" })
   assert.equal(native.named("createSession").at(-1)?.instructions, "Be brief.")
@@ -1594,7 +1595,66 @@ test("destroy() ends responses streaming in sessions no thread keeps, and struct
     assert.ok(native.named("deleteSession").some((o) => o.sessionId === id))
 })
 
-test("a step whose tool choice differs from its paused response's starts a new session instead of resuming it", async () => {
+test("a step after tool results resumes the waiting response in its own tool-calling mode: required, then auto", async () => {
+  native.answer = { ...native.answer, toolCallingModes: true }
+  const adapter = afmText({ native })
+  native.replies = [pausedCall]
+  native.resumes = [
+    [
+      { type: "delta", text: "Sunny." },
+      { type: "done", text: "Sunny." }
+    ]
+  ]
+  await run(adapter, { tools: [weather], toolChoice: "required" })
+  const second = await run(adapter, {
+    tools: [weather],
+    toolChoice: "auto",
+    messages: afterCall()
+  })
+  assert.equal(textIn(second), "Sunny.")
+  assert.equal(native.named("createSession").length, 1)
+  assert.equal(native.named("respond").length, 1)
+  assert.equal(
+    (native.named("respond")[0].options as Record<string, unknown>)
+      .toolCallingMode,
+    "required"
+  )
+  // The response goes on under "allowed" from the pass that reads the result: under "required" it would call again.
+  assert.deepEqual(
+    native.named("submitToolResult").map((o) => o.toolCallingMode),
+    ["allowed"]
+  )
+})
+
+test("a step that must call again resumes the waiting response under required", async () => {
+  native.answer = { ...native.answer, toolCallingModes: true }
+  const adapter = afmText({ native })
+  native.replies = [pausedCall]
+  native.resumes = [
+    pausedCall.map((e) => ({
+      ...e,
+      calls: [
+        { id: "call_2", name: "get_weather", arguments: '{"city":"Lyon"}' }
+      ]
+    })) as Array<Event>
+  ]
+  await run(adapter, { tools: [weather] })
+  const second = await run(adapter, {
+    tools: [weather],
+    toolChoice: { type: "tool", name: "get_weather" },
+    messages: afterCall()
+  })
+  assert.equal(second.at(-1)?.finishReason, "tool_calls")
+  assert.equal(native.named("createSession").length, 1)
+  assert.deepEqual(
+    native.named("submitToolResult").map((o) => o.toolCallingMode),
+    ["required"]
+  )
+})
+
+test("a step whose tool choice differs from its paused response's starts a new session where the native side can't change the mode", async () => {
+  // iOS/macOS 27 with a native side older than `toolCallingModes`: the response keeps "required", and would call again.
+  native.answer = { ...native.answer, editsTranscript: true }
   const adapter = afmText({ native })
   native.replies = [pausedCall, [{ type: "done", text: "Sunny." }]]
   await run(adapter, { tools: [weather], toolChoice: "required" })
@@ -1610,6 +1670,145 @@ test("a step whose tool choice differs from its paused response's starts a new s
     .map((o) => (o.options as Record<string, unknown>).toolCallingMode)
   assert.equal(first, "required")
   assert.equal(second, undefined)
+})
+
+const cart = {
+  name: "add_to_cart",
+  description: "Add an item to the cart",
+  inputSchema: {
+    type: "object",
+    properties: { item: { type: "string" }, quantity: { type: "integer" } },
+    required: ["item", "quantity"]
+  }
+}
+
+test("before iOS/macOS 27, a step that must call a tool answers a call held to the tools' schemas, and it's the step's call", async () => {
+  // No tool-calling mode here (iOS 26): the framework would let the model answer in words.
+  const adapter = afmText({ native })
+  native.replies = [
+    [
+      {
+        type: "done",
+        text: '{"name": "get_weather", "arguments": {"city": "Paris"}}'
+      }
+    ],
+    [
+      { type: "delta", text: "Sunny." },
+      { type: "done", text: "Sunny." }
+    ]
+  ]
+  const first = await run(adapter, {
+    tools: [weather, cart],
+    toolChoice: "required"
+  })
+  assert.deepEqual(typesOf(first), [
+    "RUN_STARTED",
+    "TOOL_CALL_START",
+    "TOOL_CALL_ARGS",
+    "TOOL_CALL_END",
+    "RUN_FINISHED"
+  ])
+  const end = first.find((c) => c.type === "TOOL_CALL_END")
+  assert.equal(end?.toolCallName, "get_weather")
+  assert.deepEqual(end?.input, { city: "Paris" })
+  assert.equal(first.at(-1)?.finishReason, "tool_calls")
+  const asked = native.named("respond")[0] as {
+    options: Record<string, unknown>
+    schema?: {
+      root: {
+        kind: string
+        choices?: Array<{
+          name: string
+          properties: Array<{ name: string; schema: Record<string, unknown> }>
+        }>
+      }
+    }
+  }
+  assert.equal(asked.options.includeSchemaInPrompt, false)
+  assert.equal(asked.schema?.root.kind, "anyOf")
+  assert.deepEqual(
+    asked.schema?.root.choices?.map((c) => c.properties[0].schema.constant),
+    ["get_weather", "add_to_cart"]
+  )
+  assert.deepEqual(
+    asked.schema?.root.choices?.map((c) => c.properties.map((p) => p.name)),
+    [
+      ["name", "arguments"],
+      ["name", "arguments"]
+    ]
+  )
+  // The session holds the call as an answer: it ends, and the step with the result starts one that holds it as a call.
+  assert.ok(
+    native
+      .named("deleteSession")
+      .some((o) => o.sessionId === native.named("createSession")[0].sessionId)
+  )
+  const callId = end?.toolCallId as string
+  const second = await run(adapter, {
+    tools: [weather, cart],
+    messages: [
+      user("Weather in Paris?"),
+      {
+        role: "assistant",
+        content: "",
+        toolCalls: [
+          {
+            id: callId,
+            type: "function",
+            function: { name: "get_weather", arguments: '{"city":"Paris"}' }
+          }
+        ]
+      },
+      { role: "tool", toolCallId: callId, content: "Sunny" }
+    ]
+  })
+  assert.equal(textIn(second), "Sunny.")
+  const reopened = native.named("createSession")[1].messages as Array<{
+    role: string
+  }>
+  assert.deepEqual(
+    reopened.map((m) => m.role),
+    ["user", "assistant", "tool"]
+  )
+  assert.equal(
+    (native.named("respond")[1] as { schema?: unknown }).schema,
+    undefined
+  )
+})
+
+test("a step that must call one tool, named, answers a call to that tool alone; with the framework's mode it's left to the framework", async () => {
+  native.replies = [
+    [
+      {
+        type: "done",
+        text: '{"name": "add_to_cart", "arguments": {"item": "tea", "quantity": 2}}'
+      }
+    ]
+  ]
+  const chunks = await run(afmText({ native }), {
+    tools: [weather, cart],
+    toolChoice: { type: "tool", name: "add_to_cart" }
+  })
+  assert.deepEqual(chunks.find((c) => c.type === "TOOL_CALL_END")?.input, {
+    item: "tea",
+    quantity: 2
+  })
+  const root = (
+    native.named("respond")[0] as {
+      schema: { root: { kind: string; name: string } }
+    }
+  ).schema.root
+  assert.equal(root.kind, "object")
+  assert.equal(root.name, "add_to_cartCall")
+
+  native = new FakeNative()
+  native.answer = { ...native.answer, editsTranscript: true }
+  native.replies = [pausedCall]
+  await run(afmText({ native }), { tools: [weather], toolChoice: "required" })
+  assert.equal(
+    (native.named("respond")[0] as { schema?: unknown }).schema,
+    undefined
+  )
 })
 
 test("a request already stopped starts no native work, even when the bridge would answer at once", async () => {

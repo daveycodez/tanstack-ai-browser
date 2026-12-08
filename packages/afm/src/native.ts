@@ -30,6 +30,14 @@ export type NativeAvailability = {
    * notes in the session until one is made anyway.
    */
   editsTranscript?: boolean
+  /**
+   * Whether `toolCallingMode` holds the model to calling tools or not (iOS/macOS 27, as
+   * `editsTranscript` says for a native side older than this flag), and
+   * `submitToolResult` can change it for the rest of the response it resumes: a step
+   * that made its calls under "required" goes on under "allowed". Before 27 the
+   * framework has no tool-calling mode.
+   */
+  toolCallingModes?: boolean
   /** Whether `rewriteTurn` puts a tool's output back in its result's place (`outputs`). */
   rewritesToolOutputs?: boolean
   /** Whether the native side has `rewriteResponse`. */
@@ -217,6 +225,11 @@ export interface AfmNative {
     sessionId: string
     callId: string
     output: string
+    /**
+     * The mode the response goes on in, from its pass that reads the results
+     * (`availability().toolCallingModes`): the step's that resumes it.
+     */
+    toolCallingMode?: "allowed" | "required" | "disallowed"
   }): Promise<void>
   /** Stops a session's response. */
   cancel(options: { sessionId: string }): Promise<void>
