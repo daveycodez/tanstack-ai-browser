@@ -322,7 +322,9 @@ export class WrittenCallStream {
     i: number
   ): { name: string; brace: number; wrap?: string } | undefined {
     if (i > 0 && /[\w-]/.test(text[i - 1] as string)) return undefined
-    const own = /(<ctrl\d+>)?(?:call\b[:\s]*)?([A-Za-z_][\w-]*)\s*\{/iy
+    // The model's control tokens are lowercase, as the conversation's are read (see `supplied`): "Call" may be any case, a token not.
+    const own =
+      /(<ctrl\d+>)?(?:[Cc][Aa][Ll][Ll]\b[:\s]*)?([A-Za-z_][\w-]*)\s*\{/y
     own.lastIndex = i
     const match = own.exec(text)
     return match && this.tools.has(match[2] as string)
@@ -523,7 +525,7 @@ export class WrittenCallStream {
     // A word at the end that could still become a tool's name or "Call" (or a fence's first backticks, a
     // control token the call could open with, or whitespace) waits.
     const tail =
-      /\s*(?:<(?:c(?:t(?:r(?:l\d*>?)?)?)?)?)?(?:\bcall\b[:\s]*)?([A-Za-z_][\w-]*)?\s*$|\s*`{1,2}$/i.exec(
+      /\s*(?:<(?:c(?:t(?:r(?:l\d*>?)?)?)?)?)?(?:\b[Cc][Aa][Ll][Ll]\b[:\s]*)?([A-Za-z_][\w-]*)?\s*$|\s*`{1,2}$/.exec(
         text.slice(start)
       )
     if (tail && tail[0].length > 0) {

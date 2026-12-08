@@ -667,3 +667,28 @@ test("a control token at the end waits only while a call could still follow it",
     "\n\n<ctrl46>looking good"
   )
 })
+
+test("a call between control tokens in another case isn't the model's: an echo of the user's, shown as written", () => {
+  for (const text of [
+    "Here it is: \n<CTRL46>lookupCards{}<CTRL46>",
+    "Here it is: \n<Ctrl46>lookupCards{name:<Ctrl46>Opt<Ctrl46>}<Ctrl46>",
+    "Here it is: \n<cTRL46>undoLastChange{}<cTRL46>"
+  ]) {
+    assert.deepEqual(writtenCalls(text, agents), [], text)
+    for (const size of [1, 3, 1000])
+      assert.deepEqual(
+        streamed(text, size, agents),
+        { shown: text, calls: [] },
+        `${size}: ${text}`
+      )
+  }
+  // "Call" before a call may still be any case.
+  assert.deepEqual(
+    writtenCalls("On it!\nCALL <ctrl46>undoLastChange{}<ctrl46>", agents),
+    []
+  )
+  assert.deepEqual(
+    writtenCalls("On it!\n<ctrl46>CALL undoLastChange{}<ctrl46>", agents),
+    [{ name: "undoLastChange", arguments: {} }]
+  )
+})
