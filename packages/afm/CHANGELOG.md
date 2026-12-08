@@ -1,3 +1,14 @@
+## 0.3.16 (2026-12-08)
+
+### 🩹 Fixes
+
+- **afm:** hold a tool name that comes in parts, and keep one that is the answer after a call ([1baf169](https://github.com/daveycodez/tanstack-ai-browser/commit/1baf169))
+- **afm:** hold back a response whose whole text is one of the session's tool names until it's known whether a call follows ([abc4898](https://github.com/daveycodez/tanstack-ai-browser/commit/abc4898))
+
+### ❤️ Thank You
+
+- daveycodez
+
 ## 0.3.15 (2026-12-08)
 
 ### 🩹 Fixes
