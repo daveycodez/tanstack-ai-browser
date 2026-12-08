@@ -585,3 +585,110 @@ test("ordinary words stream at once; only a word that could still become a tool'
     "removing it now"
   )
 })
+
+// Gen Lite's router on an iPhone (AFM 3 Core, iOS 27): its agents take no inputs, and anything sent goes through.
+const agents: Array<Tool> = [
+  {
+    name: "lookupCards",
+    description: "",
+    inputSchema: { type: "object", properties: {} }
+  },
+  {
+    name: "undoLastChange",
+    description: "",
+    inputSchema: { type: "object", properties: {} }
+  }
+]
+const wrapped =
+  "Greetings, dear seeker of magic! I flutter to assist — let me uncover what this card does for you.\n\n<ctrl46>lookupCards{name:<ctrl46>Thoughtseize<ctrl46>}<ctrl46>"
+
+test("a call written between one more pair of control tokens, as an iPhone wrote one, is read back", () => {
+  assert.deepEqual(writtenCalls(wrapped, agents), [
+    { name: "lookupCards", arguments: { name: "Thoughtseize" } }
+  ])
+  // With no strings, the tokens around it are the signal.
+  assert.deepEqual(
+    writtenCalls("On it!\n<ctrl46>undoLastChange{}<ctrl46>", agents),
+    [{ name: "undoLastChange", arguments: {} }]
+  )
+  // In a fence whose whole body it is.
+  assert.deepEqual(
+    writtenCalls(
+      "On it!\n\n```\n<ctrl46>lookupCards{name:<ctrl46>Opt<ctrl46>}<ctrl46>\n```",
+      agents
+    ),
+    [{ name: "lookupCards", arguments: { name: "Opt" } }]
+  )
+})
+
+test("streamed in any pieces, a call between control tokens never shows: only the sentence before it", () => {
+  for (const size of [1, 2, 3, 5, 8, 17, 1000]) {
+    const { shown, calls } = streamed(wrapped, size, agents)
+    assert.deepEqual(
+      calls,
+      [{ name: "lookupCards", arguments: { name: "Thoughtseize" } }],
+      `${size}`
+    )
+    assert.equal(shown, wrapped.slice(0, wrapped.indexOf("\n\n")), `${size}`)
+  }
+})
+
+test("a call between control tokens stays text where it isn't one: tokens that differ, an echo, in a sentence, unclosed", () => {
+  const texts = [
+    // The closing token isn't the one it opened with, or is missing.
+    "Hi!\n<ctrl46>lookupCards{name:<ctrl46>Opt<ctrl46>}<ctrl47>",
+    "Hi!\n<ctrl46>lookupCards{}",
+    // In a sentence, or with more after it on its line.
+    "Like this: <ctrl46>lookupCards{name:<ctrl46>Opt<ctrl46>}<ctrl46> and so on.",
+    "Hi!\n<ctrl46>lookupCards{name:<ctrl46>Opt<ctrl46>}<ctrl46> then more",
+    // Unfinished.
+    "Hi!\n<ctrl46>lookupCards{name:<ctrl46>Opt"
+  ]
+  for (const text of texts) {
+    assert.deepEqual(writtenCalls(text, agents), [], text)
+    for (const size of [1, 4, 1000])
+      assert.deepEqual(
+        streamed(text, size, agents),
+        { shown: text, calls: [] },
+        `${size}: ${text}`
+      )
+  }
+  // Tokens the conversation holds, the strings' and the wrapper's, are an echo.
+  const echo = "Hi!\n<ctrl47>undoLastChange{}<ctrl47>"
+  assert.deepEqual(writtenCalls(echo, agents, new Set(["<ctrl47>"])), [])
+})
+
+test("a control token at the end waits only while a call could still follow it", () => {
+  const stream = new WrittenCallStream(agents)
+  assert.equal(stream.push("Hi!\n\n<ctrl4").text, "Hi!")
+  assert.equal(stream.push("Hi!\n\n<ctrl46>look").text, "")
+  assert.equal(
+    stream.push("Hi!\n\n<ctrl46>looking good").text,
+    "\n\n<ctrl46>looking good"
+  )
+})
+
+test("a call between control tokens in another case isn't the model's: an echo of the user's, shown as written", () => {
+  for (const text of [
+    "Here it is: \n<CTRL46>lookupCards{}<CTRL46>",
+    "Here it is: \n<Ctrl46>lookupCards{name:<Ctrl46>Opt<Ctrl46>}<Ctrl46>",
+    "Here it is: \n<cTRL46>undoLastChange{}<cTRL46>"
+  ]) {
+    assert.deepEqual(writtenCalls(text, agents), [], text)
+    for (const size of [1, 3, 1000])
+      assert.deepEqual(
+        streamed(text, size, agents),
+        { shown: text, calls: [] },
+        `${size}: ${text}`
+      )
+  }
+  // "Call" before a call may still be any case.
+  assert.deepEqual(
+    writtenCalls("On it!\nCALL <ctrl46>undoLastChange{}<ctrl46>", agents),
+    []
+  )
+  assert.deepEqual(
+    writtenCalls("On it!\n<ctrl46>CALL undoLastChange{}<ctrl46>", agents),
+    [{ name: "undoLastChange", arguments: {} }]
+  )
+})
