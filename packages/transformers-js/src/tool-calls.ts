@@ -216,6 +216,8 @@ export function toolCallReader(names: ReadonlySet<string>) {
   let buffer = ""
   let start: (Delimiter & { python?: boolean }) | undefined
   let call: ParsedToolCall | undefined
+  // The body of the block the call was read from (between its delimiters).
+  let callBody: string | undefined
 
   const read = (): string => {
     let shown = ""
@@ -243,6 +245,7 @@ export function toolCallReader(names: ReadonlySet<string>) {
       const block = buffer.slice(0, close + start.end.length)
       const parsed = parseToolCall(start.python ? block : block.slice(start.start.length, close))
       call = parsed && names.has(parsed.name) ? parsed : undefined
+      if (call && !start.python) callBody = block.slice(start.start.length, close)
       buffer = buffer.slice(block.length)
       start = undefined
       if (!call) shown += block
@@ -253,6 +256,14 @@ export function toolCallReader(names: ReadonlySet<string>) {
   return {
     get call() {
       return call
+    },
+    /**
+     * The text so far between a call's delimiters (not a bare Python-style call's), while it's open, and after
+     * it closed with the call: where a call written as JSON streams its arguments from.
+     */
+    get body() {
+      if (call) return callBody
+      return start && !start.python ? buffer.slice(start.start.length) : undefined
     },
     push(piece: string): string {
       buffer += piece

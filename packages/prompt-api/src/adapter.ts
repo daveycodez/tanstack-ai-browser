@@ -56,6 +56,7 @@ import {
   withWorkingNotes
 } from "./reasoning.js"
 import { RUNAWAY_WHITESPACE, tokenCap, whitespaceRun } from "./runaway.js"
+import { differsFromStreamed, streamedCall } from "./streamed-call.js"
 import {
   callDecision,
   closedCall,
@@ -338,15 +339,19 @@ const pointerToken = (key: string) => {
   }
 }
 
-/** The call in a reply held to `callConstraint(tools)`. */
-function forcedCall(written: string, tools: ReadonlyArray<Tool>): StepCall {
+/** The call in a reply held to `callConstraint(tools)`: `id` is the one its streamed arguments went out under. */
+function forcedCall(
+  written: string,
+  tools: ReadonlyArray<Tool>,
+  id?: string
+): StepCall {
   const call = JSON.parse(written) as { name?: unknown; arguments?: unknown }
   if (!tools.some((tool) => tool.name === call.name))
     throw new Error(
       `The model called "${String(call.name)}", which isn't one of the tools`
     )
   return {
-    id: nextId("call"),
+    id: id ?? nextId("call"),
     name: call.name as string,
     arguments: call.arguments ?? {}
   }
@@ -1541,6 +1546,11 @@ export class PromptApiTextAdapter extends BaseTextAdapter<
       let finished = false
       // A reply held to the tools' calls is JSON: whitespace without end outside its strings means it's stuck (see runaway.ts).
       const whitespace = whitespaceRun()
+      // A call held to the tools' calls goes out as it's written: its name once its arguments begin, then their
+      // text piece by piece (an app can show a tool's input while it's generated). Its end waits for the whole call.
+      const streaming = streamedCall(new Set(tools.map((tool) => tool.name)))
+      let streamedId: string | undefined
+      let streamedArgs = ""
       let runaway = false
       // The step's session is unasked yet, its own one too (`itself`): a clone of it reads what the reply would.
       const decidedInput =
@@ -1616,7 +1626,36 @@ export class PromptApiTextAdapter extends BaseTextAdapter<
             stop.abort()
             break
           }
-          // A call the step must make is JSON, not text: read once it's whole.
+          // A call the step must make is JSON, not text: its arguments go out as they're written, and the call is
+          // read once it's whole.
+          if (callOnly && !text) {
+            const { start, delta } = streaming.push(written)
+            if (start !== undefined) {
+              streamedId = nextId("call")
+              signal.throwIfAborted()
+              yield {
+                type: EventType.TOOL_CALL_START,
+                toolCallId: streamedId,
+                toolCallName: start,
+                parentMessageId: messageId,
+                index: 0,
+                model,
+                timestamp: timestamp()
+              }
+            }
+            if (streamedId !== undefined && delta) {
+              streamedArgs += delta
+              signal.throwIfAborted()
+              yield {
+                type: EventType.TOOL_CALL_ARGS,
+                toolCallId: streamedId,
+                delta,
+                args: streamedArgs,
+                model,
+                timestamp: timestamp()
+              }
+            }
+          }
           if (!callOnly)
             yield* textEvents(
               replying
@@ -1745,14 +1784,24 @@ export class PromptApiTextAdapter extends BaseTextAdapter<
           ...nativeCalls.map(stepCall),
           ...(callOnly
             ? finished
-              ? [forcedCall(written, tools)]
+              ? [forcedCall(written, tools, streamedId)]
               : closed
-                ? [forcedCall(closed, tools)]
+                ? [forcedCall(closed, tools, streamedId)]
                 : []
             : readerCall
               ? [readerCall]
               : [])
         ]
+        // A call whose arguments streamed must be the call that streamed (see differsFromStreamed): else the step
+        // fails, and nothing runs.
+        const sent = calls.find((call) => call.id === streamedId)
+        const differs =
+          sent &&
+          differsFromStreamed(
+            { name: streaming.name, arguments: streamedArgs },
+            sent
+          )
+        if (differs) throw new Error(differs)
         // Tools by prompt: the model chose the tool. A call written after working notes, and one that named its
         // tool but couldn't be read, get their arguments from the step's session without notes (`reasked`). A
         // call its schema refuses only for a missing property or another tool's key (it could only be refused)
@@ -1855,24 +1904,28 @@ export class PromptApiTextAdapter extends BaseTextAdapter<
         signal.throwIfAborted()
         const toolCallId = call.id
         const args = JSON.stringify(call.arguments)
-        yield {
-          type: EventType.TOOL_CALL_START,
-          toolCallId,
-          toolCallName: call.name,
-          parentMessageId: messageId,
-          index,
-          model,
-          timestamp: timestamp()
-        }
+        // A call whose arguments went out as they were written: only its end is left.
+        const started = toolCallId === streamedId
+        if (!started)
+          yield {
+            type: EventType.TOOL_CALL_START,
+            toolCallId,
+            toolCallName: call.name,
+            parentMessageId: messageId,
+            index,
+            model,
+            timestamp: timestamp()
+          }
         signal.throwIfAborted()
-        yield {
-          type: EventType.TOOL_CALL_ARGS,
-          toolCallId,
-          delta: args,
-          args,
-          model,
-          timestamp: timestamp()
-        }
+        if (!started)
+          yield {
+            type: EventType.TOOL_CALL_ARGS,
+            toolCallId,
+            delta: args,
+            args,
+            model,
+            timestamp: timestamp()
+          }
         signal.throwIfAborted()
         yield {
           type: EventType.TOOL_CALL_END,

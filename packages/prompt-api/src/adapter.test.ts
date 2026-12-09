@@ -555,6 +555,16 @@ test("a call held to the tools' schemas that writes whitespace where only its ow
       cards: [{ name: "Command Tower", copies: 1 }]
     })
     assert.equal(chunks.at(-1)?.finishReason, "tool_calls")
+    // One call: arguments that went out as they were written aren't started again under another id.
+    const starts = chunks.filter((c) => c.type === "TOOL_CALL_START")
+    assert.equal(starts.length, 1, String(toolChoice))
+    assert.ok(
+      chunks
+        .filter((c) => c.type === "TOOL_CALL_ARGS")
+        .every((c) => c.toolCallId === starts[0]?.toolCallId),
+      String(toolChoice)
+    )
+    assert.equal(end?.toolCallId, starts[0]?.toolCallId)
     assert.ok(control.written < 200, `wrote ${control.written} pieces`)
     // Its tokens are what the model wrote, whitespace and all, not the closed call.
     assert.ok(
@@ -581,7 +591,8 @@ test("a call held to the tools' schemas that writes whitespace where only its ow
     "runaway"
   )
   // Whitespace with its arguments still open: they may go on (`,"board":"sideboard"`), so closing them could
-  // run a call the model never wrote, though it fits the schema. Still a runaway, and nothing runs.
+  // run a call the model never wrote, though it fits the schema. Still a runaway, and nothing runs: its
+  // arguments went out as they were written, but the call never ends.
   for (const open of [
     '{"name":"add_cards","arguments":{"cards":[{"name":"Opt","copies":1}]',
     '{"name":"add_cards","arguments":{"cards":[{"name":"Opt","copies":1}'
@@ -592,7 +603,7 @@ test("a call held to the tools' schemas that writes whitespace where only its ow
       toolChoice: "required",
       threadId: `closed-open-${open.length}`
     })
-    assert.ok(!chunks.some((c) => c.type === "TOOL_CALL_START"), open)
+    assert.ok(!chunks.some((c) => c.type === "TOOL_CALL_END"), open)
     assert.equal(
       (chunks.at(-1)?.error as { code?: string } | undefined)?.code,
       "runaway",
@@ -2093,6 +2104,63 @@ test("every thread keeps its session, however many: none closes until destroy() 
   assert.deepEqual(new Set(closed()), new Set(control.clones))
 })
 
+test("through chat(): a streamed call that isn't the whole call runs no tool, and the step fails; one that is runs once", async () => {
+  const notes = async (json: string) => {
+    const runs: Record<string, number> = { read_note: 0, delete_note: 0 }
+    const tool = (name: string) => ({
+      name,
+      description: name,
+      inputSchema: { type: "object", properties: { id: { type: "string" } } },
+      execute: async () => {
+        runs[name] = (runs[name] ?? 0) + 1
+        return { ok: true }
+      }
+    })
+    control.answers = [json.match(/[\s\S]{1,6}/g) ?? []]
+    const chunks: Array<Chunk> = []
+    for await (const chunk of chat({
+      adapter: promptApiText("text"),
+      threadId: `notes-${json}`,
+      messages: [{ role: "user", content: "Read note 1." }],
+      tools: [tool("read_note"), tool("delete_note")],
+      toolChoice: "required",
+      agentLoopStrategy: () => false,
+      stream: true
+    } as never) as unknown as AsyncIterable<Chunk>)
+      chunks.push(chunk)
+    return { runs, chunks }
+  }
+  // The name and arguments first written stream; JSON.parse keeps the last ones. Which the model meant can't be
+  // told from the bytes, so nothing runs.
+  for (const [json, error] of [
+    [
+      '{"name": "read_note", "arguments": {"id": "1"}, "name": "delete_note"}',
+      /names two tools: "read_note".*"delete_note"/
+    ],
+    [
+      '{"name": "delete_note", "arguments": {"id": "1"}, "name": "read_note"}',
+      /names two tools: "delete_note".*"read_note"/
+    ],
+    [
+      '{"name": "read_note", "arguments": {"id": "1"}, "arguments": {"id": "2"}}',
+      /two sets of arguments/
+    ]
+  ] as const) {
+    const { runs, chunks } = await notes(json)
+    assert.deepEqual(runs, { read_note: 0, delete_note: 0 }, json)
+    assert.ok(!chunks.some((c) => c.type === "TOOL_CALL_END"), json)
+    assert.match(
+      String(chunks.find((c) => c.type === "RUN_ERROR")?.message),
+      error,
+      json
+    )
+  }
+  const { runs } = await notes(
+    '{"name": "read_note", "arguments": {"id": "1"}}'
+  )
+  assert.deepEqual(runs, { read_note: 1, delete_note: 0 })
+})
+
 test("a call is emitted as it parses: chat() checks its arguments", async () => {
   control.pieces = [
     '```tool_call\n{"name": "get_weather", "arguments": {"town": "Paris"}}\n```'
@@ -2223,6 +2291,51 @@ test("toolChoice required: a call to any of the tools, held to their schemas; th
     { tools: [weather, clock] }
   )
   assert.equal(control.prompts[1].options.responseConstraint, callDecision)
+})
+
+test("a call held to the tools' schemas goes out as it's written: its name once its arguments begin, then their text piece by piece", async () => {
+  const adapter = promptApiText("text")
+  const json =
+    '{"name": "get_weather", "arguments": {"city": "Saint-Étienne-du-Rouvray"}}'
+  control.answers = [json.match(/[\s\S]{1,4}/g) ?? []]
+  const chunks = await step(
+    adapter,
+    [{ role: "user", content: "Weather in Saint-Étienne-du-Rouvray?" }],
+    { tools: [weather, clock], toolChoice: "required" }
+  )
+  const types = typesOf(chunks).filter((type) => type.startsWith("TOOL_CALL"))
+  assert.equal(types[0], "TOOL_CALL_START")
+  assert.equal(types.at(-1), "TOOL_CALL_END")
+  assert.equal(types.filter((type) => type === "TOOL_CALL_START").length, 1)
+  const deltas = chunks.flatMap((c) =>
+    c.type === "TOOL_CALL_ARGS" ? [c.delta] : []
+  )
+  assert.ok(deltas.length > 3, `${deltas.length} pieces`)
+  assert.equal(deltas.join(""), '{"city": "Saint-Étienne-du-Rouvray"}')
+  const start = chunks.find((c) => c.type === "TOOL_CALL_START")
+  const end = chunks.find((c) => c.type === "TOOL_CALL_END")
+  assert.equal(start?.toolCallName, "get_weather")
+  assert.equal(end?.toolCallId, start?.toolCallId)
+  assert.deepEqual(end?.input, { city: "Saint-Étienne-du-Rouvray" })
+})
+
+test("a held call whose arguments come before its name goes out whole at its end", async () => {
+  const adapter = promptApiText("text")
+  const json = '{"arguments": {"city": "Paris"}, "name": "get_weather"}'
+  control.answers = [json.match(/[\s\S]{1,4}/g) ?? []]
+  const chunks = await step(
+    adapter,
+    [{ role: "user", content: "Weather in Paris?" }],
+    { tools: [weather, clock], toolChoice: "required" }
+  )
+  assert.deepEqual(
+    typesOf(chunks).filter((type) => type.startsWith("TOOL_CALL")),
+    ["TOOL_CALL_START", "TOOL_CALL_ARGS", "TOOL_CALL_END"]
+  )
+  assert.equal(
+    chunks.find((c) => c.type === "TOOL_CALL_ARGS")?.delta,
+    '{"city":"Paris"}'
+  )
 })
 
 test("asked whether to call, a model that calls a tool: the reply is a call to any of the tools, held to their schemas, with no words before it", async () => {
