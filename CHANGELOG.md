@@ -1,3 +1,16 @@
+## 0.3.21 (2026-12-09)
+
+### 🩹 Fixes
+
+- **afm:** before iOS/macOS 27, a tool that takes no arguments gets an optional "" key ([980f09c](https://github.com/daveycodez/tanstack-ai-browser/commit/980f09c))
+- **afm:** the "" key only for tools that take no arguments, written calls too; no session for a request stopped meanwhile ([9afddd4](https://github.com/daveycodez/tanstack-ai-browser/commit/9afddd4))
+- **afm:** a root $ref keeps its reference, its definition gets the "" key; a $ref with inputs beside it takes arguments ([4115dc6](https://github.com/daveycodez/tanstack-ai-browser/commit/4115dc6))
+- **afm:** the "" key only for the known no-argument shapes; the schema test skips where the addon makes no sessions ([5cf88b7](https://github.com/daveycodez/tanstack-ai-browser/commit/5cf88b7))
+
+### ❤️ Thank You
+
+- daveycodez
+
 ## 0.3.20 (2026-12-09)
 
 ### 🩹 Fixes

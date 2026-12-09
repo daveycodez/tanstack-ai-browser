@@ -1,3 +1,7 @@
+## 0.3.21 (2026-12-09)
+
+This was a version bump only for web-llm to align it with other projects, there were no code changes.
+
 ## 0.3.20 (2026-12-09)
 
 This was a version bump only for web-llm to align it with other projects, there were no code changes.
