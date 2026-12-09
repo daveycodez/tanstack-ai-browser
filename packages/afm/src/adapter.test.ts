@@ -1627,6 +1627,32 @@ test('a $ref with a property beside it takes arguments: no "" key, and its calls
   })
 })
 
+test("a schema with keywords beyond the no-argument shapes (propertyNames, required without properties) takes arguments: a written call keeps them for its schema to check", async () => {
+  for (const inputSchema of [
+    { type: "object", propertyNames: { enum: ["board"] } },
+    { type: "object", required: ["board"] }
+  ]) {
+    native = new FakeNative()
+    const text = 'lookupCards{"board":<ctrl46>sideboard<ctrl46>}'
+    native.replies = [
+      [
+        { type: "delta", text },
+        { type: "done", text }
+      ]
+    ]
+    const chunks = await run(afmText({ native }), {
+      tools: [{ ...lookup, inputSchema }]
+    })
+    const end = chunks.find((c) => c.type === "TOOL_CALL_END")
+    assert.deepEqual(
+      end?.input,
+      { board: "sideboard" },
+      JSON.stringify(inputSchema)
+    )
+    assert.equal(textIn(chunks), "")
+  }
+})
+
 test("a request stopped while the native side is asked about a tool that takes no arguments makes no session", async () => {
   const abortController = new AbortController()
   const availability = native.availability.bind(native)

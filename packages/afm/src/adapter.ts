@@ -286,9 +286,11 @@ function schemaRoot(schema: unknown): unknown {
 }
 
 /**
- * Whether a tool takes no arguments: its input schema (none, or its root through `$ref`s) is an object that declares
- * no properties and no other keys (no `patternProperties`, and `additionalProperties` left out or false), and the
- * framework gets it as an object with no properties.
+ * Whether a tool takes no arguments: its input schema (none, or its root through `$ref`s) is one of the shapes that
+ * declare none, and the framework gets it as an object with no properties. Those shapes: `type: "object"` (or no
+ * type), `properties` empty or left out, `additionalProperties: false` or left out, `required` empty or left out,
+ * and annotations. Any other keyword (`propertyNames`, `patternProperties`, `minProperties`, `anyOf`, ...) may
+ * declare an argument, so the arguments stay for the tool's schema to check.
  */
 const takesNoArguments = (tool: Tool) => {
   const root = schemaRoot(
@@ -297,21 +299,20 @@ const takesNoArguments = (tool: Tool) => {
   if (typeof root !== "object" || root === null || Array.isArray(root))
     return false
   const json = root as Record<string, unknown>
-  const none = (value: unknown) =>
+  const empty = (value: unknown) =>
     value === undefined ||
-    (typeof value === "object" &&
-      value !== null &&
-      Object.keys(value).length === 0)
-  if (json.type !== undefined && json.type !== "object") return false
-  if (!none(json.properties) || !none(json.patternProperties)) return false
-  if (
-    json.additionalProperties !== undefined &&
-    json.additionalProperties !== false
-  )
-    return false
-  if (["anyOf", "oneOf", "allOf", "not", "if"].some((key) => key in json))
-    return false
-  return emptyObjectOf(parametersOf(tool)) !== undefined
+    (Array.isArray(value)
+      ? value.length === 0
+      : typeof value === "object" &&
+        value !== null &&
+        Object.keys(value).length === 0)
+  const known = Object.entries(json).every(([key, value]) => {
+    if (key === "type") return value === "object"
+    if (key === "properties" || key === "required") return empty(value)
+    if (key === "additionalProperties") return value === false
+    return REF_ANNOTATIONS.has(key) && key !== "$ref"
+  })
+  return known && emptyObjectOf(parametersOf(tool)) !== undefined
 }
 
 /** The object with no properties a native schema's root is, or names. */

@@ -24,7 +24,15 @@ const noop = () => undefined
 test(
   "before iOS/macOS 27, the schemas a tool that takes no arguments gets build in Apple's GenerationSchema, a root $ref's too",
   { skip: !addon && "needs the Electron addon on a Mac" },
-  async () => {
+  async (t) => {
+    // The addon loads from macOS 13, and makes sessions from macOS 26: before, its availability says `unsupportedOS`.
+    const availability = JSON.parse(addon!.call("availability", "{}")) as {
+      result?: { reason?: string }
+    }
+    if (availability.result?.reason === "unsupportedOS") {
+      t.skip("the addon makes no sessions before macOS 26")
+      return
+    }
     const created: Array<string> = []
     // Before iOS/macOS 27 as the adapter sees it (no tool-calling modes), with sessions made by the real bridge.
     const native = {
