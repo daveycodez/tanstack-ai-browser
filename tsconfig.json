@@ -35,6 +35,9 @@
     },
     {
       "path": "./packages/onnx"
+    },
+    {
+      "path": "./packages/shared"
     }
   ],
   "compilerOptions": {}

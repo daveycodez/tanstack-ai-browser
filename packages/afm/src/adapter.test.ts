@@ -280,6 +280,50 @@ test("token counts the native side estimated (before iOS/macOS 27) are reported 
   )
 })
 
+test("a native call's arguments are repaired for a closed schema: near-misses renamed, other undeclared keys gone", async () => {
+  const addCard = {
+    name: "add_card",
+    description: "",
+    inputSchema: {
+      type: "object",
+      properties: {
+        cardName: { type: "string" },
+        board: { type: "string" },
+        deckId: { type: "string" },
+        deckIds: { type: "array", items: { type: "string" } },
+        quantity: { type: "integer" }
+      },
+      additionalProperties: false
+    }
+  }
+  // card_name and baord are near-misses; color is made up; deck_idz is one edit from deckId and deckIds; quantitiy's
+  // property is already set.
+  const written = {
+    card_name: "Opt",
+    baord: "sideboard",
+    color: "blue",
+    deck_idz: "d1",
+    quantity: 1,
+    quantitiy: 2
+  }
+  native.replies = [
+    [
+      {
+        type: "toolCalls",
+        calls: [
+          { id: "call-1", name: "add_card", arguments: JSON.stringify(written) }
+        ]
+      }
+    ]
+  ]
+  const chunks = await run(afmText({ native }), { tools: [addCard] })
+  const end = chunks.find((c) => c.type === "TOOL_CALL_END")
+  const repaired = { cardName: "Opt", board: "sideboard", quantity: 1 }
+  assert.deepEqual(end?.input, repaired)
+  assert.equal(end?.args, JSON.stringify(repaired))
+  assert.equal(chunks.at(-1)?.finishReason, "tool_calls")
+})
+
 test("a tool call ends the step with tool_calls while the response waits, and the next step resumes it with the result", async () => {
   native.replies = [
     [

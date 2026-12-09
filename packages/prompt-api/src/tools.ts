@@ -7,6 +7,7 @@
  * them against the tools.
  */
 import { validateJsonSchema } from "@tanstack/ai"
+import { declaredArguments } from "@tanstack-ai-browser/shared"
 import type { ModelMessage, Tool } from "@tanstack/ai"
 
 /** A tool call read from the model's text. */
@@ -36,100 +37,6 @@ type Schema = {
   patternProperties?: Record<string, unknown>
 }
 
-/**
- * A call's arguments without the keys its tool's schema rules out by itself,
- * at every level the schema closes with `additionalProperties: false`:
- *
- * - An object that declares no keys (no `properties`, no `patternProperties`)
- *   loses every key: `{}` is its only valid input. Gemini Nano (Chrome) made
- *   up `{"cardName":"Brainstorm","cardQuantity":1}` for a tool that takes no
- *   arguments, and kept, the card went back in its history and its next turn
- *   talked about a card that was never added.
- * - An object that declares keys loses only a key it doesn't declare whose
- *   name and value copy one of that object's own schema keywords, as
- *   `"required": ["edits"]` does. Gemini Nano copied the schema's
- *   `"required": ["edits"]` into an `edit_cards` call beside the right
- *   `edits`, and the schema's check then refused the whole call. Any other
- *   key it doesn't declare stays, for that check to refuse and report to the
- *   model: a misspelled `baord` dropped would be a valid call that adds the
- *   card to the default board.
- *
- * A schema that doesn't close keeps every key. Read into: `properties`,
- * `patternProperties`, an `additionalProperties` schema, `items`,
- * `prefixItems`, a tuple's `additionalItems` and `allOf`, which every value
- * must pass. Not `anyOf`, `oneOf` or `$ref`: which branch a value takes isn't
- * known here. `dropped` says whether a key went.
- */
-export function declaredArguments(
-  tool: Pick<Tool, "inputSchema"> | undefined,
-  args: unknown
-): { args: unknown; dropped: boolean } {
-  let dropped = false
-  const patternsOf = (schema: Record<string, unknown>) =>
-    Object.entries(
-      isObject(schema.patternProperties) ? schema.patternProperties : {}
-    ).flatMap(([pattern, sub]) => {
-      try {
-        return [{ pattern: new RegExp(pattern, "u"), sub }]
-      } catch {
-        return []
-      }
-    })
-  const allowed = (schema: unknown, value: unknown): unknown => {
-    if (!isObject(schema)) return value
-    if (Array.isArray(schema.allOf))
-      value = schema.allOf.reduce<unknown>((v, sub) => allowed(sub, v), value)
-    if (Array.isArray(value)) {
-      const prefix: Array<unknown> = Array.isArray(schema.prefixItems)
-        ? schema.prefixItems
-        : Array.isArray(schema.items)
-          ? schema.items
-          : []
-      // After the prefix: `items` beside `prefixItems`, `additionalItems` beside an array of `items` (a tuple).
-      const rest =
-        !Array.isArray(schema.prefixItems) && Array.isArray(schema.items)
-          ? schema.additionalItems
-          : schema.items
-      return value.map((item, i) =>
-        allowed(i < prefix.length ? prefix[i] : rest, item)
-      )
-    }
-    if (!isObject(value)) return value
-    const properties = isObject(schema.properties) ? schema.properties : {}
-    const patterns = patternsOf(schema)
-    const closed = schema.additionalProperties === false
-    // Closed with no keys declared: `{}` is the only valid input.
-    const none =
-      closed && Object.keys(properties).length === 0 && patterns.length === 0
-    // Entries, then `Object.fromEntries`: every key stays an own property ("__proto__" assigned to `{}` would set
-    // the prototype, and the key would be lost).
-    const kept: Array<[string, unknown]> = []
-    for (const [key, item] of Object.entries(value)) {
-      const matched = patterns.filter(({ pattern }) => pattern.test(key))
-      const named = Object.hasOwn(properties, key)
-      if (!named && matched.length === 0) {
-        if (
-          none ||
-          (closed && Object.hasOwn(schema, key) && sameJson(schema[key], item))
-        ) {
-          dropped = true
-          continue
-        }
-        kept.push([key, allowed(schema.additionalProperties, item)])
-        continue
-      }
-      const subs = [
-        ...(named ? [properties[key]] : []),
-        ...matched.map(({ sub }) => sub)
-      ]
-      kept.push([key, subs.reduce<unknown>((v, sub) => allowed(sub, v), item)])
-    }
-    return Object.fromEntries(kept)
-  }
-  const kept = allowed(tool?.inputSchema, args)
-  return dropped ? { args: kept, dropped } : { args, dropped }
-}
-
 /** A key as a JSON Pointer token, URI-encoded, as the schema check writes an issue's location. */
 const pointerToken = (key: string) =>
   encodeURI(key.replaceAll("~", "~0").replaceAll("/", "~1"))
@@ -150,8 +57,10 @@ const pointerToken = (key: string) =>
  * written, for its own input repair and its check, which sends the model what
  * it can't repair. Arguments that aren't an object keep nothing to pin: asked
  * again for an array of cards where the tool wanted `{ cards }`, the model
- * wrote other cards. A key no tool declares is unexplained (`baord` for
- * `board`): dropped, the call would go to the default board. The repair is
+ * wrote other cards. Under a schema closed with `additionalProperties:
+ * false`, a near-miss key was renamed and any other undeclared key went
+ * before this (`declaredArguments`, @tanstack-ai-browser/shared).
+ * The repair is
  * deterministic: "1" for an integer becomes 1 (asked again, the
  * model wrote 4 for that count), and a `null` for an optional property goes
  * (asked again, the model wrote an `action` the call left out). An issue with
@@ -256,26 +165,6 @@ export function filledArguments(
     filled
   )
   return checked.issues ? undefined : filled
-}
-
-/** Whether two JSON values are equal: objects whatever their keys' order, arrays in order. */
-function sameJson(a: unknown, b: unknown): boolean {
-  if (Array.isArray(a) || Array.isArray(b))
-    return (
-      Array.isArray(a) &&
-      Array.isArray(b) &&
-      a.length === b.length &&
-      a.every((item, i) => sameJson(item, b[i]))
-    )
-  if (isObject(a) || isObject(b)) {
-    if (!isObject(a) || !isObject(b)) return false
-    const keys = Object.keys(a)
-    return (
-      keys.length === Object.keys(b).length &&
-      keys.every((key) => Object.hasOwn(b, key) && sameJson(a[key], b[key]))
-    )
-  }
-  return a === b
 }
 
 /** A tool's parameter names in Python signature order: the required ones, then the rest. */
@@ -876,7 +765,7 @@ export function toolCallReader(
   let call: ParsedToolCall | undefined
   // Text after the call, in the piece that closed it.
   let trailing = ""
-  // The call as read isn't the model's text: `end` added a fence's closing brackets, or keys its schema rules out went.
+  // The call as read isn't the model's text: `end` added a fence's closing brackets, or keys its schema doesn't declare were renamed or went.
   let repaired = false
   // With `named`, the fence of a call that names its tool but couldn't be read: its arguments are still to write.
   let unread: string | undefined
@@ -898,17 +787,17 @@ export function toolCallReader(
     return name && names.includes(name) ? name : undefined
   }
 
-  /** A call to one of `tools` (any, when not given), without keys its schema rules out (`declaredArguments`). */
+  /** A call to one of `tools` (any, when not given), with its arguments as its schema allows them (`declaredArguments`). */
   const known = (
     parsed: ParsedToolCall | undefined
   ): ParsedToolCall | undefined => {
     if (!parsed || (names && !names.includes(parsed.name))) return undefined
-    const { args, dropped } = declaredArguments(
-      tools?.find((t) => t.name === parsed.name),
+    const { args, repaired: changed } = declaredArguments(
+      tools?.find((t) => t.name === parsed.name)?.inputSchema,
       parsed.arguments
     )
-    if (dropped) repaired = true
-    return dropped ? { ...parsed, arguments: args } : parsed
+    if (changed) repaired = true
+    return changed ? { ...parsed, arguments: args } : parsed
   }
 
   const read = (): string => {

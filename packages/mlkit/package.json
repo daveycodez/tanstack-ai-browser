@@ -70,5 +70,8 @@
   "devDependencies": {
     "@capacitor/core": "^9.0.0",
     "@tanstack/ai": "1.11.0"
+  },
+  "dependencies": {
+    "@tanstack-ai-browser/shared": "workspace:*"
   }
 }

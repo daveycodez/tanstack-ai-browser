@@ -10,10 +10,16 @@
  * thinking switch, the model card's sampling, and audio parts for the
  * models that read them.
  */
-import type { ModelMessage, ReasoningRequest, TextOptions } from "@tanstack/ai"
+import type {
+  AdapterYieldChunk,
+  ModelMessage,
+  ReasoningRequest,
+  TextOptions
+} from "@tanstack/ai"
 import { resolveReasoning } from "@tanstack/ai/adapter-internals"
 import { OpenAIBaseChatCompletionsTextAdapter } from "@tanstack/openai-base"
 import type { OpenAIClientLike } from "@tanstack/openai-base"
+import { withDeclaredArguments } from "@tanstack-ai-browser/shared"
 import type { WllamaCompat } from "@wllama/wllama"
 
 import { llamaAudio } from "./audio.js"
@@ -310,6 +316,13 @@ export class WllamaTextAdapter<
 > {
   override readonly name = "wllama"
   override readonly api = "wllama"
+
+  /** Each call's arguments as its tool's schema allows them (`withDeclaredArguments`), however the model made the call. */
+  override chatStream(
+    options: TextOptions<WllamaTextModelOptions>
+  ): AsyncIterable<AdapterYieldChunk> {
+    return withDeclaredArguments(super.chatStream(options), options.tools)
+  }
   /** Text, and images or audio for a listed model whose projector reads them. */
   override readonly inputModalities: ReadonlyArray<"text" | "image" | "audio">
 

@@ -553,6 +553,60 @@ test("a named tool is called with an answer held to its parameters", async () =>
   assert.deepEqual(request.options, { temperature: 0.2 })
 })
 
+test("a call's arguments are repaired for a closed schema, auto or forced: near-misses renamed, other undeclared keys gone", async () => {
+  const addCard = {
+    name: "add_card",
+    description: "",
+    inputSchema: {
+      type: "object",
+      properties: {
+        cardName: { type: "string" },
+        board: { type: "string" },
+        deckId: { type: "string" },
+        deckIds: { type: "array", items: { type: "string" } },
+        quantity: { type: "integer" }
+      },
+      additionalProperties: false
+    }
+  }
+  // card_name and baord are near-misses; color is made up; deck_idz is one edit from deckId and deckIds; quantitiy's
+  // property is already set.
+  const written = JSON.stringify({
+    card_name: "Opt",
+    baord: "sideboard",
+    color: "blue",
+    deck_idz: "d1",
+    quantity: 1,
+    quantitiy: 2
+  })
+  const repaired = { cardName: "Opt", board: "sideboard", quantity: 1 }
+  // Auto: ML Kit's own function calling.
+  native.replies = [
+    [
+      {
+        type: "done",
+        text: "",
+        finishReason: "stop",
+        toolCalls: [{ id: "call_1", name: "add_card", arguments: written }]
+      }
+    ]
+  ]
+  const auto = await run(mlkitText({ native }), { tools: [addCard] })
+  assert.deepEqual(callsIn(auto), [["add_card", repaired]])
+  assert.equal(
+    auto.find((c) => c.type === "TOOL_CALL_END")?.args,
+    JSON.stringify(repaired)
+  )
+  // Forced: an answer from ML Kit's structured output.
+  holding()
+  native.replies = [[{ type: "done", text: written, finishReason: "stop" }]]
+  const forced = await run(mlkitText({ native }), {
+    tools: [addCard],
+    toolChoice: { type: "function", name: "add_card" }
+  })
+  assert.deepEqual(callsIn(forced), [["add_card", repaired]])
+})
+
 test("required picks a tool with an answer held to their names, then its arguments", async () => {
   holding()
   native.replies = [

@@ -41,6 +41,7 @@ import {
   controlTokensIn,
   withoutControlTokens
 } from "./control-tokens.js"
+import { withDeclaredArguments } from "@tanstack-ai-browser/shared"
 import { contentText, toNativeMessages } from "./messages.js"
 import { AFM_MODEL_REASONING } from "./model-meta.js"
 import type { AfmChatModel, AfmModelReasoningByName } from "./model-meta.js"
@@ -1040,7 +1041,14 @@ export class AfmTextAdapter extends BaseTextAdapter<
     }
   }
 
-  async *chatStream(
+  chatStream(
+    options: TextOptions<AfmTextModelOptions>
+  ): AsyncIterable<AdapterYieldChunk> {
+    // Each call's arguments as its tool's schema allows them, however the model made the call.
+    return withDeclaredArguments(this.chatSteps(options), options.tools)
+  }
+
+  private async *chatSteps(
     options: TextOptions<AfmTextModelOptions>
   ): AsyncIterable<AdapterYieldChunk> {
     const runId = options.runId ?? nextId("run")
