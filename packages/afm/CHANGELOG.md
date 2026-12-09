@@ -1,3 +1,14 @@
+## 0.3.23 (2026-12-09)
+
+### 🩹 Fixes
+
+- **afm:** a renewed session is asked the prompt of the conversation it holds ([0fa37f1](https://github.com/daveycodez/tanstack-ai-browser/commit/0fa37f1))
+- **afm:** before iOS/macOS 27, a step that must call a tool holds earlier calls and results as text ([24d0ee1](https://github.com/daveycodez/tanstack-ai-browser/commit/24d0ee1))
+
+### ❤️ Thank You
+
+- daveycodez
+
 ## 0.3.22 (2026-12-09)
 
 ### 🩹 Fixes

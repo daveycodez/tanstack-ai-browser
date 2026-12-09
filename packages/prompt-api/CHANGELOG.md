@@ -1,3 +1,7 @@
+## 0.3.23 (2026-12-09)
+
+This was a version bump only for prompt-api to align it with other projects, there were no code changes.
+
 ## 0.3.22 (2026-12-09)
 
 This was a version bump only for prompt-api to align it with other projects, there were no code changes.
