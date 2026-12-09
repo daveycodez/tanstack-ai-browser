@@ -506,6 +506,76 @@ test("a call held to the tools' schemas that runs away into whitespace is stoppe
   }
 })
 
+test("a call held to the tools' schemas that writes whitespace where only its last closing brackets are left is the call, closed", async () => {
+  const spaces = Array.from({ length: 4096 }, () => " ")
+  const deck = {
+    name: "add_cards",
+    description: "",
+    inputSchema: {
+      type: "object",
+      properties: {
+        cards: {
+          type: "array",
+          items: {
+            type: "object",
+            properties: {
+              name: { type: "string" },
+              copies: { type: "integer" }
+            },
+            required: ["name", "copies"],
+            additionalProperties: false
+          }
+        }
+      },
+      required: ["cards"],
+      additionalProperties: false
+    }
+  }
+  for (const [decisions, toolChoice] of [
+    [["call a tool"], undefined],
+    [[], "required"]
+  ] as const) {
+    control.decisions = [...decisions]
+    // Gemini Nano (Chrome) leaves off the call's last `}`, and the constraint doesn't let the reply end there.
+    control.answers = [
+      [
+        '{"name":"add_cards","arguments":{"cards":[{"name":"Command Tower","copies":1}]}',
+        ...spaces
+      ]
+    ]
+    control.written = 0
+    const chunks = await run({
+      tools: [weather, deck],
+      ...(toolChoice && { toolChoice }),
+      threadId: `closed-${String(toolChoice)}`
+    })
+    assert.ok(!chunks.some((c) => c.type === "RUN_ERROR"), String(toolChoice))
+    const end = chunks.find((c) => c.type === "TOOL_CALL_END")
+    assert.equal(end?.toolCallName, "add_cards")
+    assert.deepEqual(end?.input, {
+      cards: [{ name: "Command Tower", copies: 1 }]
+    })
+    assert.equal(chunks.at(-1)?.finishReason, "tool_calls")
+    assert.ok(control.written < 200, `wrote ${control.written} pieces`)
+  }
+  // Closed, it would break the schema (a card without its copies): still a runaway.
+  control.answers = [
+    [
+      '{"name":"add_cards","arguments":{"cards":[{"name":"Command Tower"}]}',
+      ...spaces
+    ]
+  ]
+  const unfit = await run({
+    tools: [weather, deck],
+    toolChoice: "required",
+    threadId: "closed-unfit"
+  })
+  assert.equal(
+    (unfit.at(-1)?.error as { code?: string } | undefined)?.code,
+    "runaway"
+  )
+})
+
 test("a reply the ask chose that writes a call fence after its text ends at its text: the fence is never shown, whatever it holds, nor its call run", async () => {
   control.decisions = ["reply"]
   control.pieces = [
