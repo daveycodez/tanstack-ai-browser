@@ -522,23 +522,23 @@ function missingClosers(text: string) {
 }
 
 /**
- * A call held to a `responseConstraint` (`schema`) that stopped short of its
- * last closing brackets, with them added; undefined unless it ends with one it
- * wrote (`}` or `]`: a value it had finished, not one it was opening or
- * writing), closers are all it lacks and the closed call fits the schema.
- * Gemini Nano (Chrome) leaves off
- * a nested call's last `}` (see `parseJson`), and the constraint doesn't let
- * the reply end there, so it writes whitespace instead until it's stopped (see
- * runaway.ts): `{"name":"addCardsByName","arguments":{"cards":[{…}]}` and
- * then spaces, in 6 of 10 calls to a tool whose arguments hold an array of
- * objects, with one tool or two (Chrome 156, Dec 2026).
+ * A call held to a `responseConstraint` (`schema`) that stopped short of only
+ * its own last `}`, with it added; undefined unless it ends with a value it
+ * finished (`}` or `]`), that `}` is all it lacks and the closed call fits
+ * the schema. Gemini Nano (Chrome) leaves off a nested call's last `}` (see
+ * `parseJson`), and the constraint doesn't let the reply end there, so it
+ * writes whitespace instead until it's stopped (see runaway.ts):
+ * `{"name":"addCardsByName","arguments":{"cards":[{…}]}` and then spaces, in
+ * 6 of 10 calls to a tool whose arguments hold an array of objects, with one
+ * tool or two (Chrome 156, Dec 2026). Arguments still open aren't closed:
+ * they may have gone on (`,"board":"sideboard"`), and the call, closed, would
+ * be one the model never wrote.
  */
 export function closedCall(text: string, schema: object): string | undefined {
   const body = text.trimEnd()
   if (!body.endsWith("}") && !body.endsWith("]")) return undefined
-  const closers = missingClosers(body)
-  if (!closers) return undefined
-  const closed = body + closers
+  if (missingClosers(body) !== "}") return undefined
+  const closed = `${body}}`
   let value: unknown
   try {
     value = JSON.parse(closed)

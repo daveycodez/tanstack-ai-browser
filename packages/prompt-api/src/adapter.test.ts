@@ -506,7 +506,7 @@ test("a call held to the tools' schemas that runs away into whitespace is stoppe
   }
 })
 
-test("a call held to the tools' schemas that writes whitespace where only its last closing brackets are left is the call, closed", async () => {
+test("a call held to the tools' schemas that writes whitespace where only its own last `}` is left is the call, closed", async () => {
   const spaces = Array.from({ length: 4096 }, () => " ")
   const deck = {
     name: "add_cards",
@@ -525,7 +525,8 @@ test("a call held to the tools' schemas that writes whitespace where only its la
             required: ["name", "copies"],
             additionalProperties: false
           }
-        }
+        },
+        board: { type: "string", enum: ["mainboard", "sideboard"] }
       },
       required: ["cards"],
       additionalProperties: false
@@ -537,13 +538,11 @@ test("a call held to the tools' schemas that writes whitespace where only its la
   ] as const) {
     control.decisions = [...decisions]
     // Gemini Nano (Chrome) leaves off the call's last `}`, and the constraint doesn't let the reply end there.
-    control.answers = [
-      [
-        '{"name":"add_cards","arguments":{"cards":[{"name":"Command Tower","copies":1}]}',
-        ...spaces
-      ]
-    ]
+    const call =
+      '{"name":"add_cards","arguments":{"cards":[{"name":"Command Tower","copies":1}]}'
+    control.answers = [[call, ...spaces]]
     control.written = 0
+    control.measures = []
     const chunks = await run({
       tools: [weather, deck],
       ...(toolChoice && { toolChoice }),
@@ -557,6 +556,13 @@ test("a call held to the tools' schemas that writes whitespace where only its la
     })
     assert.equal(chunks.at(-1)?.finishReason, "tool_calls")
     assert.ok(control.written < 200, `wrote ${control.written} pieces`)
+    // Its tokens are what the model wrote, whitespace and all, not the closed call.
+    assert.ok(
+      control.measures.some(
+        (m) => typeof m.input === "string" && m.input.startsWith(`${call} `)
+      ),
+      String(toolChoice)
+    )
   }
   // Closed, it would break the schema (a card without its copies): still a runaway.
   control.answers = [
@@ -574,6 +580,25 @@ test("a call held to the tools' schemas that writes whitespace where only its la
     (unfit.at(-1)?.error as { code?: string } | undefined)?.code,
     "runaway"
   )
+  // Whitespace with its arguments still open: they may go on (`,"board":"sideboard"`), so closing them could
+  // run a call the model never wrote, though it fits the schema. Still a runaway, and nothing runs.
+  for (const open of [
+    '{"name":"add_cards","arguments":{"cards":[{"name":"Opt","copies":1}]',
+    '{"name":"add_cards","arguments":{"cards":[{"name":"Opt","copies":1}'
+  ]) {
+    control.answers = [[open, ...spaces]]
+    const chunks = await run({
+      tools: [weather, deck],
+      toolChoice: "required",
+      threadId: `closed-open-${open.length}`
+    })
+    assert.ok(!chunks.some((c) => c.type === "TOOL_CALL_START"), open)
+    assert.equal(
+      (chunks.at(-1)?.error as { code?: string } | undefined)?.code,
+      "runaway",
+      open
+    )
+  }
 })
 
 test("a reply the ask chose that writes a call fence after its text ends at its text: the fence is never shown, whatever it holds, nor its call run", async () => {
