@@ -1,3 +1,15 @@
+## 0.3.20 (2026-12-09)
+
+### 🩹 Fixes
+
+- **afm:** before iOS/macOS 27, a session with no tools holds earlier tool calls and results as text ([d9a197b](https://github.com/daveycodez/tanstack-ai-browser/commit/d9a197b))
+- **afm:** a result as text keeps the call it answers; a structured answer stopped meanwhile starts nothing ([902d17f](https://github.com/daveycodez/tanstack-ai-browser/commit/902d17f))
+- **afm:** a result as text answers the call with its id before it ([b81e045](https://github.com/daveycodez/tanstack-ai-browser/commit/b81e045))
+
+### ❤️ Thank You
+
+- daveycodez
+
 ## 0.3.19 (2026-12-09)
 
 ### 🩹 Fixes
