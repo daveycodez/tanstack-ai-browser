@@ -1048,16 +1048,23 @@ export class AfmTextAdapter extends BaseTextAdapter<
 
   /**
    * What a new session for the step holds, and the prompt it's sent: the conversation before its last user message,
-   * and that message. A session that offers no tools, where the framework can't keep the model from calling one
-   * (before iOS/macOS 27), holds the conversation's tool calls and results as text (see `withToolsAsText`); from
-   * iOS/macOS 27 it holds them as they are.
+   * and that message. Before iOS/macOS 27, a session that offers no tools (where the framework can't keep the model
+   * from calling one), and a step that must call a tool (its answer is the call, held to `callSchema`), hold the
+   * conversation's tool calls and results as text (see `withToolsAsText`); from iOS/macOS 27 they hold them as they
+   * are.
+   *
+   * A forced call over a conversation holding calls: AFM 2 Core (an iPad, iOS 26) answered DeckGen's mutateDeckCards
+   * agent (four tools, the last `mutateCommander`, after a call to `mutateDeckCards` and its result, for "add a Force
+   * of Will then remove it") with `mutateCommander`, and in 5 of 12 runs made the call natively instead of answering
+   * the schema; in 3 of 12 the framework failed with GenerationError -1 (GenerativeError 6010000). With the calls
+   * and results as text, it answered `removeCards` through the schema, 12 of 12, with no native call and no error.
    */
   private async conversationOf(
     options: TextOptions<AfmTextModelOptions>,
     tools: ReadonlyArray<Tool>
   ) {
     const messages =
-      tools.length === 0 &&
+      (tools.length === 0 || toolCallingModeOf(options) === "required") &&
       options.messages.some(
         (m) => m.role === "tool" || (m.toolCalls?.length ?? 0) > 0
       ) &&

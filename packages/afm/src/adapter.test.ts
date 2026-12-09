@@ -1327,6 +1327,55 @@ test("before iOS/macOS 27, a step that offers tools holds the calls as calls", a
   assert.equal(native.named("respond")[0].prompt, "")
 })
 
+test("before iOS/macOS 27, a step that must call a tool holds the calls and results as text, its tools offered: as calls, AFM 2 Core called natively, picked a tool by the earlier call's name, and failed with GenerationError -1", async () => {
+  for (const toolChoice of [
+    "required",
+    { type: "tool", name: "get_weather" }
+  ]) {
+    native = new FakeNative()
+    native.replies = [
+      [
+        {
+          type: "done",
+          text: '{"name":"get_weather","arguments":{"city":"Rome"}}'
+        }
+      ]
+    ]
+    const chunks = await run(afmText({ native }), {
+      tools: [weather],
+      toolChoice: toolChoice as never,
+      messages: afterOneCall
+    })
+    const end = chunks.find((c) => c.type === "TOOL_CALL_END")
+    assert.equal(end?.toolCallName, "get_weather")
+    assert.deepEqual(end?.input, { city: "Rome" })
+    const [session] = native.named("createSession")
+    assert.deepEqual(
+      (session.tools as Array<{ name: string }>).map((t) => t.name),
+      ["get_weather"]
+    )
+    assert.deepEqual(session.messages, [], "the result is the user's text")
+    const [respond] = native.named("respond")
+    assert.equal(
+      respond.prompt,
+      'thoughtseize\n\nget_weather({"city": "Paris"}): {"temperature": 21}'
+    )
+    assert.ok(respond.schema, "the answer is the call, held to its schema")
+  }
+})
+
+test("from iOS/macOS 27, a step that must call a tool holds the calls and results as they are", async () => {
+  native.answer = { ...native.answer, toolCallingModes: true }
+  await run(afmText({ native }), {
+    tools: [weather],
+    toolChoice: "required",
+    messages: afterOneCall
+  })
+  const [session] = native.named("createSession")
+  assert.equal((session.messages as Array<unknown>).length, 3)
+  assert.equal(native.named("respond")[0].prompt, "")
+})
+
 test("before iOS/macOS 27, a structured answer after tool calls holds them as text: its session offers no tools", async () => {
   native.replies = [[{ type: "done", text: '{"degrees":21}' }]]
   const result = await afmText({ native }).structuredOutput({
