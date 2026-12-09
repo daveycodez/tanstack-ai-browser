@@ -2104,6 +2104,63 @@ test("every thread keeps its session, however many: none closes until destroy() 
   assert.deepEqual(new Set(closed()), new Set(control.clones))
 })
 
+test("through chat(): a streamed call that isn't the whole call runs no tool, and the step fails; one that is runs once", async () => {
+  const notes = async (json: string) => {
+    const runs: Record<string, number> = { read_note: 0, delete_note: 0 }
+    const tool = (name: string) => ({
+      name,
+      description: name,
+      inputSchema: { type: "object", properties: { id: { type: "string" } } },
+      execute: async () => {
+        runs[name] = (runs[name] ?? 0) + 1
+        return { ok: true }
+      }
+    })
+    control.answers = [json.match(/[\s\S]{1,6}/g) ?? []]
+    const chunks: Array<Chunk> = []
+    for await (const chunk of chat({
+      adapter: promptApiText("text"),
+      threadId: `notes-${json}`,
+      messages: [{ role: "user", content: "Read note 1." }],
+      tools: [tool("read_note"), tool("delete_note")],
+      toolChoice: "required",
+      agentLoopStrategy: () => false,
+      stream: true
+    } as never) as unknown as AsyncIterable<Chunk>)
+      chunks.push(chunk)
+    return { runs, chunks }
+  }
+  // The name and arguments first written stream; JSON.parse keeps the last ones. Which the model meant can't be
+  // told from the bytes, so nothing runs.
+  for (const [json, error] of [
+    [
+      '{"name": "read_note", "arguments": {"id": "1"}, "name": "delete_note"}',
+      /names two tools: "read_note".*"delete_note"/
+    ],
+    [
+      '{"name": "delete_note", "arguments": {"id": "1"}, "name": "read_note"}',
+      /names two tools: "delete_note".*"read_note"/
+    ],
+    [
+      '{"name": "read_note", "arguments": {"id": "1"}, "arguments": {"id": "2"}}',
+      /two sets of arguments/
+    ]
+  ] as const) {
+    const { runs, chunks } = await notes(json)
+    assert.deepEqual(runs, { read_note: 0, delete_note: 0 }, json)
+    assert.ok(!chunks.some((c) => c.type === "TOOL_CALL_END"), json)
+    assert.match(
+      String(chunks.find((c) => c.type === "RUN_ERROR")?.message),
+      error,
+      json
+    )
+  }
+  const { runs } = await notes(
+    '{"name": "read_note", "arguments": {"id": "1"}}'
+  )
+  assert.deepEqual(runs, { read_note: 1, delete_note: 0 })
+})
+
 test("a call is emitted as it parses: chat() checks its arguments", async () => {
   control.pieces = [
     '```tool_call\n{"name": "get_weather", "arguments": {"town": "Paris"}}\n```'

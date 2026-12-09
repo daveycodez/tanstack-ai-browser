@@ -9,6 +9,30 @@
  * Arguments written before the name, or as a string of JSON, aren't read here:
  * that call goes out whole at its end.
  */
+/**
+ * Why a call whose arguments streamed fails at its end, or undefined where the
+ * whole call is the one that streamed. A JSON object with two "name" (or
+ * "arguments") keys streams the first, and JSON.parse keeps the last: which one
+ * the model meant can't be told, and TanStack runs a call under the name it
+ * started with, so neither runs.
+ */
+export function differsFromStreamed(
+  streamed: { name: string | undefined; arguments: string },
+  whole: { name: string; arguments?: unknown }
+): string | undefined {
+  if (whole.name !== streamed.name)
+    return `The model's tool call names two tools: "${String(streamed.name)}", which its arguments streamed under, and "${whole.name}"`
+  let value: unknown
+  try {
+    value = JSON.parse(streamed.arguments)
+  } catch {
+    value = undefined
+  }
+  if (JSON.stringify(value) !== JSON.stringify(whole.arguments ?? {}))
+    return `The model's tool call to "${whole.name}" has two sets of arguments: ${streamed.arguments}, which streamed, and ${JSON.stringify(whole.arguments ?? {})}`
+  return undefined
+}
+
 export function streamedCall(names: ReadonlySet<string>) {
   let sent = -1
   let name: string | undefined

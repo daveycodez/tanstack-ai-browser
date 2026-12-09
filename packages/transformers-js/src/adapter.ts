@@ -11,20 +11,48 @@
  * model writes it.
  */
 import { buildBaseUsage, EventType, normalizeSystemPrompts } from "@tanstack/ai"
-import type { AdapterYieldChunk, ModelReasoning, TextOptions } from "@tanstack/ai"
-import { resolveReasoning, transformMessagesForReplay } from "@tanstack/ai/adapter-internals"
+import type {
+  AdapterYieldChunk,
+  ModelReasoning,
+  TextOptions
+} from "@tanstack/ai"
+import {
+  resolveReasoning,
+  transformMessagesForReplay
+} from "@tanstack/ai/adapter-internals"
 import { BaseTextAdapter } from "@tanstack/ai/adapters"
-import type { StructuredOutputOptions, StructuredOutputResult } from "@tanstack/ai/adapters"
+import type {
+  StructuredOutputOptions,
+  StructuredOutputResult
+} from "@tanstack/ai/adapters"
 
 import { clientFor } from "./client.js"
-import type { Availability, Client, DownloadProgressCallback } from "./client.js"
+import type {
+  Availability,
+  Client,
+  DownloadProgressCallback
+} from "./client.js"
 import { toTemplateMessages, toTemplateTools } from "./messages.js"
-import { TRANSFORMERS_JS_MODEL_META, TRANSFORMERS_JS_MODEL_REASONING } from "./model-meta.js"
-import type { Sampling, TransformersJsChatModel, TransformersJsModelReasoningByName } from "./model-meta.js"
-import type { Device, Dtype, DtypeByFile, GenerationOptions, GenerationSettings, LoadSettings } from "./protocol.js"
+import {
+  TRANSFORMERS_JS_MODEL_META,
+  TRANSFORMERS_JS_MODEL_REASONING
+} from "./model-meta.js"
+import type {
+  Sampling,
+  TransformersJsChatModel,
+  TransformersJsModelReasoningByName
+} from "./model-meta.js"
+import type {
+  Device,
+  Dtype,
+  DtypeByFile,
+  GenerationOptions,
+  GenerationSettings,
+  LoadSettings
+} from "./protocol.js"
 import { thinkingSplitter } from "./thinking.js"
 import type { Piece } from "./thinking.js"
-import { streamedCall } from "./streamed-call.js"
+import { differsFromStreamed, streamedCall } from "./streamed-call.js"
 import { toolCallReader } from "./tool-calls.js"
 
 export type TransformersJsConfig = {
@@ -78,16 +106,26 @@ export type TransformersJsConfig = {
 export type TransformersJsTextModelOptions = GenerationSettings
 
 /** The switch for a model this package doesn't list: the chat template's `enable_thinking`. */
-const UNLISTED_REASONING = { levels: { off: "false", high: "true" }, budget: false } as const
+const UNLISTED_REASONING = {
+  levels: { off: "false", high: "true" },
+  budget: false
+} as const
 
 /** A model's reasoning levels: a listed model's, none for a listed one that doesn't reason, else the switch. */
-type ResolveReasoning<TModel extends string> = TModel extends keyof TransformersJsModelReasoningByName
-  ? TransformersJsModelReasoningByName[TModel]
-  : TModel extends TransformersJsChatModel
-    ? never
-    : { levels: "off" | "high"; budget: false }
+type ResolveReasoning<TModel extends string> =
+  TModel extends keyof TransformersJsModelReasoningByName
+    ? TransformersJsModelReasoningByName[TModel]
+    : TModel extends TransformersJsChatModel
+      ? never
+      : { levels: "off" | "high"; budget: false }
 
-type MetadataByModality = { text: unknown; image: unknown; audio: unknown; video: unknown; document: unknown }
+type MetadataByModality = {
+  text: unknown
+  image: unknown
+  audio: unknown
+  video: unknown
+  document: unknown
+}
 
 const listed = (model: string) =>
   Object.prototype.hasOwnProperty.call(TRANSFORMERS_JS_MODEL_META, model)
@@ -106,16 +144,25 @@ const generationOptions = (
   options: TransformersJsTextModelOptions | undefined,
   card: Sampling | undefined,
   thinking: boolean
-): GenerationOptions => ({ max_new_tokens: thinking ? 8192 : 4096, ...card, ...options })
+): GenerationOptions => ({
+  max_new_tokens: thinking ? 8192 : 4096,
+  ...card,
+  ...options
+})
 
 let ids = 0
-const nextId = (prefix: string) => `${prefix}_${Date.now().toString(36)}_${(ids++).toString(36)}`
+const nextId = (prefix: string) =>
+  `${prefix}_${Date.now().toString(36)}_${(ids++).toString(36)}`
 
 /** The caller's signal: the legacy `abortController` first, then `request`. */
 const signalOf = (options: TextOptions) =>
-  options.abortController?.signal ?? (options.request as RequestInit | undefined)?.signal ?? undefined
+  options.abortController?.signal ??
+  (options.request as RequestInit | undefined)?.signal ??
+  undefined
 
-export class TransformersJsTextAdapter<TModel extends string> extends BaseTextAdapter<
+export class TransformersJsTextAdapter<
+  TModel extends string
+> extends BaseTextAdapter<
   TModel,
   TransformersJsTextModelOptions,
   ReadonlyArray<"text" | "image">,
@@ -148,12 +195,16 @@ export class TransformersJsTextAdapter<TModel extends string> extends BaseTextAd
       ...(dtype && { dtype }),
       // A vision-language model loads no other way.
       ...((config.vision || meta?.vision) && { vision: true }),
-      ...(config.localModelPath !== undefined && { localModelPath: config.localModelPath }),
+      ...(config.localModelPath !== undefined && {
+        localModelPath: config.localModelPath
+      }),
       ...(config.cacheDir !== undefined && { cacheDir: config.cacheDir })
     }
     this.onDownloadProgress = config.onDownloadProgress
     this.client = clientFor(config.worker)
-    this.inputModalities = config.vision ? ["text", "image"] : meta?.supports.input
+    this.inputModalities = config.vision
+      ? ["text", "image"]
+      : meta?.supports.input
   }
 
   /**
@@ -166,7 +217,8 @@ export class TransformersJsTextAdapter<TModel extends string> extends BaseTextAd
    */
   availability(): Promise<Availability> {
     const meta = listed(this.model)
-    const runsOnCpu = this.settings.device === "wasm" || (meta ? (meta.cpu ?? false) : true)
+    const runsOnCpu =
+      this.settings.device === "wasm" || (meta ? (meta.cpu ?? false) : true)
     return this.client.availability(this.model, runsOnCpu)
   }
 
@@ -177,12 +229,22 @@ export class TransformersJsTextAdapter<TModel extends string> extends BaseTextAd
    * stops this wait, not the load. `chat()` doesn't need it: its first call
    * loads the model.
    */
-  create(options: { onDownloadProgress?: DownloadProgressCallback; signal?: AbortSignal } = {}): Promise<this> {
-    const listeners = [this.onDownloadProgress, options.onDownloadProgress].filter((l) => !!l)
+  create(
+    options: {
+      onDownloadProgress?: DownloadProgressCallback
+      signal?: AbortSignal
+    } = {}
+  ): Promise<this> {
+    const listeners = [
+      this.onDownloadProgress,
+      options.onDownloadProgress
+    ].filter((l) => !!l)
     const report = (progress: number) => {
       for (const listener of listeners) listener(progress)
     }
-    const ready = this.client.loadModel(this.settings, report, options.signal).then(() => this)
+    const ready = this.client
+      .loadModel(this.settings, report, options.signal)
+      .then(() => this)
     ready.catch(() => undefined)
     return ready
   }
@@ -196,7 +258,9 @@ export class TransformersJsTextAdapter<TModel extends string> extends BaseTextAd
     return this.client.unloadModel(this.model)
   }
 
-  async *chatStream(options: TextOptions<TransformersJsTextModelOptions>): AsyncIterable<AdapterYieldChunk> {
+  async *chatStream(
+    options: TextOptions<TransformersJsTextModelOptions>
+  ): AsyncIterable<AdapterYieldChunk> {
     const runId = options.runId ?? nextId("run")
     const { threadId } = options
     const messageId = nextId("msg")
@@ -219,13 +283,22 @@ export class TransformersJsTextAdapter<TModel extends string> extends BaseTextAd
       const tools =
         choice === "none"
           ? []
-          : (options.tools ?? []).filter((tool) => typeof choice !== "object" || tool.name === choice.name)
+          : (options.tools ?? []).filter(
+              (tool) => typeof choice !== "object" || tool.name === choice.name
+            )
       // Thinking on or off as asked; not asked, the chat template's own default (LFM3 thinks).
-      const level = resolveReasoning(options.reasoning, modelReasoning(model))?.value
+      const level = resolveReasoning(
+        options.reasoning,
+        modelReasoning(model)
+      )?.value
       const enableThinking = level === undefined ? undefined : level === "true"
       const meta = listed(model)
       const card = (enableThinking && meta?.thinkingSampling) || meta?.sampling
-      const generation = generationOptions(options.modelOptions, card, enableThinking === true)
+      const generation = generationOptions(
+        options.modelOptions,
+        card,
+        enableThinking === true
+      )
       // Without tools, the reply is all text: nothing is read as a call.
       const names = new Set(tools.map((tool) => tool.name))
       const reader = tools.length > 0 ? toolCallReader(names) : undefined
@@ -242,15 +315,41 @@ export class TransformersJsTextAdapter<TModel extends string> extends BaseTextAd
       const closeReasoning = function* (): Generator<AdapterYieldChunk> {
         if (!reasoningOpen) return
         reasoningOpen = false
-        yield { type: EventType.REASONING_MESSAGE_END, messageId: reasoningId, model, timestamp: timestamp() }
-        yield { type: EventType.REASONING_END, messageId: reasoningId, model, timestamp: timestamp() }
+        yield {
+          type: EventType.REASONING_MESSAGE_END,
+          messageId: reasoningId,
+          model,
+          timestamp: timestamp()
+        }
+        yield {
+          type: EventType.REASONING_END,
+          messageId: reasoningId,
+          model,
+          timestamp: timestamp()
+        }
       }
-      const textEvents = function* (delta: string): Generator<AdapterYieldChunk> {
+      const textEvents = function* (
+        delta: string
+      ): Generator<AdapterYieldChunk> {
         if (!delta) return
         yield* closeReasoning()
-        if (!text) yield { type: EventType.TEXT_MESSAGE_START, messageId, role: "assistant", model, timestamp: timestamp() }
+        if (!text)
+          yield {
+            type: EventType.TEXT_MESSAGE_START,
+            messageId,
+            role: "assistant",
+            model,
+            timestamp: timestamp()
+          }
         text += delta
-        yield { type: EventType.TEXT_MESSAGE_CONTENT, messageId, delta, content: text, model, timestamp: timestamp() }
+        yield {
+          type: EventType.TEXT_MESSAGE_CONTENT,
+          messageId,
+          delta,
+          content: text,
+          model,
+          timestamp: timestamp()
+        }
       }
       /** The streamed call's start once its arguments begin (the text before it ended), then each piece of them. */
       const streamedEvents = function* (): Generator<AdapterYieldChunk> {
@@ -259,17 +358,40 @@ export class TransformersJsTextAdapter<TModel extends string> extends BaseTextAd
         const { start, delta } = streaming.push(body)
         if (start !== undefined) {
           yield* closeReasoning()
-          if (text) yield { type: EventType.TEXT_MESSAGE_END, messageId, model, timestamp: timestamp() }
+          if (text)
+            yield {
+              type: EventType.TEXT_MESSAGE_END,
+              messageId,
+              model,
+              timestamp: timestamp()
+            }
           streamedId = nextId("call")
-          yield { type: EventType.TOOL_CALL_START, toolCallId: streamedId, toolCallName: start, parentMessageId: messageId, index: 0, model, timestamp: timestamp() }
+          yield {
+            type: EventType.TOOL_CALL_START,
+            toolCallId: streamedId,
+            toolCallName: start,
+            parentMessageId: messageId,
+            index: 0,
+            model,
+            timestamp: timestamp()
+          }
         }
         if (streamedId !== undefined && delta) {
           streamedArgs += delta
-          yield { type: EventType.TOOL_CALL_ARGS, toolCallId: streamedId, delta, args: streamedArgs, model, timestamp: timestamp() }
+          yield {
+            type: EventType.TOOL_CALL_ARGS,
+            toolCallId: streamedId,
+            delta,
+            args: streamedArgs,
+            model,
+            timestamp: timestamp()
+          }
         }
       }
       /** Thinking as reasoning events; the answer through the tool-call reader. */
-      const pieceEvents = function* (pieces: Array<Piece>): Generator<AdapterYieldChunk> {
+      const pieceEvents = function* (
+        pieces: Array<Piece>
+      ): Generator<AdapterYieldChunk> {
         for (const { thinking, text: delta } of pieces) {
           if (reader?.call) return
           if (!thinking) {
@@ -285,13 +407,35 @@ export class TransformersJsTextAdapter<TModel extends string> extends BaseTextAd
           }
           if (!reasoningOpen) {
             reasoningOpen = true
-            yield { type: EventType.REASONING_START, messageId: reasoningId, model, timestamp: timestamp() }
-            yield { type: EventType.REASONING_MESSAGE_START, messageId: reasoningId, role: "reasoning", model, timestamp: timestamp() }
+            yield {
+              type: EventType.REASONING_START,
+              messageId: reasoningId,
+              model,
+              timestamp: timestamp()
+            }
+            yield {
+              type: EventType.REASONING_MESSAGE_START,
+              messageId: reasoningId,
+              role: "reasoning",
+              model,
+              timestamp: timestamp()
+            }
           }
-          yield { type: EventType.REASONING_MESSAGE_CONTENT, messageId: reasoningId, delta, model, timestamp: timestamp() }
+          yield {
+            type: EventType.REASONING_MESSAGE_CONTENT,
+            messageId: reasoningId,
+            delta,
+            model,
+            timestamp: timestamp()
+          }
         }
       }
-      let counts: { inputTokens: number; cachedTokens?: number; outputTokens: number; finishReason: "stop" | "length" } = { inputTokens: 0, outputTokens: 0, finishReason: "stop" }
+      let counts: {
+        inputTokens: number
+        cachedTokens?: number
+        outputTokens: number
+        finishReason: "stop" | "length"
+      } = { inputTokens: 0, outputTokens: 0, finishReason: "stop" }
       const events = client.generate(
         { ...this.settings, ...(vision && { vision }) },
         {
@@ -312,21 +456,46 @@ export class TransformersJsTextAdapter<TModel extends string> extends BaseTextAd
       yield* closeReasoning()
       yield* textEvents(reader?.end() ?? "")
       // (A streamed call ended the text when it began.)
-      if (text && streamedId === undefined) yield { type: EventType.TEXT_MESSAGE_END, messageId, model, timestamp: timestamp() }
-      const call = reader?.call
-      if (call) {
-        const toolCallId = streamedId ?? nextId("call")
-        const args = JSON.stringify(call.arguments)
-        if (streamedId === undefined) yield {
-          type: EventType.TOOL_CALL_START,
-          toolCallId,
-          toolCallName: call.name,
-          parentMessageId: messageId,
-          index: 0,
+      if (text && streamedId === undefined)
+        yield {
+          type: EventType.TEXT_MESSAGE_END,
+          messageId,
           model,
           timestamp: timestamp()
         }
-        if (streamedId === undefined) yield { type: EventType.TOOL_CALL_ARGS, toolCallId, delta: args, args, model, timestamp: timestamp() }
+      const call = reader?.call
+      // A call whose arguments streamed must be the call that streamed (see differsFromStreamed): else the run
+      // fails, and nothing runs.
+      const differs =
+        call && streamedId !== undefined
+          ? differsFromStreamed(
+              { name: streaming.name, arguments: streamedArgs },
+              call
+            )
+          : undefined
+      if (differs) throw new Error(differs)
+      if (call) {
+        const toolCallId = streamedId ?? nextId("call")
+        const args = JSON.stringify(call.arguments)
+        if (streamedId === undefined)
+          yield {
+            type: EventType.TOOL_CALL_START,
+            toolCallId,
+            toolCallName: call.name,
+            parentMessageId: messageId,
+            index: 0,
+            model,
+            timestamp: timestamp()
+          }
+        if (streamedId === undefined)
+          yield {
+            type: EventType.TOOL_CALL_ARGS,
+            toolCallId,
+            delta: args,
+            args,
+            model,
+            timestamp: timestamp()
+          }
         yield {
           type: EventType.TOOL_CALL_END,
           toolCallId,
@@ -351,13 +520,23 @@ export class TransformersJsTextAdapter<TModel extends string> extends BaseTextAd
             totalTokens: counts.inputTokens + counts.outputTokens
           }),
           // The prompt tokens a reused cache held, as TanStack reports them: left out for none.
-          ...(counts.cachedTokens ? { promptTokensDetails: { cachedTokens: counts.cachedTokens } } : {})
+          ...(counts.cachedTokens
+            ? { promptTokensDetails: { cachedTokens: counts.cachedTokens } }
+            : {})
         }
       }
     } catch (error) {
       const aborted = !!signal?.aborted
-      if (!aborted) options.logger.errors("transformers-js chatStream failed", { error, source: "transformers-js.chatStream" })
-      const message = aborted ? "The request was aborted." : error instanceof Error ? error.message : String(error)
+      if (!aborted)
+        options.logger.errors("transformers-js chatStream failed", {
+          error,
+          source: "transformers-js.chatStream"
+        })
+      const message = aborted
+        ? "The request was aborted."
+        : error instanceof Error
+          ? error.message
+          : String(error)
       const code = aborted ? "aborted" : undefined
       yield {
         type: EventType.RUN_ERROR,
@@ -377,7 +556,11 @@ export class TransformersJsTextAdapter<TModel extends string> extends BaseTextAd
    * comes with its thinking turned into its text, so only this model's own thinking goes back as thinking.
    */
   private promptOf(options: TextOptions<TransformersJsTextModelOptions>) {
-    const { messages } = transformMessagesForReplay(options.messages, { provider: this.provider ?? this.name, api: this.api, model: this.model })
+    const { messages } = transformMessagesForReplay(options.messages, {
+      provider: this.provider ?? this.name,
+      api: this.api,
+      model: this.model
+    })
     const prompt = toTemplateMessages(
       normalizeSystemPrompts(options.systemPrompts)
         .map((p) => p.content)
@@ -399,13 +582,24 @@ export class TransformersJsTextAdapter<TModel extends string> extends BaseTextAd
    * `format`), and with code "length" for an answer cut off at
    * `max_new_tokens`.
    */
-  async structuredOutput(options: StructuredOutputOptions<TransformersJsTextModelOptions>): Promise<StructuredOutputResult<unknown>> {
+  async structuredOutput(
+    options: StructuredOutputOptions<TransformersJsTextModelOptions>
+  ): Promise<StructuredOutputResult<unknown>> {
     const { chatOptions, outputSchema } = options
     const signal = signalOf(chatOptions)
     const { prompt, vision } = this.promptOf(chatOptions)
-    const generation = generationOptions(chatOptions.modelOptions, listed(this.model)?.sampling, false)
+    const generation = generationOptions(
+      chatOptions.modelOptions,
+      listed(this.model)?.sampling,
+      false
+    )
     let rawText = ""
-    let counts: { inputTokens: number; cachedTokens?: number; outputTokens: number; finishReason: "stop" | "length" } = { inputTokens: 0, outputTokens: 0, finishReason: "stop" }
+    let counts: {
+      inputTokens: number
+      cachedTokens?: number
+      outputTokens: number
+      finishReason: "stop" | "length"
+    } = { inputTokens: 0, outputTokens: 0, finishReason: "stop" }
     const events = this.client.generate(
       { ...this.settings, ...(vision && { vision }) },
       {
@@ -423,7 +617,12 @@ export class TransformersJsTextAdapter<TModel extends string> extends BaseTextAd
     }
     signal?.throwIfAborted()
     if (counts.finishReason === "length") {
-      throw Object.assign(new Error(`The structured answer was cut off at max_new_tokens (${generation.max_new_tokens}) before its JSON was complete`), { code: "length" })
+      throw Object.assign(
+        new Error(
+          `The structured answer was cut off at max_new_tokens (${generation.max_new_tokens}) before its JSON was complete`
+        ),
+        { code: "length" }
+      )
     }
     const data = JSON.parse(rawText) as unknown
     return {
@@ -431,8 +630,14 @@ export class TransformersJsTextAdapter<TModel extends string> extends BaseTextAd
       rawText,
       model: this.model,
       usage: {
-        ...buildBaseUsage({ promptTokens: counts.inputTokens, completionTokens: counts.outputTokens, totalTokens: counts.inputTokens + counts.outputTokens }),
-        ...(counts.cachedTokens ? { promptTokensDetails: { cachedTokens: counts.cachedTokens } } : {})
+        ...buildBaseUsage({
+          promptTokens: counts.inputTokens,
+          completionTokens: counts.outputTokens,
+          totalTokens: counts.inputTokens + counts.outputTokens
+        }),
+        ...(counts.cachedTokens
+          ? { promptTokensDetails: { cachedTokens: counts.cachedTokens } }
+          : {})
       }
     }
   }
@@ -448,7 +653,9 @@ export class TransformersJsTextAdapter<TModel extends string> extends BaseTextAd
  * chat({ adapter: transformersJsText("onnx-community/LFM3-1.7B-ONNX"), messages, tools })
  * ```
  */
-export function transformersJsText<TModel extends TransformersJsChatModel | (string & {})>(
+export function transformersJsText<
+  TModel extends TransformersJsChatModel | (string & {})
+>(
   model: TModel,
   config: TransformersJsConfig = {}
 ): TransformersJsTextAdapter<TModel> {

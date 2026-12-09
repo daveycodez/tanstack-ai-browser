@@ -56,7 +56,7 @@ import {
   withWorkingNotes
 } from "./reasoning.js"
 import { RUNAWAY_WHITESPACE, tokenCap, whitespaceRun } from "./runaway.js"
-import { streamedCall } from "./streamed-call.js"
+import { differsFromStreamed, streamedCall } from "./streamed-call.js"
 import {
   callDecision,
   closedCall,
@@ -1792,6 +1792,16 @@ export class PromptApiTextAdapter extends BaseTextAdapter<
               ? [readerCall]
               : [])
         ]
+        // A call whose arguments streamed must be the call that streamed (see differsFromStreamed): else the step
+        // fails, and nothing runs.
+        const sent = calls.find((call) => call.id === streamedId)
+        const differs =
+          sent &&
+          differsFromStreamed(
+            { name: streaming.name, arguments: streamedArgs },
+            sent
+          )
+        if (differs) throw new Error(differs)
         // Tools by prompt: the model chose the tool. A call written after working notes, and one that named its
         // tool but couldn't be read, get their arguments from the step's session without notes (`reasked`). A
         // call its schema refuses only for a missing property or another tool's key (it could only be refused)
