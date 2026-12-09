@@ -53,6 +53,7 @@ import {
   keptNotesReply,
   REFERENCE_CONSTRAINT,
   referenceOf,
+  decisionAfterResults,
   withWorkingNotes
 } from "./reasoning.js"
 import { RUNAWAY_WHITESPACE, tokenCap, whitespaceRun } from "./runaway.js"
@@ -1280,6 +1281,9 @@ export class PromptApiTextAdapter extends BaseTextAdapter<
       // the call is the reply's. No `input` where no draft was sent (the ask before it used up the cap).
       let draft: ({ input?: LanguageModelInput } & Drafted) | undefined
       let input: Array<LanguageModelMessage> = step.input
+      // What the ask whether to call reads where it isn't `input`: after a tool's results by prompt, its own ask
+      // (`decisionAfterResults`). The reply, or the call, reads `input`.
+      let decisionAsk: Array<LanguageModelMessage> | undefined
       // What the session itself reads in this step, for its token counts.
       let read: Array<LanguageModelMessage> | undefined = step.input
       // The session the reply is asked of: a clone of the thread's, or the step's own.
@@ -1416,12 +1420,13 @@ export class PromptApiTextAdapter extends BaseTextAdapter<
         read = reads.length > 0 ? reads : undefined
         if (replied) replier = await this.clone(session, life)
       } else if (!native && options.messages.at(-1)?.role === "tool") {
-        // Tools by prompt, a step that brings a tool's results: the reply is
-        // asked for, as a thinking step's is (`withWorkingNotes`, without
-        // notes). The results are a user message, a ```tool_result fence, and
-        // without the ask Gemini Nano (Chrome) read them as the user speaking
-        // and called one tool after another, to the agent loop's cap. The ask
-        // is a clone's, as a thinking step's is: the thread's session reads
+        // Tools by prompt, a step that brings a tool's results: the reply, or
+        // the call, is asked for as a thinking step's reply is
+        // (`withWorkingNotes`, without notes). The ask whether to call reads
+        // an ask of its own instead (`decisionAfterResults`), where the step
+        // offers tools (none given, or `toolChoice: "none"`, offer none: no
+        // ask whether to call). The asks
+        // are a clone's, as a thinking step's is: the thread's session reads
         // the step's messages (`append`) and stays the thread's, holding no ask.
         // A session no thread keeps is the step's alone: asked itself, no clone.
         const appends = !!kept && typeof session.append === "function"
@@ -1430,7 +1435,9 @@ export class PromptApiTextAdapter extends BaseTextAdapter<
             await session.append?.(step.input, signal ? { signal } : undefined)
           if (kept) kept.seen = keys
         }
-        input = withWorkingNotes(appends ? [] : step.input, "")
+        const results = appends ? [] : step.input
+        input = withWorkingNotes(results, "")
+        if (tools.length > 0) decisionAsk = decisionAfterResults(results)
         read = appends ? [...step.input, ...input] : input
         if (kept) {
           replier = await this.clone(session, life)
@@ -1545,11 +1552,13 @@ export class PromptApiTextAdapter extends BaseTextAdapter<
       // The step's session is unasked yet, its own one too (`itself`): a clone of it reads what the reply would.
       const decidedInput =
         reader && !forced && !drafted && !capped ? input : undefined
+      // What the ask whether to call reads: after a tool's results, its own ask (`decisionAsk`).
+      const decisionInput = decidedInput && (decisionAsk ?? decidedInput)
       try {
-        if (decidedInput) {
+        if (decisionInput) {
           decision = await this.decide(
             () => this.clone(session, life),
-            decidedInput,
+            decisionInput,
             signal,
             max === undefined ? undefined : max - (draft?.pieces ?? 0),
             decided
@@ -1893,7 +1902,7 @@ export class PromptApiTextAdapter extends BaseTextAdapter<
         undefined,
         draft,
         plain && { input: plain, ...asks },
-        decidedInput
+        decisionInput
       )
       signal.throwIfAborted()
       yield {

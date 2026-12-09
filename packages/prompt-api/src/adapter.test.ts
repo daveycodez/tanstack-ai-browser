@@ -1536,7 +1536,7 @@ test("tools by prompt: a reply stopped at its call is a clone's, which ends ther
   assert.ok(!endedUnasked().includes(made), "the thread's session goes on")
 })
 
-test("tools by prompt: a step after a tool's results asks for the reply, on a clone, so the thread's session holds no ask", async () => {
+test("tools by prompt: a step after a tool's results asks for the reply, and asks whether to call with an ask for a call for what isn't done yet, on clones, so the thread's session holds no ask", async () => {
   const adapter = promptApiText("text")
   const asked = { role: "user", content: "Weather in Paris?" }
   const conversation = [
@@ -1566,9 +1566,19 @@ test("tools by prompt: a step after a tool's results asks for the reply, on a cl
     (control.appends[0].input as Array<{ content: string }>)[2].content,
     /```tool_result/
   )
-  assert.deepEqual(undecided()[0].input, withWorkingNotes([], ""))
   assert.deepEqual(undecided()[0].input, [
     { role: "user", content: "Now reply." }
+  ])
+  // The ask whether to call reads its own ask: asked only "Now reply.", Gemini Nano chose to reply before a
+  // call the request still needed.
+  const decision = control.prompts.find(deciding)
+  assert.ok(decision)
+  assert.deepEqual(decision.input, [
+    {
+      role: "user",
+      content:
+        "Now reply, or call a tool for any part of the user's last message not done yet."
+    }
   ])
   assert.equal(undecided()[0].session, unasked()[0])
   assert.deepEqual(
@@ -1597,6 +1607,83 @@ test("tools by prompt: a step after a tool's results asks for the reply, on a cl
   ])
   // That reply finished, so its clone is the thread's session from here.
   assert.deepEqual(endedUnasked(), [unasked()[0], control.sessions[0]])
+})
+
+test("a call the ask chose after a tool's results reads what the reply would: the ask whether to call's own ask is its alone", async () => {
+  const conversation = [
+    { role: "user", content: "Weather in Paris, then in Rome?" },
+    {
+      role: "assistant",
+      content: "",
+      toolCalls: [
+        {
+          id: "c1",
+          type: "function",
+          function: { name: "get_weather", arguments: '{"city":"Paris"}' }
+        }
+      ]
+    },
+    { role: "tool", toolCallId: "c1", content: '{"temperature":20}' }
+  ]
+  control.decisions = ["call a tool"]
+  control.answers = [['{"name":"get_weather","arguments":{"city":"Rome"}}']]
+  const chunks = await step(promptApiText("text"), conversation, {
+    tools: [weather]
+  })
+  const end = chunks.find((c) => c.type === "TOOL_CALL_END")
+  assert.deepEqual(end?.input, { city: "Rome" })
+  const decision = control.prompts.find(deciding)
+  assert.deepEqual((decision?.input as Array<unknown>).at(-1), {
+    role: "user",
+    content:
+      "Now reply, or call a tool for any part of the user's last message not done yet."
+  })
+  const call = undecided()[0]
+  assert.ok(heldToSchema(call))
+  assert.deepEqual((call.input as Array<unknown>).at(-1), {
+    role: "user",
+    content: "Now reply."
+  })
+})
+
+test("a step after a tool's results that offers no tools (none given, or toolChoice none) is asked for the reply alone: no call is asked for, decided or run", async () => {
+  const conversation = [
+    { role: "user", content: "Add a Force of Will." },
+    {
+      role: "assistant",
+      content: "",
+      toolCalls: [
+        {
+          id: "c1",
+          type: "function",
+          function: { name: "add_card", arguments: '{"name":"Force of Will"}' }
+        }
+      ]
+    },
+    { role: "tool", toolCallId: "c1", content: '{"added":true}' }
+  ]
+  const fence =
+    '```tool_call\n{"name": "get_weather", "arguments": {"city": "Paris"}}\n```'
+  for (const extra of [
+    { tools: [weather], toolChoice: "none" },
+    { tools: [] }
+  ]) {
+    const label = JSON.stringify(extra)
+    const asked = control.prompts.length
+    control.pieces = [fence]
+    const chunks = await step(promptApiText("text"), conversation, extra)
+    const prompts = control.prompts.slice(asked)
+    assert.ok(!prompts.some(deciding), label)
+    assert.deepEqual(
+      (prompts[0].input as Array<unknown>).at(-1),
+      { role: "user", content: "Now reply." },
+      label
+    )
+    assert.doesNotMatch(JSON.stringify(prompts), /call a tool/, label)
+    // What it writes is the reply: a call in it isn't run.
+    assert.ok(!chunks.some((c) => c.type.startsWith("TOOL_CALL")), label)
+    assert.equal(textIn(chunks), fence, label)
+  }
 })
 
 test("tools by prompt: a step after a user's message asks for nothing more", async () => {

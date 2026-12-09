@@ -271,7 +271,8 @@ export function earlierNotes(
  * model called one to answer "Hello" (the afm adapter's reasoning.ts).
  *
  * A step without thinking asks the same, without notes, after a tool's results
- * by prompt (the adapter's `chatStream`).
+ * by prompt (the adapter's `chatStream`); its ask whether to call reads
+ * `decisionAfterResults` instead.
  */
 export function withWorkingNotes(
   input: Array<LanguageModelMessage>,
@@ -283,3 +284,46 @@ export function withWorkingNotes(
     { role: "user", content: notes ? `Notes:\n${notes}\n${ask}` : ask }
   ]
 }
+
+/**
+ * What the ask whether to call (`decide`) reads after a tool's results by
+ * prompt, in a step without thinking (the adapter's `chatStream`): `input` and
+ * then this ask. The reply, or the call, reads the notes' ask
+ * (`withWorkingNotes`, "Now reply.") as before. Gemini Nano (Chrome 158), in
+ * DeckGen with no thinking:
+ *
+ * - The ask whether to call asked "Now reply." stopped before a call the
+ *   request still needed: "add a force of will then remove it" added the card
+ *   and replied, never removing it, in 3 of 6.
+ * - With an ask for a call read by the reply as well, the reply lost the
+ *   user's own format: in the tool-calling eval (evals/tool-calling,
+ *   `tools=lofi-agent`), asked for just the temperature's number, 0 of 12
+ *   replies were, against 12 of 12 asked "Now reply.". Read by the ask
+ *   whether to call alone, 12 of 12 were.
+ * - "Now reply, or call a tool for any part of the request not done yet."
+ *   removed the card in 6 of 6, but after "can you add one?" added the card,
+ *   the ask chose a call in 2 of 12 and undid it (12 of 12 kept it asked
+ *   "Now reply."). "If any part of the request isn't done yet, call a tool
+ *   for it. Otherwise, reply." called an undo, after the add or after a
+ *   lookup, in 9 of 12. "Now reply. If the user asked for more than one
+ *   thing, call a tool for the next one not done yet." looked the card up
+ *   again after removing it in 3 of 6, and once never removed it.
+ * - Pointed at the user's last message, as below: the card added and
+ *   removed, nothing else, in 6 of 6; Thoughtseize looked up once and added
+ *   once, nothing else, in 12 of 12; "what does thoughtseize do?" looked up
+ *   once and answered in 6 of 6. The eval scored 47 of 52 (46 asked "Now
+ *   reply."), and its location-then-weather cases 24 of 24 more.
+ *
+ * It points at what isn't done yet, not at what's needed: with "Now reply, or
+ * call a tool for what the request still needs." read by the reply too, Nano
+ * looked a card up again after its lookup's result in 2 of 3, one reply saying
+ * "It looks like I already looked up Thoughtseize!".
+ */
+export function decisionAfterResults(
+  input: Array<LanguageModelMessage>
+): Array<LanguageModelMessage> {
+  return [...input, { role: "user", content: DECISION_AFTER_RESULTS }]
+}
+
+const DECISION_AFTER_RESULTS =
+  "Now reply, or call a tool for any part of the user's last message not done yet."
