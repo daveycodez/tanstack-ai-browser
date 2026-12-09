@@ -173,7 +173,7 @@ class EventQueue {
 type Thread = {
   sessionId: string
   settings: string
-  /** The session's tools that take no arguments and were given the "" key (see `keyedParameters`): their calls get `{}`. */
+  /** The session's tools that take no arguments and were given a key (see `keyedParameters`): their calls get `{}`. */
   keyed?: ReadonlySet<string>
   /** The conversation the session holds, by message key. */
   seen: Array<string>
@@ -328,13 +328,20 @@ const emptyObjectOf = (parameters: NativeGenerationSchema) => {
 }
 
 /**
+ * The optional key a tool that takes no arguments gets before iOS/macOS 27 (see `keyedParameters`). There, AFM 2
+ * Core writes a call to a tool whose arguments have no properties as an object it can't close (`{"}}]`), and the
+ * framework fails to decode it (iPad, 13 of 13 runs). It writes a key all the same, so the tool is given one. Of the
+ * keys tried with DeckGen's prompt ("call lookupCards with its name"), "" failed 6 of 6 (`{"Thoughtseize"}`: the name
+ * with no key); "input" and "name" each decoded 6 of 6, and "Hi" called no tool with either (6 of 6). For "undo the
+ * last change", "name" called undo 4 of 5 and "input" 2 of 5.
+ */
+const NO_ARGUMENTS_KEY = "name"
+
+/**
  * The arguments of a tool that takes none (see `takesNoArguments`), as the framework gets them before iOS/macOS 27:
  * the object with no properties (the root, or the definition a root reference names, which stays a reference: the
- * same type at the root too is a duplicate the framework refuses) with one optional property named "" (a string).
- * There, AFM 2 Core writes a call to a tool whose arguments have no properties as an object it can't close
- * (`{"}}]`), and the framework fails to decode it (iPad, 13 of 13 runs). It writes a key all the same: given a
- * constant string it wrote `{"": "thoughtseize"}`, which that schema decodes. With the "" key, 11 of 11 calls
- * decoded, and "Hi" called no tool (5 of 5, as without it). The call reaches chat() with `{}`.
+ * same type at the root too is a duplicate the framework refuses) with one optional string property,
+ * `NO_ARGUMENTS_KEY`. The call reaches chat() with `{}`.
  */
 const keyedParameters = (tool: Tool): NativeGenerationSchema => {
   const parameters = parametersOf(tool)
@@ -342,7 +349,9 @@ const keyedParameters = (tool: Tool): NativeGenerationSchema => {
   if (!object) return parameters
   const keyed: NativeSchema = {
     ...object,
-    properties: [{ name: "", optional: true, schema: { kind: "string" } }]
+    properties: [
+      { name: NO_ARGUMENTS_KEY, optional: true, schema: { kind: "string" } }
+    ]
   }
   return parameters.root.kind === "reference"
     ? {
@@ -1003,7 +1012,7 @@ export class AfmTextAdapter extends BaseTextAdapter<
     }
     const instructions = instructionsOf(options)
     const since = this.destroyed
-    // Before iOS/macOS 27, a tool that takes no arguments gets the "" key (see `keyedParameters`).
+    // Before iOS/macOS 27, a tool that takes no arguments gets a key (see `keyedParameters`).
     const keys =
       tools.some(takesNoArguments) && !(await this.forcesCalls())
         ? new Set(tools.filter(takesNoArguments).map((tool) => tool.name))
@@ -1751,7 +1760,7 @@ export class AfmTextAdapter extends BaseTextAdapter<
               notes: [notes]
             })
           const calls = event.calls.map((call, index) => {
-            // A tool that takes no arguments, given the "" key: its call gets none. The session holds the call as
+            // A tool that takes no arguments, given a key: its call gets none. The session holds the call as
             // the model wrote it, and is resumed (the key isn't an argument the tool reads).
             if (thread.keyed?.has(call.name))
               return { ...call, arguments: "{}" }

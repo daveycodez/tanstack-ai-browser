@@ -1413,12 +1413,12 @@ const keyed = {
   root: {
     kind: "object",
     name: "lookupCards",
-    properties: [{ name: "", optional: true, schema: { kind: "string" } }]
+    properties: [{ name: "name", optional: true, schema: { kind: "string" } }]
   },
   definitions: []
 }
 
-test('before iOS/macOS 27, a tool that takes no arguments gets an optional "" key, and its call reaches chat() with none: with no key, AFM 2 Core\'s calls failed to decode', async () => {
+test("before iOS/macOS 27, a tool that takes no arguments gets an optional name key, and its call reaches chat() with none: with no key, AFM 2 Core's calls failed to decode", async () => {
   native.replies = [
     [
       {
@@ -1427,7 +1427,7 @@ test('before iOS/macOS 27, a tool that takes no arguments gets an optional "" ke
           {
             id: "call_1",
             name: "lookupCards",
-            arguments: '{"": "thoughtseize"}'
+            arguments: '{"name": "thoughtseize"}'
           }
         ]
       }
@@ -1498,13 +1498,13 @@ test("from iOS/macOS 27, a tool that takes no arguments is sent as it is, and it
   assert.equal(chunks.find((c) => c.type === "TOOL_CALL_END")?.args, "{}")
 })
 
-test('before iOS/macOS 27, a call to a tool given the "" key that the reply writes out as text gets no arguments too, with its schema open or closed', async () => {
+test("before iOS/macOS 27, a call to a tool given the name key that the reply writes out as text gets no arguments too, with its schema open or closed", async () => {
   for (const inputSchema of [
     { type: "object", properties: {} },
     { type: "object", properties: {}, additionalProperties: false }
   ]) {
     native = new FakeNative()
-    const text = 'lookupCards{"":<ctrl46>Thoughtseize<ctrl46>}'
+    const text = 'lookupCards{"name":<ctrl46>Thoughtseize<ctrl46>}'
     native.replies = [
       [
         { type: "delta", text },
@@ -1521,7 +1521,7 @@ test('before iOS/macOS 27, a call to a tool given the "" key that the reply writ
   }
 })
 
-test('a tool whose schema declares keys of its own (additionalProperties, patternProperties) takes arguments: it gets no "" key, and its call\'s arguments stay', async () => {
+test("a tool whose schema declares keys of its own (additionalProperties, patternProperties) takes arguments: it gets no name key, and its call's arguments stay", async () => {
   for (const inputSchema of [
     { type: "object", additionalProperties: { type: "string" } },
     { type: "object", additionalProperties: true },
@@ -1533,7 +1533,11 @@ test('a tool whose schema declares keys of its own (additionalProperties, patter
         {
           type: "toolCalls",
           calls: [
-            { id: "c", name: "lookupCards", arguments: '{"":"Thoughtseize"}' }
+            {
+              id: "c",
+              name: "lookupCards",
+              arguments: '{"name":"Thoughtseize"}'
+            }
           ]
         }
       ]
@@ -1550,12 +1554,12 @@ test('a tool whose schema declares keys of its own (additionalProperties, patter
       JSON.stringify(inputSchema)
     )
     assert.deepEqual(chunks.find((c) => c.type === "TOOL_CALL_END")?.input, {
-      "": "Thoughtseize"
+      name: "Thoughtseize"
     })
   }
 })
 
-test('before iOS/macOS 27, a tool whose schema is a $ref to an object with no properties keeps the reference, and its definition gets the "" key', async () => {
+test("before iOS/macOS 27, a tool whose schema is a $ref to an object with no properties keeps the reference, and its definition gets the name key", async () => {
   await run(afmText({ native }), {
     tools: [
       {
@@ -1576,14 +1580,16 @@ test('before iOS/macOS 27, a tool whose schema is a $ref to an object with no pr
         {
           kind: "object",
           name: "Empty",
-          properties: [{ name: "", optional: true, schema: { kind: "string" } }]
+          properties: [
+            { name: "name", optional: true, schema: { kind: "string" } }
+          ]
         }
       ]
     }
   )
 })
 
-test('a $ref with a property beside it takes arguments: no "" key, and its calls\' arguments stay, made or written out', async () => {
+test("a $ref with a property beside it takes arguments: no name key, and its calls' arguments stay, made or written out", async () => {
   const inputSchema = {
     $ref: "#/$defs/Empty",
     $defs: { Empty: { type: "object", properties: {} } },
