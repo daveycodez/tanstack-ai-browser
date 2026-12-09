@@ -58,6 +58,7 @@ import {
 import { RUNAWAY_WHITESPACE, tokenCap, whitespaceRun } from "./runaway.js"
 import {
   callDecision,
+  closedCall,
   DECIDES,
   DATA_KEYWORDS,
   filledArguments,
@@ -1646,7 +1647,12 @@ export class PromptApiTextAdapter extends BaseTextAdapter<
       }
       // Stopped (by the caller, or `destroy()`) while the stream was left unread: no call.
       signal.throwIfAborted()
-      if (runaway)
+      // Whitespace where only the call's own last `}` was left (`closedCall`): the call, closed. Read as a call
+      // stopped at its end is: its clone is gone, so the next step sends it. What was written stays as written,
+      // whitespace and all: those are the tokens the model made.
+      const closed =
+        runaway && callOnly ? closedCall(written, callOnly) : undefined
+      if (runaway && !closed)
         throw Object.assign(
           new Error(
             `The browser's model wrote whitespace without end (more than ${RUNAWAY_WHITESPACE} characters of it outside strings) in a tool call held to the tools' schemas`
@@ -1740,7 +1746,9 @@ export class PromptApiTextAdapter extends BaseTextAdapter<
           ...(callOnly
             ? finished
               ? [forcedCall(written, tools)]
-              : []
+              : closed
+                ? [forcedCall(closed, tools)]
+                : []
             : readerCall
               ? [readerCall]
               : [])
