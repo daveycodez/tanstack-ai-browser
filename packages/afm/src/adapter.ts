@@ -41,7 +41,7 @@ import {
   controlTokensIn,
   withoutControlTokens
 } from "./control-tokens.js"
-import { contentText, toNativeMessages } from "./messages.js"
+import { contentText, toNativeMessages, withToolsAsText } from "./messages.js"
 import { AFM_MODEL_REASONING } from "./model-meta.js"
 import type { AfmChatModel, AfmModelReasoningByName } from "./model-meta.js"
 import { Afm } from "./native.js"
@@ -173,6 +173,8 @@ class EventQueue {
 type Thread = {
   sessionId: string
   settings: string
+  /** The session's tools that take no arguments and were given a key (see `keyedParameters`): their calls get `{}`. */
+  keyed?: ReadonlySet<string>
   /** The conversation the session holds, by message key. */
   seen: Array<string>
   turn: number
@@ -211,6 +213,8 @@ type Thread = {
    * is still the call.
    */
   forced?: boolean
+  /** The `maximumResponseTokens` of the forced response under way: one asked again (see `FORCED_CALL_RETRIES`) gets the same. */
+  forcedTokens?: number
 }
 
 /** A native side that changes no session's conversation (see `AfmTextAdapter.able`). */
@@ -229,6 +233,135 @@ const messageKey = (m: ModelMessage) =>
         ])
       ])
     : JSON.stringify([m.role, contentText(m.content), m.toolCallId ?? null])
+
+/** A tool's arguments as the framework takes them: its input schema, `{ type: "object" }` where it gives none. */
+const parametersOf = (tool: Tool): NativeGenerationSchema =>
+  toNativeSchema(
+    tool.inputSchema ?? { type: "object", properties: {} },
+    tool.name
+  )
+
+/** Keys beside a `$ref` that declare nothing about the value: the schema's own definitions and annotations. */
+const REF_ANNOTATIONS = new Set([
+  "$ref",
+  "$defs",
+  "definitions",
+  "$schema",
+  "$id",
+  "$comment",
+  "title",
+  "description",
+  "default",
+  "examples",
+  "deprecated",
+  "readOnly",
+  "writeOnly"
+])
+
+/**
+ * A JSON Schema's root, through `$ref`s to its `$defs` (or `definitions`). Undefined where a `$ref` has anything
+ * beside it that declares more (properties, constraints): the root is then more than what it references.
+ */
+function schemaRoot(schema: unknown): unknown {
+  const isRecord = (v: unknown): v is Record<string, unknown> =>
+    typeof v === "object" && v !== null && !Array.isArray(v)
+  if (!isRecord(schema)) return schema
+  const defs = {
+    ...(isRecord(schema.definitions) ? schema.definitions : {}),
+    ...(isRecord(schema.$defs) ? schema.$defs : {})
+  }
+  let at: unknown = schema
+  for (
+    let depth = 0;
+    depth < 32 && isRecord(at) && typeof at.$ref === "string";
+    depth++
+  ) {
+    if (Object.keys(at).some((key) => !REF_ANNOTATIONS.has(key)))
+      return undefined
+    const target = /^#\/(?:\$defs|definitions)\/(.+)$/.exec(at.$ref)?.[1]
+    if (target === undefined) return undefined
+    at = defs[target]
+  }
+  return at
+}
+
+/**
+ * Whether a tool takes no arguments: its input schema (none, or its root through `$ref`s) is one of the shapes that
+ * declare none, and the framework gets it as an object with no properties. Those shapes: `type: "object"` (or no
+ * type), `properties` empty or left out, `additionalProperties: false` or left out, `required` empty or left out,
+ * and annotations. Any other keyword (`propertyNames`, `patternProperties`, `minProperties`, `anyOf`, ...) may
+ * declare an argument, so the arguments stay for the tool's schema to check.
+ */
+const takesNoArguments = (tool: Tool) => {
+  const root = schemaRoot(
+    tool.inputSchema ?? { type: "object", properties: {} }
+  )
+  if (typeof root !== "object" || root === null || Array.isArray(root))
+    return false
+  const json = root as Record<string, unknown>
+  const empty = (value: unknown) =>
+    value === undefined ||
+    (Array.isArray(value)
+      ? value.length === 0
+      : typeof value === "object" &&
+        value !== null &&
+        Object.keys(value).length === 0)
+  const known = Object.entries(json).every(([key, value]) => {
+    if (key === "type") return value === "object"
+    if (key === "properties" || key === "required") return empty(value)
+    if (key === "additionalProperties") return value === false
+    return REF_ANNOTATIONS.has(key) && key !== "$ref"
+  })
+  return known && emptyObjectOf(parametersOf(tool)) !== undefined
+}
+
+/** The object with no properties a native schema's root is, or names. */
+const emptyObjectOf = (parameters: NativeGenerationSchema) => {
+  const { root, definitions } = parameters
+  const object =
+    root.kind === "reference"
+      ? definitions.find((d) => d.kind === "object" && d.name === root.name)
+      : root
+  return object?.kind === "object" && object.properties.length === 0
+    ? object
+    : undefined
+}
+
+/**
+ * The optional key a tool that takes no arguments gets before iOS/macOS 27 (see `keyedParameters`). There, AFM 2
+ * Core writes a call to a tool whose arguments have no properties as an object it can't close (`{"}}]`), and the
+ * framework fails to decode it (iPad, 13 of 13 runs). It writes a key all the same, so the tool is given one. Of the
+ * keys tried with DeckGen's prompt ("call lookupCards with its name"), "" failed 6 of 6 (`{"Thoughtseize"}`: the name
+ * with no key); "input" and "name" each decoded 6 of 6, and "Hi" called no tool with either (6 of 6). For "undo the
+ * last change", "name" called undo 4 of 5 and "input" 2 of 5.
+ */
+const NO_ARGUMENTS_KEY = "name"
+
+/**
+ * The arguments of a tool that takes none (see `takesNoArguments`), as the framework gets them before iOS/macOS 27:
+ * the object with no properties (the root, or the definition a root reference names, which stays a reference: the
+ * same type at the root too is a duplicate the framework refuses) with one optional string property,
+ * `NO_ARGUMENTS_KEY`. The call reaches chat() with `{}`.
+ */
+const keyedParameters = (tool: Tool): NativeGenerationSchema => {
+  const parameters = parametersOf(tool)
+  const object = emptyObjectOf(parameters)
+  if (!object) return parameters
+  const keyed: NativeSchema = {
+    ...object,
+    properties: [
+      { name: NO_ARGUMENTS_KEY, optional: true, schema: { kind: "string" } }
+    ]
+  }
+  return parameters.root.kind === "reference"
+    ? {
+        ...parameters,
+        definitions: parameters.definitions.map((d) =>
+          d === object ? keyed : d
+        )
+      }
+    : { ...parameters, root: keyed }
+}
 
 function offeredTools(
   options: TextOptions<AfmTextModelOptions>
@@ -316,6 +449,13 @@ function callSchema(
     definitions
   }
 }
+
+/**
+ * How many times a forced call (see `callSchema`) is asked again when the framework fails to decode its answer
+ * (`decodingFailure`), before the step fails with that error. Uncapped calls only: on iOS 26 a capped one's failure
+ * comes as "length" (see the bridge's `run`).
+ */
+const FORCED_CALL_RETRIES = 2
 
 /** What a step without notes prompts its session with: its message, or after a tool's results `resultsReplyPrompt`. */
 /** A step under way in a thread, from before its RUN_STARTED (see the adapter's `active`). */
@@ -872,16 +1012,24 @@ export class AfmTextAdapter extends BaseTextAdapter<
     }
     const instructions = instructionsOf(options)
     const since = this.destroyed
+    // Before iOS/macOS 27, a tool that takes no arguments gets a key (see `keyedParameters`).
+    const keys =
+      tools.some(takesNoArguments) && !(await this.forcesCalls())
+        ? new Set(tools.filter(takesNoArguments).map((tool) => tool.name))
+        : undefined
+    if (keys) thread.keyed = keys
+    // A request stopped, or an adapter destroyed, while the native side was asked what it can do makes no session.
+    signalOf(options)?.throwIfAborted()
+    this.alive(since)
     await this.native.createSession({
       sessionId: thread.sessionId,
       ...(instructions && { instructions }),
       tools: tools.map((tool) => ({
         name: tool.name,
         description: tool.description ?? "",
-        parameters: toNativeSchema(
-          tool.inputSchema ?? { type: "object", properties: {} },
-          tool.name
-        )
+        parameters: keys?.has(tool.name)
+          ? keyedParameters(tool)
+          : parametersOf(tool)
       })),
       messages,
       ...(this.guardrailsOf(options) && {
@@ -898,17 +1046,58 @@ export class AfmTextAdapter extends BaseTextAdapter<
     return thread
   }
 
-  /** Moves a thread to a new native session holding `messages`, and ends the one it had. */
+  /**
+   * What a new session for the step holds, and the prompt it's sent: the conversation before its last user message,
+   * and that message. Before iOS/macOS 27, a session that offers no tools (where the framework can't keep the model
+   * from calling one), and a step that must call a tool (its answer is the call, held to `callSchema`), hold the
+   * conversation's tool calls and results as text (see `withToolsAsText`); from iOS/macOS 27 they hold them as they
+   * are.
+   *
+   * A forced call over a conversation holding calls: AFM 2 Core (an iPad, iOS 26) answered DeckGen's mutateDeckCards
+   * agent (four tools, the last `mutateCommander`, after a call to `mutateDeckCards` and its result, for "add a Force
+   * of Will then remove it") with `mutateCommander`, and in 5 of 12 runs made the call natively instead of answering
+   * the schema; in 3 of 12 the framework failed with GenerationError -1 (GenerativeError 6010000). With the calls
+   * and results as text, it answered `removeCards` through the schema, 12 of 12, with no native call and no error.
+   */
+  private async conversationOf(
+    options: TextOptions<AfmTextModelOptions>,
+    tools: ReadonlyArray<Tool>
+  ) {
+    const messages =
+      (tools.length === 0 || toolCallingModeOf(options) === "required") &&
+      options.messages.some(
+        (m) => m.role === "tool" || (m.toolCalls?.length ?? 0) > 0
+      ) &&
+      !(await this.forcesCalls())
+        ? withToolsAsText(options.messages)
+        : options.messages
+    const last = messages.at(-1)
+    const prompted = last?.role === "user"
+    return {
+      history: toNativeMessages(prompted ? messages.slice(0, -1) : messages),
+      prompt: prompted ? contentText(last.content) : ""
+    }
+  }
+
+  /**
+   * Moves a thread to a new native session holding the step's conversation (see `conversationOf`), and ends the one
+   * it had. Returns what the new session is asked: the conversation's last message, or after a tool's results
+   * `resultsReplyPrompt`. Both come from one `conversationOf`: a step that resumed a response has no prompt of its
+   * own, and a conversation held as text puts the request and the results in the prompt.
+   */
   private async renew(
     thread: Thread,
-    options: TextOptions<AfmTextModelOptions>,
-    messages: Array<NativeMessage>
+    options: TextOptions<AfmTextModelOptions>
   ) {
+    const { history, prompt } = await this.conversationOf(
+      options,
+      offeredTools(options)
+    )
     const fresh = await this.open(
       options,
       offeredTools(options),
       thread.settings,
-      messages
+      history
     )
     this.queues.delete(thread.sessionId)
     thread.queue = undefined
@@ -918,6 +1107,7 @@ export class AfmTextAdapter extends BaseTextAdapter<
     thread.sessionId = fresh.sessionId
     thread.turn = 0
     thread.native = ""
+    return askOf(options, prompt, await this.editsTranscript())
   }
 
   /**
@@ -1011,13 +1201,12 @@ export class AfmTextAdapter extends BaseTextAdapter<
       if (this.threads.get(key) === held) this.threads.delete(key)
       if (this.paused.get(key) === held) this.paused.delete(key)
     }
-    const prompted = last?.role === "user"
-    const before = prompted ? options.messages.slice(0, -1) : options.messages
+    const conversation = await this.conversationOf(options, tools)
     const thread = await this.open(
       options,
       tools,
       settings,
-      toNativeMessages(before)
+      conversation.history
     )
     // Let go by destroyThread() since the step began: not kept.
     const kept = retain && !active.released && !this.threads.get(key)?.busy
@@ -1027,7 +1216,7 @@ export class AfmTextAdapter extends BaseTextAdapter<
       thread,
       kept,
       keys,
-      prompt: prompted ? contentText(last.content) : ""
+      prompt: conversation.prompt
     }
   }
 
@@ -1090,7 +1279,10 @@ export class AfmTextAdapter extends BaseTextAdapter<
           !(await this.forcesCalls())
             ? callSchema(offeredTools(options))
             : undefined
+        // A request stopped while its session was set up (a forced call asked again opens a new one) starts no response.
+        signal?.throwIfAborted()
         thread.forced = !!call
+        thread.forcedTokens = call ? tokens : undefined
         schema ??= call
         this.alive(since)
         const queue = new EventQueue()
@@ -1383,17 +1575,8 @@ export class AfmTextAdapter extends BaseTextAdapter<
             return
           }
           thread.thought = undefined
-          await this.renew(
-            thread,
-            options,
-            toNativeMessages(
-              options.messages.at(-1)?.role === "user"
-                ? options.messages.slice(0, -1)
-                : options.messages
-            )
-          )
           await respond(
-            askOf(options, step.prompt, await this.editsTranscript()),
+            await this.renew(thread, options),
             left,
             toolCallingModeOf(options)
           )
@@ -1482,7 +1665,11 @@ export class AfmTextAdapter extends BaseTextAdapter<
       const start = thread.native.length
       const stream =
         writing.length > 0
-          ? new WrittenCallStream(writing, suppliedTokens(options))
+          ? new WrittenCallStream(
+              writing,
+              suppliedTokens(options),
+              thread.keyed
+            )
           : undefined
       const own = () => thread.native.slice(start)
       // A turn header the reply writes ends it there (turn-boundary.ts): the turn the model makes up after it,
@@ -1543,7 +1730,9 @@ export class AfmTextAdapter extends BaseTextAdapter<
           ...(usage && { usage })
         }
       }.bind(this)
-      const queue = thread.queue as EventQueue
+      let queue = thread.queue as EventQueue
+      // Forced calls (see `callSchema`) asked again after the framework failed to decode one.
+      let reasked = 0
       for (;;) {
         const event: NativeEvent = first ?? (await queue.next(signal))
         first = undefined
@@ -1582,6 +1771,10 @@ export class AfmTextAdapter extends BaseTextAdapter<
               notes: [notes]
             })
           const calls = event.calls.map((call, index) => {
+            // A tool that takes no arguments, given a key: its call gets none. The session holds the call as
+            // the model wrote it, and is resumed (the key isn't an argument the tool reads).
+            if (thread.keyed?.has(call.name))
+              return { ...call, arguments: "{}" }
             const args = repairs?.[index] ?? call.arguments
             if (args === call.arguments) return call
             thread.repaired.set(call.id, args)
@@ -1698,6 +1891,27 @@ export class AfmTextAdapter extends BaseTextAdapter<
             ...(usage && { usage })
           }
           return
+        } else if (
+          thread.forced &&
+          event.code === "decodingFailure" &&
+          !text &&
+          reasked < FORCED_CALL_RETRIES
+        ) {
+          // A call the step had to make whose answer the framework failed to decode: asked again of a new session
+          // that holds the conversation as chat() has it, under the same schema. The step still makes a call, and
+          // the caller doesn't get the framework's error. AFM 2 Core (an iPad, iOS 26) threw it now and then at
+          // DeckGen's "can you add one?" under `toolChoice: "required"` ("Failed to extract content"); the same call
+          // passed on other runs. Only an uncapped call: with `maximumResponseTokens` set, iOS 26's bridge reports any
+          // failure to decode a structured answer as "length" (it has no token counts to tell a cut-off from anything
+          // else), and a cut-off isn't asked again: it would be cut off again.
+          reasked += 1
+          thread.thought = undefined
+          thread.handed.clear()
+          queue = await respond(
+            await this.renew(thread, options),
+            thread.forcedTokens,
+            "required"
+          )
         } else {
           throw Object.assign(new Error(event.message), { code: event.code })
         }
@@ -1859,13 +2073,14 @@ export class AfmTextAdapter extends BaseTextAdapter<
     this.alive(since)
     await this.listen()
     const model = this.model
-    const last = chatOptions.messages.at(-1)
-    const prompted = last?.role === "user"
-    const before = prompted
-      ? chatOptions.messages.slice(0, -1)
-      : chatOptions.messages
-    const message = prompted ? contentText(last.content) : ""
-    const earlier = toNativeMessages(before)
+    // A structured answer's session offers no tools.
+    const { history: earlier, prompt: message } = await this.conversationOf(
+      chatOptions,
+      []
+    )
+    // A request stopped while the native side was asked what it can do starts no session.
+    signal?.throwIfAborted()
+    this.alive(since)
     const thread = await this.open(chatOptions, [], "", earlier)
     try {
       const { temperature, maximumResponseTokens: max } =
@@ -1879,6 +2094,8 @@ export class AfmTextAdapter extends BaseTextAdapter<
         tokens: number | undefined,
         schema?: ReturnType<typeof toNativeSchema>
       ) => {
+        // A request stopped while its session was set up starts no response.
+        signal?.throwIfAborted()
         this.alive(since)
         const queue = new EventQueue()
         thread.turn += 1

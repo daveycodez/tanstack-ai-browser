@@ -1235,6 +1235,500 @@ test("structured output: a session answers the last message held to the schema",
   assert.equal(native.named("deleteSession").length, 1)
 })
 
+// The conversation after a call: what DeckGen's agents send for the step that writes their text.
+const afterOneCall = [
+  user("thoughtseize"),
+  {
+    role: "assistant",
+    content: null,
+    toolCalls: [
+      {
+        id: "call-1",
+        type: "function",
+        function: { name: "get_weather", arguments: '{"city": "Paris"}' }
+      }
+    ]
+  },
+  { role: "tool", toolCallId: "call-1", content: '{"temperature": 21}' }
+]
+
+test("before iOS/macOS 27, a step that offers no tools holds the conversation's calls and results as text: as calls, AFM 2 Core answered null", async () => {
+  native.replies = [[{ type: "done", text: "It is 21 degrees." }]]
+  const chunks = await run(afmText({ native }), {
+    tools: [],
+    messages: afterOneCall
+  })
+  assert.equal(textIn(chunks), "It is 21 degrees.")
+  const [session] = native.named("createSession")
+  assert.deepEqual(session.tools, [])
+  assert.deepEqual(session.messages, [], "the result is the user's text")
+  assert.equal(
+    native.named("respond")[0].prompt,
+    'thoughtseize\n\nget_weather({"city": "Paris"}): {"temperature": 21}'
+  )
+})
+
+test("before iOS/macOS 27, toolChoice none with tools present is a session with no tools, holding the calls and results as text", async () => {
+  const messages = [
+    ...afterOneCall,
+    { role: "assistant", content: "It is 21 degrees." },
+    user("And tomorrow?")
+  ]
+  await run(afmText({ native }), {
+    tools: [weather],
+    toolChoice: "none",
+    messages
+  })
+  const [session] = native.named("createSession")
+  assert.deepEqual(session.tools, [])
+  assert.deepEqual(session.messages, [
+    {
+      role: "user",
+      text: 'thoughtseize\n\nget_weather({"city": "Paris"}): {"temperature": 21}'
+    },
+    { role: "assistant", text: "It is 21 degrees." }
+  ])
+  assert.equal(native.named("respond")[0].prompt, "And tomorrow?")
+})
+
+test("from iOS/macOS 27, a step that offers no tools holds the conversation's calls and results as they are", async () => {
+  for (const answer of [
+    { toolCallingModes: true },
+    { editsTranscript: true }
+  ]) {
+    native = new FakeNative()
+    native.answer = { ...native.answer, ...answer }
+    await run(afmText({ native }), { tools: [], messages: afterOneCall })
+    const [session] = native.named("createSession")
+    assert.deepEqual(session.messages, [
+      { role: "user", text: "thoughtseize" },
+      {
+        role: "assistant",
+        text: "",
+        toolCalls: [
+          { id: "call-1", name: "get_weather", arguments: '{"city": "Paris"}' }
+        ]
+      },
+      {
+        role: "tool",
+        toolCallId: "call-1",
+        name: "get_weather",
+        text: '{"temperature": 21}'
+      }
+    ])
+    assert.equal(native.named("respond")[0].prompt, "")
+  }
+})
+
+test("before iOS/macOS 27, a step that offers tools holds the calls as calls", async () => {
+  await run(afmText({ native }), { tools: [weather], messages: afterOneCall })
+  const [session] = native.named("createSession")
+  assert.equal((session.messages as Array<unknown>).length, 3)
+  assert.equal(native.named("respond")[0].prompt, "")
+})
+
+test("before iOS/macOS 27, a step that must call a tool holds the calls and results as text, its tools offered: as calls, AFM 2 Core called natively, picked a tool by the earlier call's name, and failed with GenerationError -1", async () => {
+  for (const toolChoice of [
+    "required",
+    { type: "tool", name: "get_weather" }
+  ]) {
+    native = new FakeNative()
+    native.replies = [
+      [
+        {
+          type: "done",
+          text: '{"name":"get_weather","arguments":{"city":"Rome"}}'
+        }
+      ]
+    ]
+    const chunks = await run(afmText({ native }), {
+      tools: [weather],
+      toolChoice: toolChoice as never,
+      messages: afterOneCall
+    })
+    const end = chunks.find((c) => c.type === "TOOL_CALL_END")
+    assert.equal(end?.toolCallName, "get_weather")
+    assert.deepEqual(end?.input, { city: "Rome" })
+    const [session] = native.named("createSession")
+    assert.deepEqual(
+      (session.tools as Array<{ name: string }>).map((t) => t.name),
+      ["get_weather"]
+    )
+    assert.deepEqual(session.messages, [], "the result is the user's text")
+    const [respond] = native.named("respond")
+    assert.equal(
+      respond.prompt,
+      'thoughtseize\n\nget_weather({"city": "Paris"}): {"temperature": 21}'
+    )
+    assert.ok(respond.schema, "the answer is the call, held to its schema")
+  }
+})
+
+test("from iOS/macOS 27, a step that must call a tool holds the calls and results as they are", async () => {
+  native.answer = { ...native.answer, toolCallingModes: true }
+  await run(afmText({ native }), {
+    tools: [weather],
+    toolChoice: "required",
+    messages: afterOneCall
+  })
+  const [session] = native.named("createSession")
+  assert.equal((session.messages as Array<unknown>).length, 3)
+  assert.equal(native.named("respond")[0].prompt, "")
+})
+
+test("before iOS/macOS 27, a structured answer after tool calls holds them as text: its session offers no tools", async () => {
+  native.replies = [[{ type: "done", text: '{"degrees":21}' }]]
+  const result = await afmText({ native }).structuredOutput({
+    chatOptions: chatOptions({ messages: afterOneCall }),
+    outputSchema: {
+      type: "object",
+      properties: { degrees: { type: "number" } },
+      required: ["degrees"]
+    }
+  } as never)
+  assert.deepEqual(result.data, { degrees: 21 })
+  assert.deepEqual(native.named("createSession")[0].messages, [])
+  assert.equal(
+    native.named("respond")[0].prompt,
+    'thoughtseize\n\nget_weather({"city": "Paris"}): {"temperature": 21}'
+  )
+})
+
+test("before iOS/macOS 27, results of the same tool keep the arguments they answer: swapped calls are different prompts", async () => {
+  const asked = async (first: string, second: string) => {
+    native = new FakeNative()
+    await run(afmText({ native }), {
+      tools: [],
+      messages: [
+        user("Which city is warmer, Paris or Rome?"),
+        {
+          role: "assistant",
+          content: null,
+          toolCalls: [
+            {
+              id: "a",
+              type: "function",
+              function: {
+                name: "get_weather",
+                arguments: `{"city":"${first}"}`
+              }
+            },
+            {
+              id: "b",
+              type: "function",
+              function: {
+                name: "get_weather",
+                arguments: `{"city":"${second}"}`
+              }
+            }
+          ]
+        },
+        { role: "tool", toolCallId: "a", content: "21" },
+        { role: "tool", toolCallId: "b", content: "25" }
+      ]
+    })
+    return native.named("respond")[0].prompt
+  }
+  assert.equal(
+    await asked("Paris", "Rome"),
+    'Which city is warmer, Paris or Rome?\n\nget_weather({"city":"Paris"}): 21\n\nget_weather({"city":"Rome"}): 25'
+  )
+  assert.notEqual(await asked("Paris", "Rome"), await asked("Rome", "Paris"))
+})
+
+test("a structured answer stopped while the native side is asked what it can do starts no session and no response", async () => {
+  const abortController = new AbortController()
+  const availability = native.availability.bind(native)
+  native.availability = async (options) => {
+    abortController.abort()
+    return availability(options)
+  }
+  await assert.rejects(
+    afmText({ native }).structuredOutput({
+      chatOptions: chatOptions({ messages: afterOneCall, abortController }),
+      outputSchema: { type: "object", properties: {} }
+    } as never)
+  )
+  assert.equal(native.named("createSession").length, 0)
+  assert.equal(native.named("respond").length, 0)
+})
+
+const lookup = {
+  name: "lookupCards",
+  description: "lookupCards",
+  inputSchema: { type: "object", properties: {} }
+}
+const keyed = {
+  root: {
+    kind: "object",
+    name: "lookupCards",
+    properties: [{ name: "name", optional: true, schema: { kind: "string" } }]
+  },
+  definitions: []
+}
+
+test("before iOS/macOS 27, a tool that takes no arguments gets an optional name key, and its call reaches chat() with none: with no key, AFM 2 Core's calls failed to decode", async () => {
+  native.replies = [
+    [
+      {
+        type: "toolCalls",
+        calls: [
+          {
+            id: "call_1",
+            name: "lookupCards",
+            arguments: '{"name": "thoughtseize"}'
+          }
+        ]
+      }
+    ]
+  ]
+  native.resumes = [[{ type: "done", text: "It makes a player discard." }]]
+  const adapter = afmText({ native })
+  const first = await run(adapter, {
+    tools: [lookup, weather],
+    messages: [user("what does thoughtseize do?")]
+  })
+  const [session] = native.named("createSession")
+  const tools = session.tools as Array<Record<string, unknown>>
+  assert.deepEqual(tools[0].parameters, keyed)
+  assert.deepEqual(
+    (tools[1].parameters as { root: { properties: Array<unknown> } }).root
+      .properties.length,
+    1,
+    "a tool with arguments is as it was"
+  )
+  const end = first.find((c) => c.type === "TOOL_CALL_END")
+  assert.equal(end?.args, "{}")
+  assert.deepEqual(end?.input, {})
+
+  // The step with the result resumes the response that made the call.
+  const second = await run(adapter, {
+    tools: [lookup, weather],
+    messages: [
+      user("what does thoughtseize do?"),
+      {
+        role: "assistant",
+        content: "",
+        toolCalls: [
+          {
+            id: "call_1",
+            type: "function",
+            function: { name: "lookupCards", arguments: "{}" }
+          }
+        ]
+      },
+      { role: "tool", toolCallId: "call_1", content: "Discard." }
+    ]
+  })
+  assert.equal(textIn(second), "It makes a player discard.")
+  assert.equal(native.named("createSession").length, 1)
+  assert.equal(native.named("submitToolResult").length, 1)
+})
+
+test("from iOS/macOS 27, a tool that takes no arguments is sent as it is, and its call's arguments pass through", async () => {
+  native.answer = { ...native.answer, toolCallingModes: true }
+  native.replies = [
+    [
+      {
+        type: "toolCalls",
+        calls: [{ id: "c", name: "lookupCards", arguments: "{}" }]
+      }
+    ]
+  ]
+  const chunks = await run(afmText({ native }), { tools: [lookup] })
+  const [session] = native.named("createSession")
+  assert.deepEqual(
+    (session.tools as Array<Record<string, unknown>>)[0].parameters,
+    {
+      root: { kind: "object", name: "lookupCards", properties: [] },
+      definitions: []
+    }
+  )
+  assert.equal(chunks.find((c) => c.type === "TOOL_CALL_END")?.args, "{}")
+})
+
+test("before iOS/macOS 27, a call to a tool given the name key that the reply writes out as text gets no arguments too, with its schema open or closed", async () => {
+  for (const inputSchema of [
+    { type: "object", properties: {} },
+    { type: "object", properties: {}, additionalProperties: false }
+  ]) {
+    native = new FakeNative()
+    const text = 'lookupCards{"name":<ctrl46>Thoughtseize<ctrl46>}'
+    native.replies = [
+      [
+        { type: "delta", text },
+        { type: "done", text }
+      ]
+    ]
+    const chunks = await run(afmText({ native }), {
+      tools: [{ ...lookup, inputSchema }]
+    })
+    const end = chunks.find((c) => c.type === "TOOL_CALL_END")
+    assert.equal(end?.toolCallName, "lookupCards", JSON.stringify(inputSchema))
+    assert.deepEqual(end?.input, {})
+    assert.equal(textIn(chunks), "")
+  }
+})
+
+test("a tool whose schema declares keys of its own (additionalProperties, patternProperties) takes arguments: it gets no name key, and its call's arguments stay", async () => {
+  for (const inputSchema of [
+    { type: "object", additionalProperties: { type: "string" } },
+    { type: "object", additionalProperties: true },
+    { type: "object", patternProperties: { "^x": { type: "string" } } }
+  ]) {
+    native = new FakeNative()
+    native.replies = [
+      [
+        {
+          type: "toolCalls",
+          calls: [
+            {
+              id: "c",
+              name: "lookupCards",
+              arguments: '{"name":"Thoughtseize"}'
+            }
+          ]
+        }
+      ]
+    ]
+    const chunks = await run(afmText({ native }), {
+      tools: [{ ...lookup, inputSchema }]
+    })
+    const [session] = native.named("createSession")
+    const parameters = (session.tools as Array<Record<string, unknown>>)[0]
+      .parameters as { root: { properties: Array<unknown> } }
+    assert.deepEqual(
+      parameters.root.properties,
+      [],
+      JSON.stringify(inputSchema)
+    )
+    assert.deepEqual(chunks.find((c) => c.type === "TOOL_CALL_END")?.input, {
+      name: "Thoughtseize"
+    })
+  }
+})
+
+test("before iOS/macOS 27, a tool whose schema is a $ref to an object with no properties keeps the reference, and its definition gets the name key", async () => {
+  await run(afmText({ native }), {
+    tools: [
+      {
+        ...lookup,
+        inputSchema: {
+          $ref: "#/$defs/Empty",
+          $defs: { Empty: { type: "object", properties: {} } }
+        }
+      }
+    ]
+  })
+  const [session] = native.named("createSession")
+  assert.deepEqual(
+    (session.tools as Array<Record<string, unknown>>)[0].parameters,
+    {
+      root: { kind: "reference", name: "Empty" },
+      definitions: [
+        {
+          kind: "object",
+          name: "Empty",
+          properties: [
+            { name: "name", optional: true, schema: { kind: "string" } }
+          ]
+        }
+      ]
+    }
+  )
+})
+
+test("a $ref with a property beside it takes arguments: no name key, and its calls' arguments stay, made or written out", async () => {
+  const inputSchema = {
+    $ref: "#/$defs/Empty",
+    $defs: { Empty: { type: "object", properties: {} } },
+    properties: { board: { type: "string" } }
+  }
+  const native1 = new FakeNative()
+  native1.replies = [
+    [
+      {
+        type: "toolCalls",
+        calls: [
+          { id: "c", name: "lookupCards", arguments: '{"board":"sideboard"}' }
+        ]
+      }
+    ]
+  ]
+  const made = await run(afmText({ native: native1 }), {
+    tools: [{ ...lookup, inputSchema }]
+  })
+  assert.deepEqual(made.find((c) => c.type === "TOOL_CALL_END")?.input, {
+    board: "sideboard"
+  })
+  const parameters = (
+    native1.named("createSession")[0].tools as Array<Record<string, unknown>>
+  )[0].parameters as { definitions: Array<{ properties: Array<unknown> }> }
+  assert.deepEqual(parameters.definitions[0]?.properties ?? [], [])
+
+  const native2 = new FakeNative()
+  const text = 'lookupCards{"board":<ctrl46>sideboard<ctrl46>}'
+  native2.replies = [
+    [
+      { type: "delta", text },
+      { type: "done", text }
+    ]
+  ]
+  const written = await run(afmText({ native: native2 }), {
+    tools: [{ ...lookup, inputSchema }]
+  })
+  assert.deepEqual(written.find((c) => c.type === "TOOL_CALL_END")?.input, {
+    board: "sideboard"
+  })
+})
+
+test("a schema with keywords beyond the no-argument shapes (propertyNames, required without properties) takes arguments: a written call keeps them for its schema to check", async () => {
+  for (const inputSchema of [
+    { type: "object", propertyNames: { enum: ["board"] } },
+    { type: "object", required: ["board"] }
+  ]) {
+    native = new FakeNative()
+    const text = 'lookupCards{"board":<ctrl46>sideboard<ctrl46>}'
+    native.replies = [
+      [
+        { type: "delta", text },
+        { type: "done", text }
+      ]
+    ]
+    const chunks = await run(afmText({ native }), {
+      tools: [{ ...lookup, inputSchema }]
+    })
+    const end = chunks.find((c) => c.type === "TOOL_CALL_END")
+    assert.deepEqual(
+      end?.input,
+      { board: "sideboard" },
+      JSON.stringify(inputSchema)
+    )
+    assert.equal(textIn(chunks), "")
+  }
+})
+
+test("a request stopped while the native side is asked about a tool that takes no arguments makes no session", async () => {
+  const abortController = new AbortController()
+  const availability = native.availability.bind(native)
+  native.availability = async (options) => {
+    abortController.abort()
+    return availability(options)
+  }
+  const chunks = await run(afmText({ native }), {
+    tools: [lookup],
+    abortController
+  })
+  assert.equal(chunks.at(-1)?.type, "RUN_ERROR")
+  assert.equal(native.named("createSession").length, 0)
+  assert.equal(native.named("respond").length, 0)
+})
+
+test("a session whose tools all take arguments doesn't ask the native side what it can do for them", async () => {
+  await run(afmText({ native }), { tools: [weather] })
+  assert.equal(native.named("availability").length, 0)
+})
+
 test("availability: available, downloading while the model isn't ready, else unavailable", async () => {
   const adapter = afmText({ native })
   assert.equal(await adapter.availability(), "available")
@@ -1843,6 +2337,153 @@ test("a step that must call one tool, named, answers a call to that tool alone; 
   )
 })
 
+const decodingFailure: Event = {
+  type: "error",
+  code: "decodingFailure",
+  message:
+    'decodingFailure(FoundationModels.LanguageModelSession.GenerationError.Context(debugDescription: "Failed to extract content", underlyingErrors: []))'
+}
+
+test("before iOS/macOS 27, a forced call the framework fails to decode is asked again of a new session, and the step still makes its call", async () => {
+  native.replies = [
+    [decodingFailure],
+    [
+      {
+        type: "done",
+        text: '{"name": "add_to_cart", "arguments": {"item": "tea", "quantity": 1}}'
+      }
+    ]
+  ]
+  const messages = [
+    user("I like tea"),
+    { role: "assistant", content: "Tea is lovely." },
+    user("can you add one?")
+  ]
+  const chunks = await run(afmText({ native }), {
+    tools: [weather, cart],
+    toolChoice: "required",
+    messages
+  })
+  assert.ok(!chunks.some((c) => c.type === "RUN_ERROR"))
+  const end = chunks.find((c) => c.type === "TOOL_CALL_END")
+  assert.equal(end?.toolCallName, "add_to_cart")
+  assert.deepEqual(end?.input, { item: "tea", quantity: 1 })
+  assert.equal(chunks.at(-1)?.finishReason, "tool_calls")
+  // Asked twice, under the same schema and prompt (and no cap); the second time of a new session holding the conversation
+  // before the message, and the failed one is gone.
+  const [first, second] = native.named("respond") as Array<{
+    sessionId: string
+    prompt: string
+    schema?: unknown
+    options: Record<string, unknown>
+  }>
+  assert.ok(first.schema)
+  assert.deepEqual(second.schema, first.schema)
+  assert.equal(second.prompt, "can you add one?")
+  assert.equal(second.prompt, first.prompt)
+  assert.equal(second.options.maximumResponseTokens, undefined)
+  assert.notEqual(second.sessionId, first.sessionId)
+  const sessions = native.named("createSession") as Array<{
+    sessionId: string
+    messages: Array<{ role: string; text: string }>
+  }>
+  const fresh = sessions.find((s) => s.sessionId === second.sessionId)
+  assert.deepEqual(
+    fresh?.messages.map((m) => [m.role, m.text]),
+    [
+      ["user", "I like tea"],
+      ["assistant", "Tea is lovely."]
+    ]
+  )
+  assert.ok(
+    native.named("deleteSession").some((o) => o.sessionId === first.sessionId)
+  )
+})
+
+test("a forced call that fails to decode every time it's asked ends with the framework's error; other errors aren't asked again", async () => {
+  native.replies = [[decodingFailure], [decodingFailure], [decodingFailure]]
+  const chunks = await run(afmText({ native }), {
+    tools: [weather, cart],
+    toolChoice: "required"
+  })
+  const error = chunks.at(-1) as { type: string; error?: { code?: string } }
+  assert.equal(error.type, "RUN_ERROR")
+  assert.equal(error.error?.code, "decodingFailure")
+  assert.equal(native.named("respond").length, 3)
+
+  // A refusal is the guardrails' answer: asking again gets it again.
+  native = new FakeNative()
+  native.replies = [
+    [{ type: "error", code: "guardrailViolation", message: "Refused" }]
+  ]
+  const refused = await run(afmText({ native }), {
+    tools: [weather, cart],
+    toolChoice: "required"
+  })
+  assert.equal(refused.at(-1)?.type, "RUN_ERROR")
+  assert.equal(native.named("respond").length, 1)
+
+  // A capped call that fails to decode comes from iOS 26's bridge as "length" (it can't tell a cut-off from it): a
+  // cut-off isn't asked again, it would be cut off again.
+  native = new FakeNative()
+  native.replies = [
+    [
+      {
+        type: "error",
+        code: "length",
+        message:
+          "The answer passed maximumResponseTokens (300) before it was complete"
+      }
+    ]
+  ]
+  const capped = await run(afmText({ native }), {
+    tools: [weather, cart],
+    toolChoice: "required",
+    modelOptions: { maximumResponseTokens: 300 }
+  })
+  const cut = capped.at(-1) as { type: string; error?: { code?: string } }
+  assert.equal(cut.type, "RUN_ERROR")
+  assert.equal(cut.error?.code, "length")
+  assert.equal(native.named("respond").length, 1)
+
+  // A step free to answer in words isn't asked again either: nothing here held it to a schema.
+  native = new FakeNative()
+  native.replies = [[decodingFailure]]
+  const free = await run(afmText({ native }), { tools: [weather, cart] })
+  assert.equal(free.at(-1)?.type, "RUN_ERROR")
+  assert.equal(native.named("respond").length, 1)
+})
+
+test("a request stopped while a forced call's new session opens starts no second response", async () => {
+  const controller = new AbortController()
+  class StoppedOnReopen extends FakeNative {
+    override async createSession(options: Record<string, unknown>) {
+      await super.createSession(options)
+      if (this.named("createSession").length === 2) controller.abort()
+    }
+  }
+  native = new StoppedOnReopen()
+  native.replies = [
+    [decodingFailure],
+    [
+      {
+        type: "done",
+        text: '{"name": "add_to_cart", "arguments": {"item": "tea", "quantity": 1}}'
+      }
+    ]
+  ]
+  const chunks = await run(afmText({ native }), {
+    tools: [weather, cart],
+    toolChoice: "required",
+    abortController: controller
+  })
+  assert.equal(native.named("createSession").length, 2)
+  assert.equal(native.named("respond").length, 1)
+  assert.equal(chunks.at(-1)?.type, "RUN_ERROR")
+  assert.equal(chunks.at(-1)?.code, "aborted")
+  assert.ok(!chunks.some((c) => c.type === "TOOL_CALL_END"))
+})
+
 test("before iOS/macOS 27, a forced call's response that called a tool first is still read as a call when the next step resumes it", async () => {
   // The schema's response called a tool (a lookup) before answering: the step with its result resumes it, and the
   // answer that ends it is the call the first step had to make, not text.
@@ -1869,6 +2510,46 @@ test("before iOS/macOS 27, a forced call's response that called a tool first is 
   assert.equal(end?.toolCallName, "add_to_cart")
   assert.deepEqual(end?.input, { item: "tea", quantity: 1 })
   assert.equal(second.at(-1)?.finishReason, "tool_calls")
+})
+
+test("before iOS/macOS 27, a resumed forced call the framework fails to decode is asked again with the request and the results, as text", async () => {
+  // The resumed step has no prompt of its own: the new session's prompt is the conversation's, request and result.
+  native.replies = [
+    pausedCall,
+    [
+      {
+        type: "done",
+        text: '{"name": "add_to_cart", "arguments": {"item": "tea", "quantity": 1}}'
+      }
+    ]
+  ]
+  native.resumes = [[decodingFailure]]
+  const adapter = afmText({ native })
+  await run(adapter, { tools: [weather, cart], toolChoice: "required" })
+  const second = await run(adapter, {
+    tools: [weather, cart],
+    toolChoice: "required",
+    messages: afterCall()
+  })
+  assert.equal(native.named("submitToolResult").length, 1)
+  assert.ok(!second.some((c) => c.type === "RUN_ERROR"))
+  const end = second.find((c) => c.type === "TOOL_CALL_END")
+  assert.equal(end?.toolCallName, "add_to_cart")
+  const [first, retry] = native.named("respond") as Array<{
+    sessionId: string
+    prompt: string
+    schema?: unknown
+  }>
+  assert.notEqual(retry.sessionId, first.sessionId)
+  assert.deepEqual(retry.schema, first.schema)
+  const fresh = native
+    .named("createSession")
+    .find((s) => s.sessionId === retry.sessionId)
+  assert.deepEqual(fresh?.messages, [], "the request and result are the prompt")
+  assert.equal(
+    retry.prompt,
+    'Weather in Paris?\n\nget_weather({"city":"Paris"}): Sunny'
+  )
 })
 
 test("a forced call's schema keeps each tool's own types, nested ones too: two tools' types of one name stay apart", async () => {

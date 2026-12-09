@@ -1,3 +1,27 @@
+## 0.3.23 (2026-12-09)
+
+This was a version bump only for mlkit to align it with other projects, there were no code changes.
+
+## 0.3.22 (2026-12-09)
+
+This was a version bump only for mlkit to align it with other projects, there were no code changes.
+
+## 0.3.21 (2026-12-09)
+
+This was a version bump only for mlkit to align it with other projects, there were no code changes.
+
+## 0.3.20 (2026-12-09)
+
+This was a version bump only for mlkit to align it with other projects, there were no code changes.
+
+## 0.3.19 (2026-12-09)
+
+This was a version bump only for mlkit to align it with other projects, there were no code changes.
+
+## 0.3.18 (2026-12-08)
+
+This was a version bump only for mlkit to align it with other projects, there were no code changes.
+
 ## 0.3.17 (2026-12-08)
 
 This was a version bump only for mlkit to align it with other projects, there were no code changes.

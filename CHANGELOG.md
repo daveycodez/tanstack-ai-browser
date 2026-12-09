@@ -1,3 +1,76 @@
+## 0.3.23 (2026-12-09)
+
+### 🩹 Fixes
+
+- **afm:** before iOS/macOS 27, a step that must call a tool holds earlier calls and results as text ([24d0ee1](https://github.com/daveycodez/tanstack-ai-browser/commit/24d0ee1))
+- **afm:** a renewed session is asked the prompt of the conversation it holds ([0fa37f1](https://github.com/daveycodez/tanstack-ai-browser/commit/0fa37f1))
+
+### ❤️ Thank You
+
+- daveycodez
+
+## 0.3.22 (2026-12-09)
+
+### 🩹 Fixes
+
+- **afm:** a tool that takes no arguments gets an optional name key, not "" ([1251f7c](https://github.com/daveycodez/tanstack-ai-browser/commit/1251f7c))
+
+### ❤️ Thank You
+
+- daveycodez
+
+## 0.3.21 (2026-12-09)
+
+### 🩹 Fixes
+
+- **afm:** before iOS/macOS 27, a tool that takes no arguments gets an optional "" key ([980f09c](https://github.com/daveycodez/tanstack-ai-browser/commit/980f09c))
+- **afm:** the "" key only for tools that take no arguments, written calls too; no session for a request stopped meanwhile ([9afddd4](https://github.com/daveycodez/tanstack-ai-browser/commit/9afddd4))
+- **afm:** a root $ref keeps its reference, its definition gets the "" key; a $ref with inputs beside it takes arguments ([4115dc6](https://github.com/daveycodez/tanstack-ai-browser/commit/4115dc6))
+- **afm:** the "" key only for the known no-argument shapes; the schema test skips where the addon makes no sessions ([5cf88b7](https://github.com/daveycodez/tanstack-ai-browser/commit/5cf88b7))
+
+### ❤️ Thank You
+
+- daveycodez
+
+## 0.3.20 (2026-12-09)
+
+### 🩹 Fixes
+
+- **afm:** before iOS/macOS 27, a session with no tools holds earlier tool calls and results as text ([d9a197b](https://github.com/daveycodez/tanstack-ai-browser/commit/d9a197b))
+- **afm:** a result as text keeps the call it answers; a structured answer stopped meanwhile starts nothing ([902d17f](https://github.com/daveycodez/tanstack-ai-browser/commit/902d17f))
+- **afm:** a result as text answers the call with its id before it ([b81e045](https://github.com/daveycodez/tanstack-ai-browser/commit/b81e045))
+
+### ❤️ Thank You
+
+- daveycodez
+
+## 0.3.19 (2026-12-09)
+
+### 🩹 Fixes
+
+- **prompt-api:** close a required call Gemini Nano leaves one bracket short ([cceeaee](https://github.com/daveycodez/tanstack-ai-browser/commit/cceeaee))
+- **prompt-api:** close only a required call's own last brace ([82f0ee1](https://github.com/daveycodez/tanstack-ai-browser/commit/82f0ee1))
+
+### ❤️ Thank You
+
+- daveycodez
+
+## 0.3.18 (2026-12-08)
+
+### 🩹 Fixes
+
+- **afm:** ask a forced call again when the framework fails to decode it ([8a11a5b](https://github.com/daveycodez/tanstack-ai-browser/commit/8a11a5b))
+- **afm:** start no response for a request stopped while its session opens; forced-call retries are uncapped only ([1ef867c](https://github.com/daveycodez/tanstack-ai-browser/commit/1ef867c))
+- **prompt-api:** a call to a tool that declares no arguments gets {} ([324b1d1](https://github.com/daveycodez/tanstack-ai-browser/commit/324b1d1))
+- **prompt-api:** drop every key a closed schema doesn't declare, at every level ([26356cd](https://github.com/daveycodez/tanstack-ai-browser/commit/26356cd))
+- **prompt-api:** a tuple's additionalItems is repaired too; README states the closed-schema rule ([b88fd66](https://github.com/daveycodez/tanstack-ai-browser/commit/b88fd66))
+- **prompt-api:** strip every key only where a closed object declares none ([d118a20](https://github.com/daveycodez/tanstack-ai-browser/commit/d118a20))
+- **prompt-api:** a repair keeps a __proto__ key as written ([94278a2](https://github.com/daveycodez/tanstack-ai-browser/commit/94278a2))
+
+### ❤️ Thank You
+
+- daveycodez
+
 ## 0.3.17 (2026-12-08)
 
 ### 🩹 Fixes

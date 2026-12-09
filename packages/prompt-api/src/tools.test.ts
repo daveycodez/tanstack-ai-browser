@@ -1,6 +1,8 @@
 import assert from "node:assert/strict"
 import { test } from "node:test"
 
+import type { JSONSchema } from "@tanstack/ai"
+
 import {
   callDecision,
   DECIDES,
@@ -1103,6 +1105,169 @@ test("a schema that allows other keys keeps them, and the call is the model's te
   )
   assert.deepEqual(call?.arguments, { city: "Paris", unit: "celsius" })
   assert.equal(repaired, false)
+})
+
+test("a tool that declares no arguments and closes its schema gets {}; an open one keeps what the call wrote", () => {
+  const made = { cardName: "Brainstorm", cardQuantity: 1 }
+  const mutate = (inputSchema: JSONSchema) => ({
+    name: "mutateDeckCards",
+    description: "",
+    inputSchema
+  })
+  const closed = mutate({
+    type: "object",
+    properties: {},
+    additionalProperties: false
+  })
+  for (const pieces of [
+    [fence("mutateDeckCards", made)],
+    [fence("mutateDeckCards", made).slice(0, -4)]
+  ]) {
+    assert.deepEqual(readWith([closed], pieces), {
+      call: { name: "mutateDeckCards", arguments: {} },
+      repaired: true
+    })
+  }
+  assert.equal(
+    readWith([closed], [fence("mutateDeckCards", {})]).repaired,
+    false
+  )
+  for (const open of [
+    mutate({ type: "object", properties: {} }),
+    { name: "mutateDeckCards", description: "" }
+  ]) {
+    assert.deepEqual(readWith([open], [fence("mutateDeckCards", made)]), {
+      call: { name: "mutateDeckCards", arguments: made },
+      repaired: false
+    })
+  }
+})
+
+test("at every level a schema closes, an object that declares no keys loses them all and a copy of its own keyword goes; any other key stays", () => {
+  const empty = {
+    type: "object",
+    properties: {},
+    additionalProperties: false
+  }
+  const card = {
+    type: "object",
+    properties: { name: { type: "string" } },
+    required: ["name"],
+    additionalProperties: false
+  }
+  const deck = {
+    name: "save_deck",
+    description: "",
+    inputSchema: {
+      type: "object",
+      properties: {
+        cards: { type: "array", items: card },
+        pair: { type: "array", prefixItems: [empty] },
+        tuple: {
+          type: "array",
+          items: [{ type: "string" }],
+          additionalItems: empty
+        },
+        notes: { type: "object", properties: { text: { type: "string" } } },
+        boards: { type: "object", additionalProperties: empty },
+        meta: { allOf: [empty] },
+        options: empty
+      },
+      patternProperties: { "^tag_": empty },
+      additionalProperties: false
+    } as JSONSchema
+  }
+  const args = {
+    cards: [
+      { name: "Opt", required: ["name"] },
+      { name: "Duress", count: 2 }
+    ],
+    pair: [{ side: true }],
+    tuple: ["main", { extra: true }],
+    notes: { text: "fast", mood: "good" },
+    boards: { side: { count: 2 } },
+    meta: { extra: 1 },
+    options: { fast: true },
+    tag_main: { color: "blue" },
+    baord: "sideboard"
+  }
+  assert.deepEqual(readWith([deck], [fence("save_deck", args)]), {
+    call: {
+      name: "save_deck",
+      arguments: {
+        // A copy of the card schema's "required" goes; a card's made-up count stays, for chat() to refuse.
+        cards: [{ name: "Opt" }, { name: "Duress", count: 2 }],
+        pair: [{}],
+        tuple: ["main", {}],
+        // notes doesn't close: its keys stay.
+        notes: { text: "fast", mood: "good" },
+        boards: { side: {} },
+        meta: {},
+        options: {},
+        tag_main: {},
+        // The top level declares keys: a misspelled one stays, for chat() to refuse.
+        baord: "sideboard"
+      }
+    },
+    repaired: true
+  })
+})
+
+test("a repair keeps every other key as written, __proto__ included", () => {
+  const tool = {
+    name: "tag_issue",
+    description: "",
+    inputSchema: {
+      type: "object",
+      properties: {
+        labels: { type: "object", additionalProperties: { type: "string" } },
+        options: { type: "object", properties: {}, additionalProperties: false }
+      },
+      additionalProperties: false
+    } as JSONSchema
+  }
+  // JSON.parse, as a call is read: "__proto__" is an own key, not the prototype.
+  const args = JSON.parse(
+    '{"labels": {"__proto__": "documentation", "bug": "yes"}, "options": {"fast": true}}'
+  ) as Record<string, unknown>
+  const { call, repaired } = readWith([tool], [fence("tag_issue", args)])
+  assert.equal(repaired, true)
+  const labels = (call?.arguments as Record<string, unknown>).labels
+  assert.deepEqual(Object.keys(labels as object), ["__proto__", "bug"])
+  assert.equal(
+    JSON.stringify(call?.arguments),
+    '{"labels":{"__proto__":"documentation","bug":"yes"},"options":{}}'
+  )
+})
+
+test("anyOf, oneOf and $ref aren't read into: which branch a value takes isn't known", () => {
+  const branch = {
+    type: "object",
+    properties: {},
+    additionalProperties: false
+  }
+  for (const card of [
+    { anyOf: [branch] },
+    { oneOf: [branch] },
+    { $ref: "#/$defs/card" }
+  ]) {
+    const tool = {
+      name: "add_card",
+      description: "",
+      inputSchema: {
+        type: "object",
+        properties: { card },
+        $defs: { card: branch },
+        additionalProperties: false
+      } as JSONSchema
+    }
+    const args = { card: { name: "Opt", count: 4 } }
+    assert.deepEqual(
+      readWith([tool], [fence("add_card", args)]).call?.arguments,
+      args,
+      JSON.stringify(card)
+    )
+  }
 })
 
 test("a call with only declared keys is as written", () => {
