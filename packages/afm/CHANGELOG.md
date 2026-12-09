@@ -1,3 +1,13 @@
+## 0.3.22 (2026-12-09)
+
+### 🩹 Fixes
+
+- **afm:** a tool that takes no arguments gets an optional name key, not "" ([1251f7c](https://github.com/daveycodez/tanstack-ai-browser/commit/1251f7c))
+
+### ❤️ Thank You
+
+- daveycodez
+
 ## 0.3.21 (2026-12-09)
 
 ### 🩹 Fixes
