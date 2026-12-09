@@ -2512,6 +2512,46 @@ test("before iOS/macOS 27, a forced call's response that called a tool first is 
   assert.equal(second.at(-1)?.finishReason, "tool_calls")
 })
 
+test("before iOS/macOS 27, a resumed forced call the framework fails to decode is asked again with the request and the results, as text", async () => {
+  // The resumed step has no prompt of its own: the new session's prompt is the conversation's, request and result.
+  native.replies = [
+    pausedCall,
+    [
+      {
+        type: "done",
+        text: '{"name": "add_to_cart", "arguments": {"item": "tea", "quantity": 1}}'
+      }
+    ]
+  ]
+  native.resumes = [[decodingFailure]]
+  const adapter = afmText({ native })
+  await run(adapter, { tools: [weather, cart], toolChoice: "required" })
+  const second = await run(adapter, {
+    tools: [weather, cart],
+    toolChoice: "required",
+    messages: afterCall()
+  })
+  assert.equal(native.named("submitToolResult").length, 1)
+  assert.ok(!second.some((c) => c.type === "RUN_ERROR"))
+  const end = second.find((c) => c.type === "TOOL_CALL_END")
+  assert.equal(end?.toolCallName, "add_to_cart")
+  const [first, retry] = native.named("respond") as Array<{
+    sessionId: string
+    prompt: string
+    schema?: unknown
+  }>
+  assert.notEqual(retry.sessionId, first.sessionId)
+  assert.deepEqual(retry.schema, first.schema)
+  const fresh = native
+    .named("createSession")
+    .find((s) => s.sessionId === retry.sessionId)
+  assert.deepEqual(fresh?.messages, [], "the request and result are the prompt")
+  assert.equal(
+    retry.prompt,
+    'Weather in Paris?\n\nget_weather({"city":"Paris"}): Sunny'
+  )
+})
+
 test("a forced call's schema keeps each tool's own types, nested ones too: two tools' types of one name stay apart", async () => {
   // Both tools define Item, each with a nested `details` object: the read tool's needs `id`, the write tool's `text`.
   const withItem = (name: string, field: string) => ({

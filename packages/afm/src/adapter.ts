@@ -1079,17 +1079,25 @@ export class AfmTextAdapter extends BaseTextAdapter<
     }
   }
 
-  /** Moves a thread to a new native session holding `messages`, and ends the one it had. */
+  /**
+   * Moves a thread to a new native session holding the step's conversation (see `conversationOf`), and ends the one
+   * it had. Returns what the new session is asked: the conversation's last message, or after a tool's results
+   * `resultsReplyPrompt`. Both come from one `conversationOf`: a step that resumed a response has no prompt of its
+   * own, and a conversation held as text puts the request and the results in the prompt.
+   */
   private async renew(
     thread: Thread,
-    options: TextOptions<AfmTextModelOptions>,
-    messages: Array<NativeMessage>
+    options: TextOptions<AfmTextModelOptions>
   ) {
+    const { history, prompt } = await this.conversationOf(
+      options,
+      offeredTools(options)
+    )
     const fresh = await this.open(
       options,
       offeredTools(options),
       thread.settings,
-      messages
+      history
     )
     this.queues.delete(thread.sessionId)
     thread.queue = undefined
@@ -1099,6 +1107,7 @@ export class AfmTextAdapter extends BaseTextAdapter<
     thread.sessionId = fresh.sessionId
     thread.turn = 0
     thread.native = ""
+    return askOf(options, prompt, await this.editsTranscript())
   }
 
   /**
@@ -1566,13 +1575,8 @@ export class AfmTextAdapter extends BaseTextAdapter<
             return
           }
           thread.thought = undefined
-          await this.renew(
-            thread,
-            options,
-            (await this.conversationOf(options, offeredTools(options))).history
-          )
           await respond(
-            askOf(options, step.prompt, await this.editsTranscript()),
+            await this.renew(thread, options),
             left,
             toolCallingModeOf(options)
           )
@@ -1903,13 +1907,8 @@ export class AfmTextAdapter extends BaseTextAdapter<
           reasked += 1
           thread.thought = undefined
           thread.handed.clear()
-          await this.renew(
-            thread,
-            options,
-            (await this.conversationOf(options, offeredTools(options))).history
-          )
           queue = await respond(
-            askOf(options, step.prompt, await this.editsTranscript()),
+            await this.renew(thread, options),
             thread.forcedTokens,
             "required"
           )
