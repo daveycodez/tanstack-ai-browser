@@ -276,7 +276,7 @@ export class WrittenCallStream {
 
   private readonly supplied: ReadonlySet<string>
 
-  /** Tools that take no arguments, given an optional "" key the model may write (the AFM adapter's `keyedParameters`): their calls get `{}`. */
+  /** Tools that take no arguments, given an optional key the model may write (the AFM adapter's `keyedParameters`): their calls get `{}`. */
   private readonly keyed: ReadonlySet<string>
 
   constructor(
@@ -290,7 +290,7 @@ export class WrittenCallStream {
     this.openers = [...this.tools.keys(), "call"]
   }
 
-  /** A written call as `chat()` gets it: a tool given the "" key gets no arguments, before its schema is checked. */
+  /** A written call as `chat()` gets it: a tool given that key gets no arguments, before its schema is checked. */
   private call(name: string, value: Record<string, unknown>): WrittenCall {
     return { name, arguments: this.keyed.has(name) ? {} : value }
   }
