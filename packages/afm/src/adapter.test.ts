@@ -1327,6 +1327,55 @@ test("before iOS/macOS 27, a step that offers tools holds the calls as calls", a
   assert.equal(native.named("respond")[0].prompt, "")
 })
 
+test("before iOS/macOS 27, a step that must call a tool holds the calls and results as text, its tools offered: as calls, AFM 2 Core called natively, picked a tool by the earlier call's name, and failed with GenerationError -1", async () => {
+  for (const toolChoice of [
+    "required",
+    { type: "tool", name: "get_weather" }
+  ]) {
+    native = new FakeNative()
+    native.replies = [
+      [
+        {
+          type: "done",
+          text: '{"name":"get_weather","arguments":{"city":"Rome"}}'
+        }
+      ]
+    ]
+    const chunks = await run(afmText({ native }), {
+      tools: [weather],
+      toolChoice: toolChoice as never,
+      messages: afterOneCall
+    })
+    const end = chunks.find((c) => c.type === "TOOL_CALL_END")
+    assert.equal(end?.toolCallName, "get_weather")
+    assert.deepEqual(end?.input, { city: "Rome" })
+    const [session] = native.named("createSession")
+    assert.deepEqual(
+      (session.tools as Array<{ name: string }>).map((t) => t.name),
+      ["get_weather"]
+    )
+    assert.deepEqual(session.messages, [], "the result is the user's text")
+    const [respond] = native.named("respond")
+    assert.equal(
+      respond.prompt,
+      'thoughtseize\n\nget_weather({"city": "Paris"}): {"temperature": 21}'
+    )
+    assert.ok(respond.schema, "the answer is the call, held to its schema")
+  }
+})
+
+test("from iOS/macOS 27, a step that must call a tool holds the calls and results as they are", async () => {
+  native.answer = { ...native.answer, toolCallingModes: true }
+  await run(afmText({ native }), {
+    tools: [weather],
+    toolChoice: "required",
+    messages: afterOneCall
+  })
+  const [session] = native.named("createSession")
+  assert.equal((session.messages as Array<unknown>).length, 3)
+  assert.equal(native.named("respond")[0].prompt, "")
+})
+
 test("before iOS/macOS 27, a structured answer after tool calls holds them as text: its session offers no tools", async () => {
   native.replies = [[{ type: "done", text: '{"degrees":21}' }]]
   const result = await afmText({ native }).structuredOutput({
@@ -2461,6 +2510,46 @@ test("before iOS/macOS 27, a forced call's response that called a tool first is 
   assert.equal(end?.toolCallName, "add_to_cart")
   assert.deepEqual(end?.input, { item: "tea", quantity: 1 })
   assert.equal(second.at(-1)?.finishReason, "tool_calls")
+})
+
+test("before iOS/macOS 27, a resumed forced call the framework fails to decode is asked again with the request and the results, as text", async () => {
+  // The resumed step has no prompt of its own: the new session's prompt is the conversation's, request and result.
+  native.replies = [
+    pausedCall,
+    [
+      {
+        type: "done",
+        text: '{"name": "add_to_cart", "arguments": {"item": "tea", "quantity": 1}}'
+      }
+    ]
+  ]
+  native.resumes = [[decodingFailure]]
+  const adapter = afmText({ native })
+  await run(adapter, { tools: [weather, cart], toolChoice: "required" })
+  const second = await run(adapter, {
+    tools: [weather, cart],
+    toolChoice: "required",
+    messages: afterCall()
+  })
+  assert.equal(native.named("submitToolResult").length, 1)
+  assert.ok(!second.some((c) => c.type === "RUN_ERROR"))
+  const end = second.find((c) => c.type === "TOOL_CALL_END")
+  assert.equal(end?.toolCallName, "add_to_cart")
+  const [first, retry] = native.named("respond") as Array<{
+    sessionId: string
+    prompt: string
+    schema?: unknown
+  }>
+  assert.notEqual(retry.sessionId, first.sessionId)
+  assert.deepEqual(retry.schema, first.schema)
+  const fresh = native
+    .named("createSession")
+    .find((s) => s.sessionId === retry.sessionId)
+  assert.deepEqual(fresh?.messages, [], "the request and result are the prompt")
+  assert.equal(
+    retry.prompt,
+    'Weather in Paris?\n\nget_weather({"city":"Paris"}): Sunny'
+  )
 })
 
 test("a forced call's schema keeps each tool's own types, nested ones too: two tools' types of one name stay apart", async () => {
