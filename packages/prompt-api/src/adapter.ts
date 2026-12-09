@@ -53,6 +53,7 @@ import {
   keptNotesReply,
   REFERENCE_CONSTRAINT,
   referenceOf,
+  withToolResultsAsk,
   withWorkingNotes
 } from "./reasoning.js"
 import { RUNAWAY_WHITESPACE, tokenCap, whitespaceRun } from "./runaway.js"
@@ -1416,11 +1417,9 @@ export class PromptApiTextAdapter extends BaseTextAdapter<
         read = reads.length > 0 ? reads : undefined
         if (replied) replier = await this.clone(session, life)
       } else if (!native && options.messages.at(-1)?.role === "tool") {
-        // Tools by prompt, a step that brings a tool's results: the reply is
-        // asked for, as a thinking step's is (`withWorkingNotes`, without
-        // notes). The results are a user message, a ```tool_result fence, and
-        // without the ask Gemini Nano (Chrome) read them as the user speaking
-        // and called one tool after another, to the agent loop's cap. The ask
+        // Tools by prompt, a step that brings a tool's results: the reply, or
+        // a call for what the request hasn't done yet, is asked for
+        // (`withToolResultsAsk`). The ask
         // is a clone's, as a thinking step's is: the thread's session reads
         // the step's messages (`append`) and stays the thread's, holding no ask.
         // A session no thread keeps is the step's alone: asked itself, no clone.
@@ -1430,7 +1429,7 @@ export class PromptApiTextAdapter extends BaseTextAdapter<
             await session.append?.(step.input, signal ? { signal } : undefined)
           if (kept) kept.seen = keys
         }
-        input = withWorkingNotes(appends ? [] : step.input, "")
+        input = withToolResultsAsk(appends ? [] : step.input)
         read = appends ? [...step.input, ...input] : input
         if (kept) {
           replier = await this.clone(session, life)

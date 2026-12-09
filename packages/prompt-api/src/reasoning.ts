@@ -268,10 +268,9 @@ export function earlierNotes(
  *   with no ask at all the model searched again after a tool's result.
  *
  * The ask doesn't mention tools: ending "or required tool call", Apple's small
- * model called one to answer "Hello" (the afm adapter's reasoning.ts).
- *
- * A step without thinking asks the same, without notes, after a tool's results
- * by prompt (the adapter's `chatStream`).
+ * model called one to answer "Hello" (the afm adapter's reasoning.ts). A step
+ * without thinking that brings a tool's results asks its own
+ * (`withToolResultsAsk`).
  */
 export function withWorkingNotes(
   input: Array<LanguageModelMessage>,
@@ -283,3 +282,43 @@ export function withWorkingNotes(
     { role: "user", content: notes ? `Notes:\n${notes}\n${ask}` : ask }
   ]
 }
+
+/**
+ * The reply's prompt after a tool's results by prompt, in a step without
+ * thinking (the adapter's `chatStream`): `input` and then the ask, which the
+ * ask whether to call (`decide`) reads too. Without an ask Gemini Nano
+ * (Chrome) read the results, a ```tool_result fence in a user message, as
+ * the user speaking and called one tool after another, to the agent loop's
+ * cap. Asked "Now reply." (the notes' ask, `withWorkingNotes`), it stopped
+ * before a call the request still needed: in DeckGen with no thinking, "add
+ * a force of will then remove it" added the card and replied, never removing
+ * it, in 3 of 6.
+ *
+ * - "Now reply, or call a tool for any part of the request not done yet."
+ *   went add, call, remove, reply in all 6 there, and "what does thoughtseize
+ *   do?" looked it up once and answered in all 6. But in the tool-calling
+ *   eval (evals/tool-calling, `tools=lofi-agent`) it dropped the user's own
+ *   reply format: asked for just the temperature's number, 0 of 12 replies
+ *   were (a sentence, "…is 59°F"), against 12 of 12 asked "Now reply.". So
+ *   did "Call a tool for any part of the request not done yet, or reply."
+ *   (0 of 6) and "If any part of the request isn't done yet, call a tool for
+ *   it. Otherwise, reply." (1 of 6).
+ * - "as asked" keeps it: 15 of 16 just the number (the other called the
+ *   wrong tools), and the whole eval 48 of 52, against 46 of 52 asked "Now
+ *   reply." (Chrome 158, Dec 2026). The location-then-weather chains passed
+ *   8 of 8, and a search or the time was called once and answered, with no
+ *   call repeated.
+ *
+ * It points at what isn't done yet, not at what's needed: asked "Now reply,
+ * or call a tool for what the request still needs.", Nano looked a card up
+ * again after its lookup's result in 2 of 3 in DeckGen, one reply saying "It
+ * looks like I already looked up Thoughtseize!".
+ */
+export function withToolResultsAsk(
+  input: Array<LanguageModelMessage>
+): Array<LanguageModelMessage> {
+  return [...input, { role: "user", content: TOOL_RESULTS_ASK }]
+}
+
+const TOOL_RESULTS_ASK =
+  "Now reply as asked, or call a tool for any part of the request not done yet."
