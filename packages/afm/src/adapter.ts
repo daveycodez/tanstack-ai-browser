@@ -173,6 +173,8 @@ class EventQueue {
 type Thread = {
   sessionId: string
   settings: string
+  /** The session's tools that take no arguments and were given the "" key (see `keyedParameters`): their calls get `{}`. */
+  keyed?: ReadonlySet<string>
   /** The conversation the session holds, by message key. */
   seen: Array<string>
   turn: number
@@ -231,6 +233,126 @@ const messageKey = (m: ModelMessage) =>
         ])
       ])
     : JSON.stringify([m.role, contentText(m.content), m.toolCallId ?? null])
+
+/** A tool's arguments as the framework takes them: its input schema, `{ type: "object" }` where it gives none. */
+const parametersOf = (tool: Tool): NativeGenerationSchema =>
+  toNativeSchema(
+    tool.inputSchema ?? { type: "object", properties: {} },
+    tool.name
+  )
+
+/** Keys beside a `$ref` that declare nothing about the value: the schema's own definitions and annotations. */
+const REF_ANNOTATIONS = new Set([
+  "$ref",
+  "$defs",
+  "definitions",
+  "$schema",
+  "$id",
+  "$comment",
+  "title",
+  "description",
+  "default",
+  "examples",
+  "deprecated",
+  "readOnly",
+  "writeOnly"
+])
+
+/**
+ * A JSON Schema's root, through `$ref`s to its `$defs` (or `definitions`). Undefined where a `$ref` has anything
+ * beside it that declares more (properties, constraints): the root is then more than what it references.
+ */
+function schemaRoot(schema: unknown): unknown {
+  const isRecord = (v: unknown): v is Record<string, unknown> =>
+    typeof v === "object" && v !== null && !Array.isArray(v)
+  if (!isRecord(schema)) return schema
+  const defs = {
+    ...(isRecord(schema.definitions) ? schema.definitions : {}),
+    ...(isRecord(schema.$defs) ? schema.$defs : {})
+  }
+  let at: unknown = schema
+  for (
+    let depth = 0;
+    depth < 32 && isRecord(at) && typeof at.$ref === "string";
+    depth++
+  ) {
+    if (Object.keys(at).some((key) => !REF_ANNOTATIONS.has(key)))
+      return undefined
+    const target = /^#\/(?:\$defs|definitions)\/(.+)$/.exec(at.$ref)?.[1]
+    if (target === undefined) return undefined
+    at = defs[target]
+  }
+  return at
+}
+
+/**
+ * Whether a tool takes no arguments: its input schema (none, or its root through `$ref`s) is one of the shapes that
+ * declare none, and the framework gets it as an object with no properties. Those shapes: `type: "object"` (or no
+ * type), `properties` empty or left out, `additionalProperties: false` or left out, `required` empty or left out,
+ * and annotations. Any other keyword (`propertyNames`, `patternProperties`, `minProperties`, `anyOf`, ...) may
+ * declare an argument, so the arguments stay for the tool's schema to check.
+ */
+const takesNoArguments = (tool: Tool) => {
+  const root = schemaRoot(
+    tool.inputSchema ?? { type: "object", properties: {} }
+  )
+  if (typeof root !== "object" || root === null || Array.isArray(root))
+    return false
+  const json = root as Record<string, unknown>
+  const empty = (value: unknown) =>
+    value === undefined ||
+    (Array.isArray(value)
+      ? value.length === 0
+      : typeof value === "object" &&
+        value !== null &&
+        Object.keys(value).length === 0)
+  const known = Object.entries(json).every(([key, value]) => {
+    if (key === "type") return value === "object"
+    if (key === "properties" || key === "required") return empty(value)
+    if (key === "additionalProperties") return value === false
+    return REF_ANNOTATIONS.has(key) && key !== "$ref"
+  })
+  return known && emptyObjectOf(parametersOf(tool)) !== undefined
+}
+
+/** The object with no properties a native schema's root is, or names. */
+const emptyObjectOf = (parameters: NativeGenerationSchema) => {
+  const { root, definitions } = parameters
+  const object =
+    root.kind === "reference"
+      ? definitions.find((d) => d.kind === "object" && d.name === root.name)
+      : root
+  return object?.kind === "object" && object.properties.length === 0
+    ? object
+    : undefined
+}
+
+/**
+ * The arguments of a tool that takes none (see `takesNoArguments`), as the framework gets them before iOS/macOS 27:
+ * the object with no properties (the root, or the definition a root reference names, which stays a reference: the
+ * same type at the root too is a duplicate the framework refuses) with one optional property named "" (a string).
+ * There, AFM 2 Core writes a call to a tool whose arguments have no properties as an object it can't close
+ * (`{"}}]`), and the framework fails to decode it (iPad, 13 of 13 runs). It writes a key all the same: given a
+ * constant string it wrote `{"": "thoughtseize"}`, which that schema decodes. With the "" key, 11 of 11 calls
+ * decoded, and "Hi" called no tool (5 of 5, as without it). The call reaches chat() with `{}`.
+ */
+const keyedParameters = (tool: Tool): NativeGenerationSchema => {
+  const parameters = parametersOf(tool)
+  const object = emptyObjectOf(parameters)
+  if (!object) return parameters
+  const keyed: NativeSchema = {
+    ...object,
+    properties: [{ name: "", optional: true, schema: { kind: "string" } }]
+  }
+  return parameters.root.kind === "reference"
+    ? {
+        ...parameters,
+        definitions: parameters.definitions.map((d) =>
+          d === object ? keyed : d
+        )
+      }
+    : { ...parameters, root: keyed }
+}
 
 function offeredTools(
   options: TextOptions<AfmTextModelOptions>
@@ -881,16 +1003,24 @@ export class AfmTextAdapter extends BaseTextAdapter<
     }
     const instructions = instructionsOf(options)
     const since = this.destroyed
+    // Before iOS/macOS 27, a tool that takes no arguments gets the "" key (see `keyedParameters`).
+    const keys =
+      tools.some(takesNoArguments) && !(await this.forcesCalls())
+        ? new Set(tools.filter(takesNoArguments).map((tool) => tool.name))
+        : undefined
+    if (keys) thread.keyed = keys
+    // A request stopped, or an adapter destroyed, while the native side was asked what it can do makes no session.
+    signalOf(options)?.throwIfAborted()
+    this.alive(since)
     await this.native.createSession({
       sessionId: thread.sessionId,
       ...(instructions && { instructions }),
       tools: tools.map((tool) => ({
         name: tool.name,
         description: tool.description ?? "",
-        parameters: toNativeSchema(
-          tool.inputSchema ?? { type: "object", properties: {} },
-          tool.name
-        )
+        parameters: keys?.has(tool.name)
+          ? keyedParameters(tool)
+          : parametersOf(tool)
       })),
       messages,
       ...(this.guardrailsOf(options) && {
@@ -1515,7 +1645,11 @@ export class AfmTextAdapter extends BaseTextAdapter<
       const start = thread.native.length
       const stream =
         writing.length > 0
-          ? new WrittenCallStream(writing, suppliedTokens(options))
+          ? new WrittenCallStream(
+              writing,
+              suppliedTokens(options),
+              thread.keyed
+            )
           : undefined
       const own = () => thread.native.slice(start)
       // A turn header the reply writes ends it there (turn-boundary.ts): the turn the model makes up after it,
@@ -1617,6 +1751,10 @@ export class AfmTextAdapter extends BaseTextAdapter<
               notes: [notes]
             })
           const calls = event.calls.map((call, index) => {
+            // A tool that takes no arguments, given the "" key: its call gets none. The session holds the call as
+            // the model wrote it, and is resumed (the key isn't an argument the tool reads).
+            if (thread.keyed?.has(call.name))
+              return { ...call, arguments: "{}" }
             const args = repairs?.[index] ?? call.arguments
             if (args === call.arguments) return call
             thread.repaired.set(call.id, args)

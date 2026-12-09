@@ -1404,6 +1404,276 @@ test("a structured answer stopped while the native side is asked what it can do 
   assert.equal(native.named("respond").length, 0)
 })
 
+const lookup = {
+  name: "lookupCards",
+  description: "lookupCards",
+  inputSchema: { type: "object", properties: {} }
+}
+const keyed = {
+  root: {
+    kind: "object",
+    name: "lookupCards",
+    properties: [{ name: "", optional: true, schema: { kind: "string" } }]
+  },
+  definitions: []
+}
+
+test('before iOS/macOS 27, a tool that takes no arguments gets an optional "" key, and its call reaches chat() with none: with no key, AFM 2 Core\'s calls failed to decode', async () => {
+  native.replies = [
+    [
+      {
+        type: "toolCalls",
+        calls: [
+          {
+            id: "call_1",
+            name: "lookupCards",
+            arguments: '{"": "thoughtseize"}'
+          }
+        ]
+      }
+    ]
+  ]
+  native.resumes = [[{ type: "done", text: "It makes a player discard." }]]
+  const adapter = afmText({ native })
+  const first = await run(adapter, {
+    tools: [lookup, weather],
+    messages: [user("what does thoughtseize do?")]
+  })
+  const [session] = native.named("createSession")
+  const tools = session.tools as Array<Record<string, unknown>>
+  assert.deepEqual(tools[0].parameters, keyed)
+  assert.deepEqual(
+    (tools[1].parameters as { root: { properties: Array<unknown> } }).root
+      .properties.length,
+    1,
+    "a tool with arguments is as it was"
+  )
+  const end = first.find((c) => c.type === "TOOL_CALL_END")
+  assert.equal(end?.args, "{}")
+  assert.deepEqual(end?.input, {})
+
+  // The step with the result resumes the response that made the call.
+  const second = await run(adapter, {
+    tools: [lookup, weather],
+    messages: [
+      user("what does thoughtseize do?"),
+      {
+        role: "assistant",
+        content: "",
+        toolCalls: [
+          {
+            id: "call_1",
+            type: "function",
+            function: { name: "lookupCards", arguments: "{}" }
+          }
+        ]
+      },
+      { role: "tool", toolCallId: "call_1", content: "Discard." }
+    ]
+  })
+  assert.equal(textIn(second), "It makes a player discard.")
+  assert.equal(native.named("createSession").length, 1)
+  assert.equal(native.named("submitToolResult").length, 1)
+})
+
+test("from iOS/macOS 27, a tool that takes no arguments is sent as it is, and its call's arguments pass through", async () => {
+  native.answer = { ...native.answer, toolCallingModes: true }
+  native.replies = [
+    [
+      {
+        type: "toolCalls",
+        calls: [{ id: "c", name: "lookupCards", arguments: "{}" }]
+      }
+    ]
+  ]
+  const chunks = await run(afmText({ native }), { tools: [lookup] })
+  const [session] = native.named("createSession")
+  assert.deepEqual(
+    (session.tools as Array<Record<string, unknown>>)[0].parameters,
+    {
+      root: { kind: "object", name: "lookupCards", properties: [] },
+      definitions: []
+    }
+  )
+  assert.equal(chunks.find((c) => c.type === "TOOL_CALL_END")?.args, "{}")
+})
+
+test('before iOS/macOS 27, a call to a tool given the "" key that the reply writes out as text gets no arguments too, with its schema open or closed', async () => {
+  for (const inputSchema of [
+    { type: "object", properties: {} },
+    { type: "object", properties: {}, additionalProperties: false }
+  ]) {
+    native = new FakeNative()
+    const text = 'lookupCards{"":<ctrl46>Thoughtseize<ctrl46>}'
+    native.replies = [
+      [
+        { type: "delta", text },
+        { type: "done", text }
+      ]
+    ]
+    const chunks = await run(afmText({ native }), {
+      tools: [{ ...lookup, inputSchema }]
+    })
+    const end = chunks.find((c) => c.type === "TOOL_CALL_END")
+    assert.equal(end?.toolCallName, "lookupCards", JSON.stringify(inputSchema))
+    assert.deepEqual(end?.input, {})
+    assert.equal(textIn(chunks), "")
+  }
+})
+
+test('a tool whose schema declares keys of its own (additionalProperties, patternProperties) takes arguments: it gets no "" key, and its call\'s arguments stay', async () => {
+  for (const inputSchema of [
+    { type: "object", additionalProperties: { type: "string" } },
+    { type: "object", additionalProperties: true },
+    { type: "object", patternProperties: { "^x": { type: "string" } } }
+  ]) {
+    native = new FakeNative()
+    native.replies = [
+      [
+        {
+          type: "toolCalls",
+          calls: [
+            { id: "c", name: "lookupCards", arguments: '{"":"Thoughtseize"}' }
+          ]
+        }
+      ]
+    ]
+    const chunks = await run(afmText({ native }), {
+      tools: [{ ...lookup, inputSchema }]
+    })
+    const [session] = native.named("createSession")
+    const parameters = (session.tools as Array<Record<string, unknown>>)[0]
+      .parameters as { root: { properties: Array<unknown> } }
+    assert.deepEqual(
+      parameters.root.properties,
+      [],
+      JSON.stringify(inputSchema)
+    )
+    assert.deepEqual(chunks.find((c) => c.type === "TOOL_CALL_END")?.input, {
+      "": "Thoughtseize"
+    })
+  }
+})
+
+test('before iOS/macOS 27, a tool whose schema is a $ref to an object with no properties keeps the reference, and its definition gets the "" key', async () => {
+  await run(afmText({ native }), {
+    tools: [
+      {
+        ...lookup,
+        inputSchema: {
+          $ref: "#/$defs/Empty",
+          $defs: { Empty: { type: "object", properties: {} } }
+        }
+      }
+    ]
+  })
+  const [session] = native.named("createSession")
+  assert.deepEqual(
+    (session.tools as Array<Record<string, unknown>>)[0].parameters,
+    {
+      root: { kind: "reference", name: "Empty" },
+      definitions: [
+        {
+          kind: "object",
+          name: "Empty",
+          properties: [{ name: "", optional: true, schema: { kind: "string" } }]
+        }
+      ]
+    }
+  )
+})
+
+test('a $ref with a property beside it takes arguments: no "" key, and its calls\' arguments stay, made or written out', async () => {
+  const inputSchema = {
+    $ref: "#/$defs/Empty",
+    $defs: { Empty: { type: "object", properties: {} } },
+    properties: { board: { type: "string" } }
+  }
+  const native1 = new FakeNative()
+  native1.replies = [
+    [
+      {
+        type: "toolCalls",
+        calls: [
+          { id: "c", name: "lookupCards", arguments: '{"board":"sideboard"}' }
+        ]
+      }
+    ]
+  ]
+  const made = await run(afmText({ native: native1 }), {
+    tools: [{ ...lookup, inputSchema }]
+  })
+  assert.deepEqual(made.find((c) => c.type === "TOOL_CALL_END")?.input, {
+    board: "sideboard"
+  })
+  const parameters = (
+    native1.named("createSession")[0].tools as Array<Record<string, unknown>>
+  )[0].parameters as { definitions: Array<{ properties: Array<unknown> }> }
+  assert.deepEqual(parameters.definitions[0]?.properties ?? [], [])
+
+  const native2 = new FakeNative()
+  const text = 'lookupCards{"board":<ctrl46>sideboard<ctrl46>}'
+  native2.replies = [
+    [
+      { type: "delta", text },
+      { type: "done", text }
+    ]
+  ]
+  const written = await run(afmText({ native: native2 }), {
+    tools: [{ ...lookup, inputSchema }]
+  })
+  assert.deepEqual(written.find((c) => c.type === "TOOL_CALL_END")?.input, {
+    board: "sideboard"
+  })
+})
+
+test("a schema with keywords beyond the no-argument shapes (propertyNames, required without properties) takes arguments: a written call keeps them for its schema to check", async () => {
+  for (const inputSchema of [
+    { type: "object", propertyNames: { enum: ["board"] } },
+    { type: "object", required: ["board"] }
+  ]) {
+    native = new FakeNative()
+    const text = 'lookupCards{"board":<ctrl46>sideboard<ctrl46>}'
+    native.replies = [
+      [
+        { type: "delta", text },
+        { type: "done", text }
+      ]
+    ]
+    const chunks = await run(afmText({ native }), {
+      tools: [{ ...lookup, inputSchema }]
+    })
+    const end = chunks.find((c) => c.type === "TOOL_CALL_END")
+    assert.deepEqual(
+      end?.input,
+      { board: "sideboard" },
+      JSON.stringify(inputSchema)
+    )
+    assert.equal(textIn(chunks), "")
+  }
+})
+
+test("a request stopped while the native side is asked about a tool that takes no arguments makes no session", async () => {
+  const abortController = new AbortController()
+  const availability = native.availability.bind(native)
+  native.availability = async (options) => {
+    abortController.abort()
+    return availability(options)
+  }
+  const chunks = await run(afmText({ native }), {
+    tools: [lookup],
+    abortController
+  })
+  assert.equal(chunks.at(-1)?.type, "RUN_ERROR")
+  assert.equal(native.named("createSession").length, 0)
+  assert.equal(native.named("respond").length, 0)
+})
+
+test("a session whose tools all take arguments doesn't ask the native side what it can do for them", async () => {
+  await run(afmText({ native }), { tools: [weather] })
+  assert.equal(native.named("availability").length, 0)
+})
+
 test("availability: available, downloading while the model isn't ready, else unavailable", async () => {
   const adapter = afmText({ native })
   assert.equal(await adapter.availability(), "available")
