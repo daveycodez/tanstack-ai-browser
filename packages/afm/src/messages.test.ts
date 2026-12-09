@@ -77,6 +77,34 @@ test("a result is written with the call it answers, matched by toolCallId; one w
   ])
 })
 
+test("a call id used again in a later turn: each result answers the call with that id before it", () => {
+  const weather = (city: string): ModelMessage => ({
+    role: "assistant",
+    content: null,
+    toolCalls: [
+      {
+        id: "c0",
+        type: "function",
+        function: { name: "get_weather", arguments: `{"city":"${city}"}` }
+      }
+    ]
+  })
+  const messages: Array<ModelMessage> = [
+    { role: "user", content: "Paris?" },
+    weather("Paris"),
+    { role: "tool", toolCallId: "c0", content: "21" },
+    { role: "assistant", content: "21 degrees." },
+    { role: "user", content: "Rome?" },
+    weather("Rome"),
+    { role: "tool", toolCallId: "c0", content: "25" }
+  ]
+  assert.deepEqual(withToolsAsText(messages), [
+    { role: "user", content: 'Paris?\n\nget_weather({"city":"Paris"}): 21' },
+    { role: "assistant", content: "21 degrees." },
+    { role: "user", content: 'Rome?\n\nget_weather({"city":"Rome"}): 25' }
+  ])
+})
+
 test("a conversation with no tool calls is the same", () => {
   const messages: Array<ModelMessage> = [
     { role: "user", content: "Hi" },

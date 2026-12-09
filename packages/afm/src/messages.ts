@@ -68,16 +68,16 @@ export function toNativeMessages(
 export function withToolsAsText(
   messages: ReadonlyArray<ModelMessage>
 ): Array<ModelMessage> {
+  // The calls made so far: a result answers the latest call with its id before it (ids can be used again in a later turn).
   const calls = new Map<string, { name: string; arguments: string }>()
-  for (const m of messages)
+  const out: Array<ModelMessage> = []
+  for (const m of messages) {
     if (m.role === "assistant")
       for (const call of m.toolCalls ?? [])
         calls.set(call.id, {
           name: call.function.name,
           arguments: call.function.arguments || "{}"
         })
-  const out: Array<ModelMessage> = []
-  for (const m of messages) {
     let text = contentText(m.content)
     if (m.role === "tool") {
       const call = m.toolCallId ? calls.get(m.toolCallId) : undefined
