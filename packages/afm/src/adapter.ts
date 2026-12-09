@@ -241,7 +241,27 @@ const parametersOf = (tool: Tool): NativeGenerationSchema =>
     tool.name
   )
 
-/** A JSON Schema's root, through `$ref`s to its `$defs` (or `definitions`). */
+/** Keys beside a `$ref` that declare nothing about the value: the schema's own definitions and annotations. */
+const REF_ANNOTATIONS = new Set([
+  "$ref",
+  "$defs",
+  "definitions",
+  "$schema",
+  "$id",
+  "$comment",
+  "title",
+  "description",
+  "default",
+  "examples",
+  "deprecated",
+  "readOnly",
+  "writeOnly"
+])
+
+/**
+ * A JSON Schema's root, through `$ref`s to its `$defs` (or `definitions`). Undefined where a `$ref` has anything
+ * beside it that declares more (properties, constraints): the root is then more than what it references.
+ */
 function schemaRoot(schema: unknown): unknown {
   const isRecord = (v: unknown): v is Record<string, unknown> =>
     typeof v === "object" && v !== null && !Array.isArray(v)
@@ -256,8 +276,10 @@ function schemaRoot(schema: unknown): unknown {
     depth < 32 && isRecord(at) && typeof at.$ref === "string";
     depth++
   ) {
+    if (Object.keys(at).some((key) => !REF_ANNOTATIONS.has(key)))
+      return undefined
     const target = /^#\/(?:\$defs|definitions)\/(.+)$/.exec(at.$ref)?.[1]
-    if (target === undefined) return at
+    if (target === undefined) return undefined
     at = defs[target]
   }
   return at
@@ -306,24 +328,29 @@ const emptyObjectOf = (parameters: NativeGenerationSchema) => {
 
 /**
  * The arguments of a tool that takes none (see `takesNoArguments`), as the framework gets them before iOS/macOS 27:
- * an object with one optional property named "" (a string), in place of the root. There, AFM 2 Core writes a call to
- * a tool whose arguments have no properties as an object it can't close (`{"}}]`), and the framework fails to decode
- * it (iPad, 13 of 13 runs). It writes a key all the same: given a constant string it wrote `{"": "thoughtseize"}`,
- * which that schema decodes. With the "" key, 11 of 11 calls decoded, and "Hi" called no tool (5 of 5, as without
- * it). The call reaches chat() with `{}`.
+ * the object with no properties (the root, or the definition a root reference names, which stays a reference: the
+ * same type at the root too is a duplicate the framework refuses) with one optional property named "" (a string).
+ * There, AFM 2 Core writes a call to a tool whose arguments have no properties as an object it can't close
+ * (`{"}}]`), and the framework fails to decode it (iPad, 13 of 13 runs). It writes a key all the same: given a
+ * constant string it wrote `{"": "thoughtseize"}`, which that schema decodes. With the "" key, 11 of 11 calls
+ * decoded, and "Hi" called no tool (5 of 5, as without it). The call reaches chat() with `{}`.
  */
 const keyedParameters = (tool: Tool): NativeGenerationSchema => {
   const parameters = parametersOf(tool)
   const object = emptyObjectOf(parameters)
-  return object
+  if (!object) return parameters
+  const keyed: NativeSchema = {
+    ...object,
+    properties: [{ name: "", optional: true, schema: { kind: "string" } }]
+  }
+  return parameters.root.kind === "reference"
     ? {
         ...parameters,
-        root: {
-          ...object,
-          properties: [{ name: "", optional: true, schema: { kind: "string" } }]
-        }
+        definitions: parameters.definitions.map((d) =>
+          d === object ? keyed : d
+        )
       }
-    : parameters
+    : { ...parameters, root: keyed }
 }
 
 function offeredTools(

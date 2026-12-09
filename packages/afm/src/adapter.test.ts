@@ -1555,7 +1555,7 @@ test('a tool whose schema declares keys of its own (additionalProperties, patter
   }
 })
 
-test('before iOS/macOS 27, a tool whose schema is a $ref to an object with no properties gets the "" key at its root', async () => {
+test('before iOS/macOS 27, a tool whose schema is a $ref to an object with no properties keeps the reference, and its definition gets the "" key', async () => {
   await run(afmText({ native }), {
     tools: [
       {
@@ -1568,12 +1568,62 @@ test('before iOS/macOS 27, a tool whose schema is a $ref to an object with no pr
     ]
   })
   const [session] = native.named("createSession")
-  const parameters = (session.tools as Array<Record<string, unknown>>)[0]
-    .parameters as { root: unknown }
-  assert.deepEqual(parameters.root, {
-    kind: "object",
-    name: "Empty",
-    properties: [{ name: "", optional: true, schema: { kind: "string" } }]
+  assert.deepEqual(
+    (session.tools as Array<Record<string, unknown>>)[0].parameters,
+    {
+      root: { kind: "reference", name: "Empty" },
+      definitions: [
+        {
+          kind: "object",
+          name: "Empty",
+          properties: [{ name: "", optional: true, schema: { kind: "string" } }]
+        }
+      ]
+    }
+  )
+})
+
+test('a $ref with a property beside it takes arguments: no "" key, and its calls\' arguments stay, made or written out', async () => {
+  const inputSchema = {
+    $ref: "#/$defs/Empty",
+    $defs: { Empty: { type: "object", properties: {} } },
+    properties: { board: { type: "string" } }
+  }
+  const native1 = new FakeNative()
+  native1.replies = [
+    [
+      {
+        type: "toolCalls",
+        calls: [
+          { id: "c", name: "lookupCards", arguments: '{"board":"sideboard"}' }
+        ]
+      }
+    ]
+  ]
+  const made = await run(afmText({ native: native1 }), {
+    tools: [{ ...lookup, inputSchema }]
+  })
+  assert.deepEqual(made.find((c) => c.type === "TOOL_CALL_END")?.input, {
+    board: "sideboard"
+  })
+  const parameters = (
+    native1.named("createSession")[0].tools as Array<Record<string, unknown>>
+  )[0].parameters as { definitions: Array<{ properties: Array<unknown> }> }
+  assert.deepEqual(parameters.definitions[0]?.properties ?? [], [])
+
+  const native2 = new FakeNative()
+  const text = 'lookupCards{"board":<ctrl46>sideboard<ctrl46>}'
+  native2.replies = [
+    [
+      { type: "delta", text },
+      { type: "done", text }
+    ]
+  ]
+  const written = await run(afmText({ native: native2 }), {
+    tools: [{ ...lookup, inputSchema }]
+  })
+  assert.deepEqual(written.find((c) => c.type === "TOOL_CALL_END")?.input, {
+    board: "sideboard"
   })
 })
 
