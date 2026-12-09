@@ -173,6 +173,8 @@ class EventQueue {
 type Thread = {
   sessionId: string
   settings: string
+  /** The session's tools that take no arguments and were given the "" key (see `keyedParameters`): their calls get `{}`. */
+  keyed?: ReadonlySet<string>
   /** The conversation the session holds, by message key. */
   seen: Array<string>
   turn: number
@@ -231,6 +233,40 @@ const messageKey = (m: ModelMessage) =>
         ])
       ])
     : JSON.stringify([m.role, contentText(m.content), m.toolCallId ?? null])
+
+/** A tool's arguments as the framework takes them: its input schema, `{ type: "object" }` where it gives none. */
+const parametersOf = (tool: Tool): NativeGenerationSchema =>
+  toNativeSchema(
+    tool.inputSchema ?? { type: "object", properties: {} },
+    tool.name
+  )
+
+/** Whether a tool's arguments are an object with no properties: a tool that takes no arguments. */
+const takesNoArguments = (tool: Tool) => {
+  const { root } = parametersOf(tool)
+  return root.kind === "object" && root.properties.length === 0
+}
+
+/**
+ * The arguments of a tool that takes none, as the framework gets them before iOS/macOS 27: an object with one
+ * optional property named "" (a string). There, AFM 2 Core writes a call to a tool whose arguments have no properties
+ * as an object it can't close (`{"}}]`), and the framework fails to decode it (iPad, 13 of 13 runs). It writes a key
+ * all the same: given a constant string it wrote `{"": "thoughtseize"}`, which that schema decodes. With the "" key,
+ * 11 of 11 calls decoded, and "Hi" called no tool (5 of 5, as without it). The call reaches chat() with `{}`.
+ */
+const keyedParameters = (tool: Tool): NativeGenerationSchema => {
+  const parameters = parametersOf(tool)
+  const { root } = parameters
+  return root.kind === "object" && root.properties.length === 0
+    ? {
+        ...parameters,
+        root: {
+          ...root,
+          properties: [{ name: "", optional: true, schema: { kind: "string" } }]
+        }
+      }
+    : parameters
+}
 
 function offeredTools(
   options: TextOptions<AfmTextModelOptions>
@@ -881,16 +917,21 @@ export class AfmTextAdapter extends BaseTextAdapter<
     }
     const instructions = instructionsOf(options)
     const since = this.destroyed
+    // Before iOS/macOS 27, a tool that takes no arguments gets the "" key (see `keyedParameters`).
+    const keys =
+      tools.some(takesNoArguments) && !(await this.forcesCalls())
+        ? new Set(tools.filter(takesNoArguments).map((tool) => tool.name))
+        : undefined
+    if (keys) thread.keyed = keys
     await this.native.createSession({
       sessionId: thread.sessionId,
       ...(instructions && { instructions }),
       tools: tools.map((tool) => ({
         name: tool.name,
         description: tool.description ?? "",
-        parameters: toNativeSchema(
-          tool.inputSchema ?? { type: "object", properties: {} },
-          tool.name
-        )
+        parameters: keys?.has(tool.name)
+          ? keyedParameters(tool)
+          : parametersOf(tool)
       })),
       messages,
       ...(this.guardrailsOf(options) && {
@@ -1617,6 +1658,10 @@ export class AfmTextAdapter extends BaseTextAdapter<
               notes: [notes]
             })
           const calls = event.calls.map((call, index) => {
+            // A tool that takes no arguments, given the "" key: its call gets none. The session holds the call as
+            // the model wrote it, and is resumed (the key isn't an argument the tool reads).
+            if (thread.keyed?.has(call.name))
+              return { ...call, arguments: "{}" }
             const args = repairs?.[index] ?? call.arguments
             if (args === call.arguments) return call
             thread.repaired.set(call.id, args)
