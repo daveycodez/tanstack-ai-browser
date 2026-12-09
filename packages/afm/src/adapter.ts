@@ -1925,6 +1925,9 @@ export class AfmTextAdapter extends BaseTextAdapter<
       chatOptions,
       []
     )
+    // A request stopped while the native side was asked what it can do starts no session.
+    signal?.throwIfAborted()
+    this.alive(since)
     const thread = await this.open(chatOptions, [], "", earlier)
     try {
       const { temperature, maximumResponseTokens: max } =
@@ -1938,6 +1941,8 @@ export class AfmTextAdapter extends BaseTextAdapter<
         tokens: number | undefined,
         schema?: ReturnType<typeof toNativeSchema>
       ) => {
+        // A request stopped while its session was set up starts no response.
+        signal?.throwIfAborted()
         this.alive(since)
         const queue = new EventQueue()
         thread.turn += 1

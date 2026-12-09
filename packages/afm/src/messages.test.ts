@@ -33,7 +33,46 @@ test("tool calls and results as text: results are the user's text, joined to the
     { role: "assistant", content: "Checking." },
     {
       role: "user",
-      content: '{"city":"Paris","c":21}\n\n{"city":"Rome","c":25}\n\n10:00'
+      content:
+        'get_weather({}): {"city":"Paris","c":21}\n\nget_weather({}): {"city":"Rome","c":25}\n\nget_time({}): 10:00'
+    }
+  ])
+})
+
+test("a result is written with the call it answers, matched by toolCallId; one with no call found keeps its own name, or stays as it is", () => {
+  const messages: Array<ModelMessage> = [
+    { role: "user", content: "Paris or Rome?" },
+    {
+      role: "assistant",
+      content: null,
+      toolCalls: [
+        {
+          id: "r",
+          type: "function",
+          function: { name: "get_weather", arguments: '{"city":"Rome"}' }
+        },
+        {
+          id: "p",
+          type: "function",
+          function: { name: "get_weather", arguments: '{"city":"Paris"}' }
+        }
+      ]
+    },
+    { role: "tool", toolCallId: "p", content: "21" },
+    { role: "tool", toolCallId: "r", content: "25" },
+    {
+      role: "tool",
+      toolCallId: "x",
+      name: "get_time",
+      content: "10:00"
+    } as ModelMessage,
+    { role: "tool", toolCallId: "y", content: "?" }
+  ]
+  assert.deepEqual(withToolsAsText(messages), [
+    {
+      role: "user",
+      content:
+        'Paris or Rome?\n\nget_weather({"city":"Paris"}): 21\n\nget_weather({"city":"Rome"}): 25\n\nget_time({}): 10:00\n\n?'
     }
   ])
 })

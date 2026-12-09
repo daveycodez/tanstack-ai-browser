@@ -1264,7 +1264,7 @@ test("before iOS/macOS 27, a step that offers no tools holds the conversation's 
   assert.deepEqual(session.messages, [], "the result is the user's text")
   assert.equal(
     native.named("respond")[0].prompt,
-    'thoughtseize\n\n{"temperature": 21}'
+    'thoughtseize\n\nget_weather({"city": "Paris"}): {"temperature": 21}'
   )
 })
 
@@ -1282,7 +1282,10 @@ test("before iOS/macOS 27, toolChoice none with tools present is a session with 
   const [session] = native.named("createSession")
   assert.deepEqual(session.tools, [])
   assert.deepEqual(session.messages, [
-    { role: "user", text: 'thoughtseize\n\n{"temperature": 21}' },
+    {
+      role: "user",
+      text: 'thoughtseize\n\nget_weather({"city": "Paris"}): {"temperature": 21}'
+    },
     { role: "assistant", text: "It is 21 degrees." }
   ])
   assert.equal(native.named("respond")[0].prompt, "And tomorrow?")
@@ -1338,8 +1341,67 @@ test("before iOS/macOS 27, a structured answer after tool calls holds them as te
   assert.deepEqual(native.named("createSession")[0].messages, [])
   assert.equal(
     native.named("respond")[0].prompt,
-    'thoughtseize\n\n{"temperature": 21}'
+    'thoughtseize\n\nget_weather({"city": "Paris"}): {"temperature": 21}'
   )
+})
+
+test("before iOS/macOS 27, results of the same tool keep the arguments they answer: swapped calls are different prompts", async () => {
+  const asked = async (first: string, second: string) => {
+    native = new FakeNative()
+    await run(afmText({ native }), {
+      tools: [],
+      messages: [
+        user("Which city is warmer, Paris or Rome?"),
+        {
+          role: "assistant",
+          content: null,
+          toolCalls: [
+            {
+              id: "a",
+              type: "function",
+              function: {
+                name: "get_weather",
+                arguments: `{"city":"${first}"}`
+              }
+            },
+            {
+              id: "b",
+              type: "function",
+              function: {
+                name: "get_weather",
+                arguments: `{"city":"${second}"}`
+              }
+            }
+          ]
+        },
+        { role: "tool", toolCallId: "a", content: "21" },
+        { role: "tool", toolCallId: "b", content: "25" }
+      ]
+    })
+    return native.named("respond")[0].prompt
+  }
+  assert.equal(
+    await asked("Paris", "Rome"),
+    'Which city is warmer, Paris or Rome?\n\nget_weather({"city":"Paris"}): 21\n\nget_weather({"city":"Rome"}): 25'
+  )
+  assert.notEqual(await asked("Paris", "Rome"), await asked("Rome", "Paris"))
+})
+
+test("a structured answer stopped while the native side is asked what it can do starts no session and no response", async () => {
+  const abortController = new AbortController()
+  const availability = native.availability.bind(native)
+  native.availability = async (options) => {
+    abortController.abort()
+    return availability(options)
+  }
+  await assert.rejects(
+    afmText({ native }).structuredOutput({
+      chatOptions: chatOptions({ messages: afterOneCall, abortController }),
+      outputSchema: { type: "object", properties: {} }
+    } as never)
+  )
+  assert.equal(native.named("createSession").length, 0)
+  assert.equal(native.named("respond").length, 0)
 })
 
 test("availability: available, downloading while the model isn't ready, else unavailable", async () => {
