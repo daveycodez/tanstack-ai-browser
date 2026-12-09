@@ -1,3 +1,15 @@
+## 0.3.24 (2026-12-09)
+
+### 🩹 Fixes
+
+- **prompt-api:** give only the call decision its ask after a tool's results ([de496dd](https://github.com/daveycodez/tanstack-ai-browser/commit/de496dd))
+- **prompt-api:** ask for a call after a tool's results only when tools are offered ([de329b6](https://github.com/daveycodez/tanstack-ai-browser/commit/de329b6))
+- **prompt-api:** ask for a call for what isn't done yet after a tool's results ([f2bb2f0](https://github.com/daveycodez/tanstack-ai-browser/commit/f2bb2f0))
+
+### ❤️ Thank You
+
+- daveycodez
+
 ## 0.3.23 (2026-12-09)
 
 This was a version bump only for prompt-api to align it with other projects, there were no code changes.
