@@ -1,3 +1,14 @@
+## 0.3.19 (2026-12-09)
+
+### 🩹 Fixes
+
+- **prompt-api:** close only a required call's own last brace ([82f0ee1](https://github.com/daveycodez/tanstack-ai-browser/commit/82f0ee1))
+- **prompt-api:** close a required call Gemini Nano leaves one bracket short ([cceeaee](https://github.com/daveycodez/tanstack-ai-browser/commit/cceeaee))
+
+### ❤️ Thank You
+
+- daveycodez
+
 ## 0.3.18 (2026-12-08)
 
 ### 🩹 Fixes
