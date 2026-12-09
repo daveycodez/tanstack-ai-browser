@@ -41,7 +41,7 @@ import {
   controlTokensIn,
   withoutControlTokens
 } from "./control-tokens.js"
-import { contentText, toNativeMessages } from "./messages.js"
+import { contentText, toNativeMessages, withToolsAsText } from "./messages.js"
 import { AFM_MODEL_REASONING } from "./model-meta.js"
 import type { AfmChatModel, AfmModelReasoningByName } from "./model-meta.js"
 import { Afm } from "./native.js"
@@ -907,6 +907,32 @@ export class AfmTextAdapter extends BaseTextAdapter<
     return thread
   }
 
+  /**
+   * What a new session for the step holds, and the prompt it's sent: the conversation before its last user message,
+   * and that message. A session that offers no tools, where the framework can't keep the model from calling one
+   * (before iOS/macOS 27), holds the conversation's tool calls and results as text (see `withToolsAsText`); from
+   * iOS/macOS 27 it holds them as they are.
+   */
+  private async conversationOf(
+    options: TextOptions<AfmTextModelOptions>,
+    tools: ReadonlyArray<Tool>
+  ) {
+    const messages =
+      tools.length === 0 &&
+      options.messages.some(
+        (m) => m.role === "tool" || (m.toolCalls?.length ?? 0) > 0
+      ) &&
+      !(await this.forcesCalls())
+        ? withToolsAsText(options.messages)
+        : options.messages
+    const last = messages.at(-1)
+    const prompted = last?.role === "user"
+    return {
+      history: toNativeMessages(prompted ? messages.slice(0, -1) : messages),
+      prompt: prompted ? contentText(last.content) : ""
+    }
+  }
+
   /** Moves a thread to a new native session holding `messages`, and ends the one it had. */
   private async renew(
     thread: Thread,
@@ -1020,13 +1046,12 @@ export class AfmTextAdapter extends BaseTextAdapter<
       if (this.threads.get(key) === held) this.threads.delete(key)
       if (this.paused.get(key) === held) this.paused.delete(key)
     }
-    const prompted = last?.role === "user"
-    const before = prompted ? options.messages.slice(0, -1) : options.messages
+    const conversation = await this.conversationOf(options, tools)
     const thread = await this.open(
       options,
       tools,
       settings,
-      toNativeMessages(before)
+      conversation.history
     )
     // Let go by destroyThread() since the step began: not kept.
     const kept = retain && !active.released && !this.threads.get(key)?.busy
@@ -1036,7 +1061,7 @@ export class AfmTextAdapter extends BaseTextAdapter<
       thread,
       kept,
       keys,
-      prompt: prompted ? contentText(last.content) : ""
+      prompt: conversation.prompt
     }
   }
 
@@ -1398,11 +1423,7 @@ export class AfmTextAdapter extends BaseTextAdapter<
           await this.renew(
             thread,
             options,
-            toNativeMessages(
-              options.messages.at(-1)?.role === "user"
-                ? options.messages.slice(0, -1)
-                : options.messages
-            )
+            (await this.conversationOf(options, offeredTools(options))).history
           )
           await respond(
             askOf(options, step.prompt, await this.editsTranscript()),
@@ -1731,11 +1752,7 @@ export class AfmTextAdapter extends BaseTextAdapter<
           await this.renew(
             thread,
             options,
-            toNativeMessages(
-              options.messages.at(-1)?.role === "user"
-                ? options.messages.slice(0, -1)
-                : options.messages
-            )
+            (await this.conversationOf(options, offeredTools(options))).history
           )
           queue = await respond(
             askOf(options, step.prompt, await this.editsTranscript()),
@@ -1903,13 +1920,11 @@ export class AfmTextAdapter extends BaseTextAdapter<
     this.alive(since)
     await this.listen()
     const model = this.model
-    const last = chatOptions.messages.at(-1)
-    const prompted = last?.role === "user"
-    const before = prompted
-      ? chatOptions.messages.slice(0, -1)
-      : chatOptions.messages
-    const message = prompted ? contentText(last.content) : ""
-    const earlier = toNativeMessages(before)
+    // A structured answer's session offers no tools.
+    const { history: earlier, prompt: message } = await this.conversationOf(
+      chatOptions,
+      []
+    )
     const thread = await this.open(chatOptions, [], "", earlier)
     try {
       const { temperature, maximumResponseTokens: max } =

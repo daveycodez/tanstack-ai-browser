@@ -50,3 +50,35 @@ export function toNativeMessages(
     return { role: "user", text: contentText(m.content) }
   })
 }
+
+/**
+ * The messages with their tool calls and results as text, for a session that
+ * offers no tools where the framework can't keep the model from calling one
+ * (before iOS/macOS 27): each result is the user's text, a call with no text
+ * of its own goes, and user texts that meet are one message. A tool call in a
+ * session with no tools to call is one AFM 2 Core continues with a call of its
+ * own: it answers "null" (iPad, 17 of 18 runs; the same content as text, 6 of 6
+ * answers), or the framework fails to decode the call.
+ */
+export function withToolsAsText(
+  messages: ReadonlyArray<ModelMessage>
+): Array<ModelMessage> {
+  const out: Array<ModelMessage> = []
+  for (const m of messages) {
+    const text = contentText(m.content)
+    if (m.role === "tool" || m.role === "user") {
+      const prev = out.at(-1)
+      if (prev?.role === "user") {
+        out[out.length - 1] = {
+          role: "user",
+          content: [contentText(prev.content), text]
+            .filter(Boolean)
+            .join("\n\n")
+        }
+      } else out.push({ role: "user", content: text })
+      continue
+    }
+    if (text) out.push({ role: "assistant", content: text })
+  }
+  return out
+}
