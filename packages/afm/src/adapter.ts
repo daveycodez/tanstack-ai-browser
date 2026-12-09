@@ -241,27 +241,85 @@ const parametersOf = (tool: Tool): NativeGenerationSchema =>
     tool.name
   )
 
-/** Whether a tool's arguments are an object with no properties: a tool that takes no arguments. */
-const takesNoArguments = (tool: Tool) => {
-  const { root } = parametersOf(tool)
-  return root.kind === "object" && root.properties.length === 0
+/** A JSON Schema's root, through `$ref`s to its `$defs` (or `definitions`). */
+function schemaRoot(schema: unknown): unknown {
+  const isRecord = (v: unknown): v is Record<string, unknown> =>
+    typeof v === "object" && v !== null && !Array.isArray(v)
+  if (!isRecord(schema)) return schema
+  const defs = {
+    ...(isRecord(schema.definitions) ? schema.definitions : {}),
+    ...(isRecord(schema.$defs) ? schema.$defs : {})
+  }
+  let at: unknown = schema
+  for (
+    let depth = 0;
+    depth < 32 && isRecord(at) && typeof at.$ref === "string";
+    depth++
+  ) {
+    const target = /^#\/(?:\$defs|definitions)\/(.+)$/.exec(at.$ref)?.[1]
+    if (target === undefined) return at
+    at = defs[target]
+  }
+  return at
 }
 
 /**
- * The arguments of a tool that takes none, as the framework gets them before iOS/macOS 27: an object with one
- * optional property named "" (a string). There, AFM 2 Core writes a call to a tool whose arguments have no properties
- * as an object it can't close (`{"}}]`), and the framework fails to decode it (iPad, 13 of 13 runs). It writes a key
- * all the same: given a constant string it wrote `{"": "thoughtseize"}`, which that schema decodes. With the "" key,
- * 11 of 11 calls decoded, and "Hi" called no tool (5 of 5, as without it). The call reaches chat() with `{}`.
+ * Whether a tool takes no arguments: its input schema (none, or its root through `$ref`s) is an object that declares
+ * no properties and no other keys (no `patternProperties`, and `additionalProperties` left out or false), and the
+ * framework gets it as an object with no properties.
+ */
+const takesNoArguments = (tool: Tool) => {
+  const root = schemaRoot(
+    tool.inputSchema ?? { type: "object", properties: {} }
+  )
+  if (typeof root !== "object" || root === null || Array.isArray(root))
+    return false
+  const json = root as Record<string, unknown>
+  const none = (value: unknown) =>
+    value === undefined ||
+    (typeof value === "object" &&
+      value !== null &&
+      Object.keys(value).length === 0)
+  if (json.type !== undefined && json.type !== "object") return false
+  if (!none(json.properties) || !none(json.patternProperties)) return false
+  if (
+    json.additionalProperties !== undefined &&
+    json.additionalProperties !== false
+  )
+    return false
+  if (["anyOf", "oneOf", "allOf", "not", "if"].some((key) => key in json))
+    return false
+  return emptyObjectOf(parametersOf(tool)) !== undefined
+}
+
+/** The object with no properties a native schema's root is, or names. */
+const emptyObjectOf = (parameters: NativeGenerationSchema) => {
+  const { root, definitions } = parameters
+  const object =
+    root.kind === "reference"
+      ? definitions.find((d) => d.kind === "object" && d.name === root.name)
+      : root
+  return object?.kind === "object" && object.properties.length === 0
+    ? object
+    : undefined
+}
+
+/**
+ * The arguments of a tool that takes none (see `takesNoArguments`), as the framework gets them before iOS/macOS 27:
+ * an object with one optional property named "" (a string), in place of the root. There, AFM 2 Core writes a call to
+ * a tool whose arguments have no properties as an object it can't close (`{"}}]`), and the framework fails to decode
+ * it (iPad, 13 of 13 runs). It writes a key all the same: given a constant string it wrote `{"": "thoughtseize"}`,
+ * which that schema decodes. With the "" key, 11 of 11 calls decoded, and "Hi" called no tool (5 of 5, as without
+ * it). The call reaches chat() with `{}`.
  */
 const keyedParameters = (tool: Tool): NativeGenerationSchema => {
   const parameters = parametersOf(tool)
-  const { root } = parameters
-  return root.kind === "object" && root.properties.length === 0
+  const object = emptyObjectOf(parameters)
+  return object
     ? {
         ...parameters,
         root: {
-          ...root,
+          ...object,
           properties: [{ name: "", optional: true, schema: { kind: "string" } }]
         }
       }
@@ -923,6 +981,9 @@ export class AfmTextAdapter extends BaseTextAdapter<
         ? new Set(tools.filter(takesNoArguments).map((tool) => tool.name))
         : undefined
     if (keys) thread.keyed = keys
+    // A request stopped, or an adapter destroyed, while the native side was asked what it can do makes no session.
+    signalOf(options)?.throwIfAborted()
+    this.alive(since)
     await this.native.createSession({
       sessionId: thread.sessionId,
       ...(instructions && { instructions }),
@@ -1556,7 +1617,11 @@ export class AfmTextAdapter extends BaseTextAdapter<
       const start = thread.native.length
       const stream =
         writing.length > 0
-          ? new WrittenCallStream(writing, suppliedTokens(options))
+          ? new WrittenCallStream(
+              writing,
+              suppliedTokens(options),
+              thread.keyed
+            )
           : undefined
       const own = () => thread.native.slice(start)
       // A turn header the reply writes ends it there (turn-boundary.ts): the turn the model makes up after it,
