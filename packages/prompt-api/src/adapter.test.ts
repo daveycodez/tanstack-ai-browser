@@ -1536,7 +1536,7 @@ test("tools by prompt: a reply stopped at its call is a clone's, which ends ther
   assert.ok(!endedUnasked().includes(made), "the thread's session goes on")
 })
 
-test("tools by prompt: a step after a tool's results asks for the reply or a call for what isn't done yet, on a clone, so the thread's session holds no ask", async () => {
+test("tools by prompt: a step after a tool's results asks for the reply, and asks whether to call with an ask for a call for what isn't done yet, on clones, so the thread's session holds no ask", async () => {
   const adapter = promptApiText("text")
   const asked = { role: "user", content: "Weather in Paris?" }
   const conversation = [
@@ -1567,21 +1567,19 @@ test("tools by prompt: a step after a tool's results asks for the reply or a cal
     /```tool_result/
   )
   assert.deepEqual(undecided()[0].input, [
-    {
-      role: "user",
-      content:
-        "Now reply as asked, or call a tool for any part of the request not done yet."
-    }
+    { role: "user", content: "Now reply." }
   ])
-  // The ask whether to call reads it last too: asked only "Now reply.", Gemini Nano chose to reply before a
+  // The ask whether to call reads its own ask: asked only "Now reply.", Gemini Nano chose to reply before a
   // call the request still needed.
   const decision = control.prompts.find(deciding)
   assert.ok(decision)
-  assert.deepEqual((decision.input as Array<unknown>).at(-1), {
-    role: "user",
-    content:
-      "Now reply as asked, or call a tool for any part of the request not done yet."
-  })
+  assert.deepEqual(decision.input, [
+    {
+      role: "user",
+      content:
+        "Now reply, or call a tool for any part of the user's last message not done yet."
+    }
+  ])
   assert.equal(undecided()[0].session, unasked()[0])
   assert.deepEqual(
     endedUnasked(),
@@ -1609,6 +1607,43 @@ test("tools by prompt: a step after a tool's results asks for the reply or a cal
   ])
   // That reply finished, so its clone is the thread's session from here.
   assert.deepEqual(endedUnasked(), [unasked()[0], control.sessions[0]])
+})
+
+test("a call the ask chose after a tool's results reads what the reply would: the ask whether to call's own ask is its alone", async () => {
+  const conversation = [
+    { role: "user", content: "Weather in Paris, then in Rome?" },
+    {
+      role: "assistant",
+      content: "",
+      toolCalls: [
+        {
+          id: "c1",
+          type: "function",
+          function: { name: "get_weather", arguments: '{"city":"Paris"}' }
+        }
+      ]
+    },
+    { role: "tool", toolCallId: "c1", content: '{"temperature":20}' }
+  ]
+  control.decisions = ["call a tool"]
+  control.answers = [['{"name":"get_weather","arguments":{"city":"Rome"}}']]
+  const chunks = await step(promptApiText("text"), conversation, {
+    tools: [weather]
+  })
+  const end = chunks.find((c) => c.type === "TOOL_CALL_END")
+  assert.deepEqual(end?.input, { city: "Rome" })
+  const decision = control.prompts.find(deciding)
+  assert.deepEqual((decision?.input as Array<unknown>).at(-1), {
+    role: "user",
+    content:
+      "Now reply, or call a tool for any part of the user's last message not done yet."
+  })
+  const call = undecided()[0]
+  assert.ok(heldToSchema(call))
+  assert.deepEqual((call.input as Array<unknown>).at(-1), {
+    role: "user",
+    content: "Now reply."
+  })
 })
 
 test("a step after a tool's results that offers no tools (none given, or toolChoice none) is asked for the reply alone: no call is asked for, decided or run", async () => {
@@ -1692,11 +1727,7 @@ test("tools by prompt, where the browser has no append: the clone reads the step
       input.map((m) => m.role),
       ["user", "assistant", "user", "user"]
     )
-    assert.deepEqual(input.at(-1), {
-      role: "user",
-      content:
-        "Now reply as asked, or call a tool for any part of the request not done yet."
-    })
+    assert.deepEqual(input.at(-1), { role: "user", content: "Now reply." })
     // The thread's session holds nothing of it: the next step sends the whole conversation again.
     await step(
       adapter,
@@ -5507,9 +5538,5 @@ test("promptCache retention none: a step after a tool's results asks the step's 
     input.map((m) => m.role),
     ["user", "assistant", "user", "user"]
   )
-  assert.deepEqual(input.at(-1), {
-    role: "user",
-    content:
-      "Now reply as asked, or call a tool for any part of the request not done yet."
-  })
+  assert.deepEqual(input.at(-1), { role: "user", content: "Now reply." })
 })
