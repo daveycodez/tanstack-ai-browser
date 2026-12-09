@@ -1611,6 +1611,46 @@ test("tools by prompt: a step after a tool's results asks for the reply or a cal
   assert.deepEqual(endedUnasked(), [unasked()[0], control.sessions[0]])
 })
 
+test("a step after a tool's results that offers no tools (none given, or toolChoice none) is asked for the reply alone: no call is asked for, decided or run", async () => {
+  const conversation = [
+    { role: "user", content: "Add a Force of Will." },
+    {
+      role: "assistant",
+      content: "",
+      toolCalls: [
+        {
+          id: "c1",
+          type: "function",
+          function: { name: "add_card", arguments: '{"name":"Force of Will"}' }
+        }
+      ]
+    },
+    { role: "tool", toolCallId: "c1", content: '{"added":true}' }
+  ]
+  const fence =
+    '```tool_call\n{"name": "get_weather", "arguments": {"city": "Paris"}}\n```'
+  for (const extra of [
+    { tools: [weather], toolChoice: "none" },
+    { tools: [] }
+  ]) {
+    const label = JSON.stringify(extra)
+    const asked = control.prompts.length
+    control.pieces = [fence]
+    const chunks = await step(promptApiText("text"), conversation, extra)
+    const prompts = control.prompts.slice(asked)
+    assert.ok(!prompts.some(deciding), label)
+    assert.deepEqual(
+      (prompts[0].input as Array<unknown>).at(-1),
+      { role: "user", content: "Now reply." },
+      label
+    )
+    assert.doesNotMatch(JSON.stringify(prompts), /call a tool/, label)
+    // What it writes is the reply: a call in it isn't run.
+    assert.ok(!chunks.some((c) => c.type.startsWith("TOOL_CALL")), label)
+    assert.equal(textIn(chunks), fence, label)
+  }
+})
+
 test("tools by prompt: a step after a user's message asks for nothing more", async () => {
   await run({ tools: [weather] })
   assert.equal(undecided().length, 1)

@@ -1419,7 +1419,10 @@ export class PromptApiTextAdapter extends BaseTextAdapter<
       } else if (!native && options.messages.at(-1)?.role === "tool") {
         // Tools by prompt, a step that brings a tool's results: the reply, or
         // a call for what the request hasn't done yet, is asked for
-        // (`withToolResultsAsk`). The ask
+        // (`withToolResultsAsk`). A step that offers no tools (none given, or
+        // `toolChoice: "none"`) is asked for the reply alone, as a thinking
+        // step's is (`withWorkingNotes`, without notes): told to call a tool,
+        // a call it wrote would be shown as text and never run. The ask
         // is a clone's, as a thinking step's is: the thread's session reads
         // the step's messages (`append`) and stays the thread's, holding no ask.
         // A session no thread keeps is the step's alone: asked itself, no clone.
@@ -1429,7 +1432,11 @@ export class PromptApiTextAdapter extends BaseTextAdapter<
             await session.append?.(step.input, signal ? { signal } : undefined)
           if (kept) kept.seen = keys
         }
-        input = withToolResultsAsk(appends ? [] : step.input)
+        const results = appends ? [] : step.input
+        input =
+          tools.length > 0
+            ? withToolResultsAsk(results)
+            : withWorkingNotes(results, "")
         read = appends ? [...step.input, ...input] : input
         if (kept) {
           replier = await this.clone(session, life)
