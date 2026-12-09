@@ -1235,6 +1235,175 @@ test("structured output: a session answers the last message held to the schema",
   assert.equal(native.named("deleteSession").length, 1)
 })
 
+// The conversation after a call: what DeckGen's agents send for the step that writes their text.
+const afterOneCall = [
+  user("thoughtseize"),
+  {
+    role: "assistant",
+    content: null,
+    toolCalls: [
+      {
+        id: "call-1",
+        type: "function",
+        function: { name: "get_weather", arguments: '{"city": "Paris"}' }
+      }
+    ]
+  },
+  { role: "tool", toolCallId: "call-1", content: '{"temperature": 21}' }
+]
+
+test("before iOS/macOS 27, a step that offers no tools holds the conversation's calls and results as text: as calls, AFM 2 Core answered null", async () => {
+  native.replies = [[{ type: "done", text: "It is 21 degrees." }]]
+  const chunks = await run(afmText({ native }), {
+    tools: [],
+    messages: afterOneCall
+  })
+  assert.equal(textIn(chunks), "It is 21 degrees.")
+  const [session] = native.named("createSession")
+  assert.deepEqual(session.tools, [])
+  assert.deepEqual(session.messages, [], "the result is the user's text")
+  assert.equal(
+    native.named("respond")[0].prompt,
+    'thoughtseize\n\nget_weather({"city": "Paris"}): {"temperature": 21}'
+  )
+})
+
+test("before iOS/macOS 27, toolChoice none with tools present is a session with no tools, holding the calls and results as text", async () => {
+  const messages = [
+    ...afterOneCall,
+    { role: "assistant", content: "It is 21 degrees." },
+    user("And tomorrow?")
+  ]
+  await run(afmText({ native }), {
+    tools: [weather],
+    toolChoice: "none",
+    messages
+  })
+  const [session] = native.named("createSession")
+  assert.deepEqual(session.tools, [])
+  assert.deepEqual(session.messages, [
+    {
+      role: "user",
+      text: 'thoughtseize\n\nget_weather({"city": "Paris"}): {"temperature": 21}'
+    },
+    { role: "assistant", text: "It is 21 degrees." }
+  ])
+  assert.equal(native.named("respond")[0].prompt, "And tomorrow?")
+})
+
+test("from iOS/macOS 27, a step that offers no tools holds the conversation's calls and results as they are", async () => {
+  for (const answer of [
+    { toolCallingModes: true },
+    { editsTranscript: true }
+  ]) {
+    native = new FakeNative()
+    native.answer = { ...native.answer, ...answer }
+    await run(afmText({ native }), { tools: [], messages: afterOneCall })
+    const [session] = native.named("createSession")
+    assert.deepEqual(session.messages, [
+      { role: "user", text: "thoughtseize" },
+      {
+        role: "assistant",
+        text: "",
+        toolCalls: [
+          { id: "call-1", name: "get_weather", arguments: '{"city": "Paris"}' }
+        ]
+      },
+      {
+        role: "tool",
+        toolCallId: "call-1",
+        name: "get_weather",
+        text: '{"temperature": 21}'
+      }
+    ])
+    assert.equal(native.named("respond")[0].prompt, "")
+  }
+})
+
+test("before iOS/macOS 27, a step that offers tools holds the calls as calls", async () => {
+  await run(afmText({ native }), { tools: [weather], messages: afterOneCall })
+  const [session] = native.named("createSession")
+  assert.equal((session.messages as Array<unknown>).length, 3)
+  assert.equal(native.named("respond")[0].prompt, "")
+})
+
+test("before iOS/macOS 27, a structured answer after tool calls holds them as text: its session offers no tools", async () => {
+  native.replies = [[{ type: "done", text: '{"degrees":21}' }]]
+  const result = await afmText({ native }).structuredOutput({
+    chatOptions: chatOptions({ messages: afterOneCall }),
+    outputSchema: {
+      type: "object",
+      properties: { degrees: { type: "number" } },
+      required: ["degrees"]
+    }
+  } as never)
+  assert.deepEqual(result.data, { degrees: 21 })
+  assert.deepEqual(native.named("createSession")[0].messages, [])
+  assert.equal(
+    native.named("respond")[0].prompt,
+    'thoughtseize\n\nget_weather({"city": "Paris"}): {"temperature": 21}'
+  )
+})
+
+test("before iOS/macOS 27, results of the same tool keep the arguments they answer: swapped calls are different prompts", async () => {
+  const asked = async (first: string, second: string) => {
+    native = new FakeNative()
+    await run(afmText({ native }), {
+      tools: [],
+      messages: [
+        user("Which city is warmer, Paris or Rome?"),
+        {
+          role: "assistant",
+          content: null,
+          toolCalls: [
+            {
+              id: "a",
+              type: "function",
+              function: {
+                name: "get_weather",
+                arguments: `{"city":"${first}"}`
+              }
+            },
+            {
+              id: "b",
+              type: "function",
+              function: {
+                name: "get_weather",
+                arguments: `{"city":"${second}"}`
+              }
+            }
+          ]
+        },
+        { role: "tool", toolCallId: "a", content: "21" },
+        { role: "tool", toolCallId: "b", content: "25" }
+      ]
+    })
+    return native.named("respond")[0].prompt
+  }
+  assert.equal(
+    await asked("Paris", "Rome"),
+    'Which city is warmer, Paris or Rome?\n\nget_weather({"city":"Paris"}): 21\n\nget_weather({"city":"Rome"}): 25'
+  )
+  assert.notEqual(await asked("Paris", "Rome"), await asked("Rome", "Paris"))
+})
+
+test("a structured answer stopped while the native side is asked what it can do starts no session and no response", async () => {
+  const abortController = new AbortController()
+  const availability = native.availability.bind(native)
+  native.availability = async (options) => {
+    abortController.abort()
+    return availability(options)
+  }
+  await assert.rejects(
+    afmText({ native }).structuredOutput({
+      chatOptions: chatOptions({ messages: afterOneCall, abortController }),
+      outputSchema: { type: "object", properties: {} }
+    } as never)
+  )
+  assert.equal(native.named("createSession").length, 0)
+  assert.equal(native.named("respond").length, 0)
+})
+
 test("availability: available, downloading while the model isn't ready, else unavailable", async () => {
   const adapter = afmText({ native })
   assert.equal(await adapter.availability(), "available")
