@@ -241,13 +241,15 @@ export const REPLY_PROMPT = "Now reply."
  * without: good replies of 36 each on AFM 3 Core (an iPhone 16 Pro Max, iOS 27), AFM 3 Core Advanced (a Mac,
  * macOS 27.2) and AFM 2 Core (an iPad, iOS 26):
  *
- * - this: 23, 33 and 19, with the email sent again once (the Mac);
+ * - this as "(The tool's results are above.)": 23, 33 and 19, with the email sent again once (the Mac); as it is now,
+ *   lowercase without the full stop, 36 of 36 on the iPhone, as was "(The tool's results are above.)" that day, where
+ *   "resume" got 12 (reminders to "resume", weather no one asked for);
  * - nothing: 13, 29 and 30 (on the Mac without a system prompt, "It seems there's no additional input provided");
  * - "(Now reply.)": 17, 29 and 27, with the email sent again 6 times in 6 on the Mac;
  * - "(Reply to the user.)": 30, 33 and 22, but it sent emails no one asked for 13 times.
  */
 export const resultsReplyPrompt = (edits: boolean) =>
-  edits ? "(The tool's results are above.)" : ""
+  edits ? "(the tool's results are above)" : ""
 
 /**
  * A tool's output with the notes about it after it, as the waiting response

@@ -457,7 +457,6 @@ function callSchema(
  */
 const FORCED_CALL_RETRIES = 2
 
-/** What a step without notes prompts its session with: its message, or after a tool's results `resultsReplyPrompt`. */
 /** A step under way in a thread, from before its RUN_STARTED (see the adapter's `active`). */
 type Active = { released: boolean; thread?: Thread }
 
@@ -465,13 +464,27 @@ type Active = { released: boolean; thread?: Thread }
 const keyOf = (options: TextOptions<AfmTextModelOptions>) =>
   options.promptCache?.key ?? options.threadId
 
+/**
+ * What a step without notes prompts its session with: its message, or after a tool's results `resultsReplyPrompt`.
+ * A step that must call a tool isn't asked for a reply: its prompt is empty, and the conversation says what's left
+ * to do. On iOS 27 an app's agent step (DeckGen's) holds the calls and results of the chat above it and must call
+ * one of its own tools. Asked "(The tool's results are above.)", AFM 3 Core (an iPhone 16 Pro Max) made the right
+ * first call 26 times in 36 across five such conversations: after a read of the deck's name, its card agent made
+ * "blue slayer" (the deck's new name) the commander 5 times in 6, and its metadata agent wrote the cards into the
+ * description 5 times in 12. Asked nothing, 33 in 36 (12 of 12 for the metadata agent); asked the user's message
+ * again, or with the calls and results as text (as before iOS 27), it did worse. (Those agents took a `prompt`
+ * argument; with agents that take none, 23 of 30 either way.) Before iOS 27 such a step holds
+ * them as text, its results in the prompt (`conversationOf`), so this doesn't reach it.
+ */
 const askOf = (
   options: TextOptions<AfmTextModelOptions>,
   prompt: string | undefined,
   edits: boolean
 ) =>
   !prompt && options.messages.at(-1)?.role === "tool"
-    ? resultsReplyPrompt(edits)
+    ? toolCallingModeOf(options) === "required"
+      ? ""
+      : resultsReplyPrompt(edits)
     : (prompt ?? "")
 
 /** The session's instructions: the caller's system prompts, as given (when to call tools is the caller's to say). */
