@@ -1093,7 +1093,7 @@ test("parallel calls are one step; results for only some of them start a new ses
 })
 
 test("a new adapter asks a conversation that ends in a tool's result for its reply: from iOS/macOS 27 with words, before with nothing", async () => {
-  assert.equal(resultsReplyPrompt(true), "(The tool's results are above.)")
+  assert.equal(resultsReplyPrompt(true), "(the tool's results are above)")
   assert.equal(resultsReplyPrompt(false), "")
   native.replies = [[{ type: "done", text: "Sunny in Paris." }]]
   const messages = [
@@ -1135,7 +1135,7 @@ test("a new adapter asks a conversation that ends in a tool's result for its rep
   await run(afmText({ native: editing }), { tools: [weather], messages })
   assert.equal(
     editing.named("respond")[0].prompt,
-    "(The tool's results are above.)"
+    "(the tool's results are above)"
   )
 })
 
@@ -1389,7 +1389,7 @@ test("from iOS/macOS 27, a step that must call a tool holds the calls and result
   })
   assert.equal(
     editing.named("respond")[0].prompt,
-    "(The tool's results are above.)"
+    "(the tool's results are above)"
   )
 })
 
