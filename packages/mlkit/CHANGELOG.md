@@ -1,3 +1,7 @@
+## 0.3.26 (2026-12-10)
+
+This was a version bump only for mlkit to align it with other projects, there were no code changes.
+
 ## 0.3.25 (2026-12-10)
 
 ### 🩹 Fixes

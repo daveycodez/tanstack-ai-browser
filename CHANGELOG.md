@@ -1,3 +1,14 @@
+## 0.3.26 (2026-12-10)
+
+### 🩹 Fixes
+
+- **afm:** a step that must call a tool, after tool results, is prompted with nothing rather than asked for a reply ([ee7472e](https://github.com/daveycodez/tanstack-ai-browser/commit/ee7472e))
+- **afm:** from iOS/macOS 27, a conversation that ends in tool results is asked "(the tool's results are above)" ([a8e8758](https://github.com/daveycodez/tanstack-ai-browser/commit/a8e8758))
+
+### ❤️ Thank You
+
+- daveycodez
+
 ## 0.3.25 (2026-12-10)
 
 ### 🩹 Fixes
