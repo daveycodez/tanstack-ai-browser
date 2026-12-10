@@ -1,3 +1,15 @@
+## 0.3.25 (2026-12-10)
+
+### 🩹 Fixes
+
+- **webgllm:** the removeCards bench scores a call's arguments as the model wrote them, with validateJsonSchema ([0aafd8c](https://github.com/daveycodez/tanstack-ai-browser/commit/0aafd8c))
+- **webgllm:** webgllm 0.3.19, which holds numbers to their schema's bounds and puts the output so far in its errors ([09b8109](https://github.com/daveycodez/tanstack-ai-browser/commit/09b8109))
+- **webgllm:** the removeCards bench counts a run OK only for a valid call ([2d1527a](https://github.com/daveycodez/tanstack-ai-browser/commit/2d1527a))
+
+### ❤️ Thank You
+
+- daveycodez
+
 ## 0.3.24 (2026-12-09)
 
 This was a version bump only for webgllm to align it with other projects, there were no code changes.

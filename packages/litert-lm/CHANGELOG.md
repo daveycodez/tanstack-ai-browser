@@ -1,3 +1,13 @@
+## 0.3.25 (2026-12-10)
+
+### 🩹 Fixes
+
+- **webgllm:** webgllm 0.3.19, which holds numbers to their schema's bounds and puts the output so far in its errors ([09b8109](https://github.com/daveycodez/tanstack-ai-browser/commit/09b8109))
+
+### ❤️ Thank You
+
+- daveycodez
+
 ## 0.3.24 (2026-12-09)
 
 This was a version bump only for litert-lm to align it with other projects, there were no code changes.
