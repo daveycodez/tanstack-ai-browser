@@ -48,27 +48,33 @@ Prompts that need a tool (weather, web search, calendar, run Python), with think
 
 LFM3 1.7B, 20 prompts, Apple M3 Ultra (Nov 1, the engine still in this repo; "this engine" is webgllm's):
 
-| | Starts with a tool call | Greedy calls first | No call in 48 tokens |
-|---|---|---|---|
-| fp16 (onnxruntime CPU) | 0.966 | 20/20 | |
-| LiquidAI's QAD Q4_0 GGUF, this engine | 0.960 | 20/20 | 0 |
-| the same GGUF, llama.cpp CPU | 0.965 | 20/20 | 0 |
-| onnx-community's q4f16, this engine | 0.634 | 16/20 | 4 |
-| the same, onnxruntime CPU, exact 4-bit math | 0.634 | 16/20 | 4 |
-| the same, onnxruntime CPU as shipped | 0.607 | 13/20 | 5 |
-| the same, Transformers.js (WebGPU) | 0.576 | 14/20 | 4 |
+|                                             | Starts with a tool call | Greedy calls first | No call in 48 tokens |
+| ------------------------------------------- | ----------------------- | ------------------ | -------------------- |
+| fp16 (onnxruntime CPU)                      | 0.966                   | 20/20              |                      |
+| LiquidAI's QAD Q4_0 GGUF, this engine       | 0.960                   | 20/20              | 0                    |
+| the same GGUF, llama.cpp CPU                | 0.965                   | 20/20              | 0                    |
+| onnx-community's q4f16, this engine         | 0.634                   | 16/20              | 4                    |
+| the same, onnxruntime CPU, exact 4-bit math | 0.634                   | 16/20              | 4                    |
+| the same, onnxruntime CPU as shipped        | 0.607                   | 13/20              | 5                    |
+| the same, Transformers.js (WebGPU)          | 0.576                   | 14/20              | 4                    |
 
 The engine matches exact math (mean KL 1.1e-4, same top token at 20 of 20) and llama.cpp; Transformers.js is 200× further from exact math (KL 2.1e-2). onnx-community's graph sets `accuracy_level` 4 on its 4-bit matmuls, so onnxruntime's CPU quantizes their activations to 8 bits: an exact-math reference needs a copy with 0. The q4f16 build's misses are in its weights: on three calendar prompts and one weather prompt it reasons in text (it doesn't know today's date) where fp16 and the GGUF call the tool.
 
 Qwen3.5 2B, the same prompts with thinking off, 96-token replies (`?set=qwen&steps=96`; its template allows reasoning before a call):
 
-| | Starts with a tool call | Greedy calls first | No call in 96 tokens |
-|---|---|---|---|
-| unsloth's Q4_0 GGUF, this engine | 0.967 | 20/20 | 0 |
-| the same GGUF, llama.cpp CPU | 0.969 | 20/20 | 0 |
-| onnx-community's q4f16, this engine (`&graph=onnx/decoder_model_merged_q4f16.onnx`) | 0.741 | 18/20 | 1 |
+|                                                                                     | Starts with a tool call | Greedy calls first | No call in 96 tokens |
+| ----------------------------------------------------------------------------------- | ----------------------- | ------------------ | -------------------- |
+| unsloth's Q4_0 GGUF, this engine                                                    | 0.967                   | 20/20              | 0                    |
+| the same GGUF, llama.cpp CPU                                                        | 0.969                   | 20/20              | 0                    |
+| onnx-community's q4f16, this engine (`&graph=onnx/decoder_model_merged_q4f16.onnx`) | 0.741                   | 18/20              | 1                    |
 
 The q4f16 build talks before one call, and answers "sort [5, 3, 9, 1] with Python" with a code block (that doesn't sort) instead of a call.
+
+## remove-cards.html: a bounded number in a tool call
+
+DeckGen's removeCards agent call through the adapter, as the app sends it: its system prompt, its two tools (`removeCardsByName`'s `quantity` is `{ "type": "integer", "minimum": 1 }`), "remove all the cards from my deck", a tool call required, reasoning `minimal`. Each run prints `RUN n OK` and the call, or `RUN n ERROR:`; `ALL DONE` ends the page. `?runs=10`, `&choice=name` requires `removeCardsByName`, `&model=` (LFM3 1.7B's GGUF by default).
+
+With webgllm 0.3.17, LFM3 writes `[{"cardName": "all", "quantity": 0,` and the call fails with "The output can't satisfy the JSON Schema's pattern, format or numeric constraints." (`schema-mismatch`). llguidance 0.2.1 doesn't prune numeric bounds, so webgllm's masks ran without `minimum` and only its full-schema check refused the `0`, at the comma. Requiring `removeCardsByName` failed 8 of 10 runs this way on an M3 Ultra; with `required`, LFM3 mostly picks `removeCardsByDescription`, and 1 of 10 failed. The fix belongs in webgllm's constraint, which needs to hold numbers to their bounds as they're written.
 
 ## tjs-quality.html
 
