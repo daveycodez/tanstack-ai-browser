@@ -1364,16 +1364,33 @@ test("before iOS/macOS 27, a step that must call a tool holds the calls and resu
   }
 })
 
-test("from iOS/macOS 27, a step that must call a tool holds the calls and results as they are", async () => {
-  native.answer = { ...native.answer, toolCallingModes: true }
-  await run(afmText({ native }), {
+test("from iOS/macOS 27, a step that must call a tool holds the calls and results as they are, and isn't asked for a reply: asked \"(The tool's results are above.)\", AFM 3 Core's agents acted on the last result over the request", async () => {
+  const editing = new EditingNative()
+  editing.answer = { ...editing.answer, toolCallingModes: true }
+  for (const toolChoice of [
+    "required",
+    { type: "tool", name: "get_weather" }
+  ]) {
+    editing.calls.length = 0
+    await run(afmText({ native: editing }), {
+      tools: [weather],
+      toolChoice: toolChoice as never,
+      messages: afterOneCall
+    })
+    const [session] = editing.named("createSession")
+    assert.equal((session.messages as Array<unknown>).length, 3)
+    assert.equal(editing.named("respond")[0].prompt, "")
+  }
+  // The same conversation under auto is asked for its reply.
+  editing.calls.length = 0
+  await run(afmText({ native: editing }), {
     tools: [weather],
-    toolChoice: "required",
     messages: afterOneCall
   })
-  const [session] = native.named("createSession")
-  assert.equal((session.messages as Array<unknown>).length, 3)
-  assert.equal(native.named("respond")[0].prompt, "")
+  assert.equal(
+    editing.named("respond")[0].prompt,
+    "(The tool's results are above.)"
+  )
 })
 
 test("before iOS/macOS 27, a structured answer after tool calls holds them as text: its session offers no tools", async () => {
