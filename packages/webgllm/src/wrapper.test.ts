@@ -174,6 +174,48 @@ test("reasoning: off and high as webgllm's reasoning_effort, a budget as reasoni
   )
 })
 
+test("an LFM3 assistant turn that only calls tools goes back with a space for its text, so LFM3 replies after the result", async () => {
+  const call = (id: string, content: string | null) => ({
+    role: "assistant",
+    content,
+    toolCalls: [
+      {
+        id,
+        type: "function",
+        function: { name: "getDeckNameFormat", arguments: "{}" }
+      }
+    ]
+  })
+  const messages = [
+    { role: "user", content: "take the part about counterspells out" },
+    call("c1", ""),
+    { role: "tool", toolCallId: "c1", content: '{"deck":{}}' },
+    call("c2", null),
+    { role: "tool", toolCallId: "c2", content: '{"deck":{}}' },
+    call("c3", "Let me check."),
+    { role: "tool", toolCallId: "c3", content: '{"deck":{}}' },
+    { role: "assistant", content: "Done." }
+  ]
+  const sent = async (model: string) => {
+    fake.reset()
+    await collect(
+      webgllmText(model as never).chatStream(
+        textOptions({ model, messages } as never)
+      )
+    )
+    return (lastBody().messages as Array<{ role: string; content: unknown }>)
+      .filter((m) => m.role === "assistant")
+      .map((m) => m.content)
+  }
+  // LFM3's template, and its VL build's: a call with no text gets " "; text and replies stay as written.
+  for (const model of [MODEL, "LiquidAI/LFM3-VL-2B-GGUF"])
+    assert.deepEqual(await sent(model), [" ", " ", "Let me check.", "Done."])
+  // Other templates are left as TanStack AI writes them.
+  const qwen = await sent("unsloth/Qwen3.5-2B-GGUF")
+  assert.notEqual(qwen[0], " ")
+  assert.notEqual(qwen[1], " ")
+})
+
 test("an assistant message's thinking goes back to webgllm as reasoning_content: the chat template says which the model reads", async () => {
   await collect(
     webgllmText(MODEL).chatStream(
