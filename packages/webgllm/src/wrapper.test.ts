@@ -133,7 +133,7 @@ test("a 0-token budget reaches webgllm, to read a prompt ahead of time", async (
   assert.deepEqual(usage.promptTokensDetails, { cachedTokens: 2346 })
 })
 
-test("reasoning: off and high as webgllm's reasoning_effort, a budget as reasoning.max_tokens", async () => {
+test("reasoning: off and high as webgllm's reasoning_effort, a budget as reasoning_budget_tokens", async () => {
   await collect(
     webgllmText(MODEL).chatStream(
       textOptions({ reasoning: { level: "off", summary: false } })
@@ -152,7 +152,8 @@ test("reasoning: off and high as webgllm's reasoning_effort, a budget as reasoni
   )
   const body = lastBody() as unknown as Record<string, unknown>
   assert.equal(body.reasoning_effort, "high")
-  assert.deepEqual(body.reasoning, { max_tokens: 256 })
+  assert.equal(body.reasoning_budget_tokens, 256)
+  assert.equal(body.reasoning, undefined)
   // Off ignores a budget; a model that doesn't think gets neither.
   await collect(
     webgllmText(MODEL).chatStream(
@@ -160,7 +161,7 @@ test("reasoning: off and high as webgllm's reasoning_effort, a budget as reasoni
     )
   )
   assert.equal(
-    (lastBody() as unknown as Record<string, unknown>).reasoning,
+    (lastBody() as unknown as Record<string, unknown>).reasoning_budget_tokens,
     undefined
   )
   await collect(

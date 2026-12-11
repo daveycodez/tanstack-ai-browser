@@ -36,22 +36,26 @@ There are no callbacks of its own: thinking, text, tool calls and structured out
 
 What maps to what:
 
-| TanStack AI                                       | webgllm request                                                          |
-| ------------------------------------------------- | ------------------------------------------------------------------------ |
-| `systemPrompts`, `messages` (tool calls, results, thinking) | `messages` (a failed tool's error as its result)                |
-| `tools` (their `inputSchema`)                     | `tools` (function `parameters`)                                          |
-| `toolChoice` (`auto`, `none`, `required`, a tool) | `tool_choice`, as llama.cpp takes it (`none` keeps the tools in the prompt and reads no calls; a tool is a required call to it) |
-| `outputSchema`                                    | `response_format: { type: "json_schema" }`                              |
-| `reasoning` level / `budgetTokens`                | `reasoning_effort` (`none` or `high`) / `reasoning.max_tokens`          |
-| `promptCache: "none"`                             | `cache_prompt: false`                                                    |
-| `modelOptions`                                    | see below                                                                |
+| TanStack AI                                                 | webgllm request                                                                                                                 |
+| ----------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------- |
+| `systemPrompts`, `messages` (tool calls, results, thinking) | `messages` (a failed tool's error as its result)                                                                                |
+| `tools` (their `inputSchema`)                               | `tools` (function `parameters`)                                                                                                 |
+| `toolChoice` (`auto`, `none`, `required`, a tool)           | `tool_choice`, as llama.cpp takes it (`none` keeps the tools in the prompt and reads no calls; a tool is a required call to it) |
+| `outputSchema`                                              | `response_format: { type: "json_schema" }`                                                                                      |
+| `reasoning` level / `budgetTokens`                          | `reasoning_effort` (`none` or `high`) / `reasoning_budget_tokens`                                                               |
+| `promptCache: "none"`                                       | `cache_prompt: false`                                                                                                           |
+| `modelOptions`                                              | see below                                                                                                                       |
 
 An assistant message's thinking goes to webgllm as its `reasoning_content` (TanStack's adapter leaves it out of the request). The model's chat template says which of it the model reads: LFM3's and Qwen3.5's write back the turn in progress, so a tool call's thinking is there on the step with its result, and leave earlier turns' out.
 
 `modelOptions` are webgllm's own request fields, sent as given, as TanStack's adapters do with their provider's fields: OpenAI's names (`max_completion_tokens`, thinking included; `temperature`, `top_p`, `presence_penalty`, `frequency_penalty`, `stop`, `seed`, `parallel_tool_calls`, false allowing one tool call per reply) and llama.cpp's (`top_k`, `min_p`, `repetition_penalty`, `repeat_last_n`, `chat_template_kwargs`, `reasoning_budget_tokens`), plus webgllm's `repair_tool_calls` (true to check tool calls against their tools and generate bad ones again; off by default, as llama.cpp has no repair). Their type is webgllm's `ChatCompletionCreateParamsBase`, without the fields the adapter writes from `chat()`'s own options (messages, tools, the output schema, streaming, reasoning).
 
 ```ts
-chat({ adapter: webgllmText("LiquidAI/LFM3-1.7B-GGUF"), messages, modelOptions: { max_completion_tokens: 1024, temperature: 0.2 } })
+chat({
+  adapter: webgllmText("LiquidAI/LFM3-1.7B-GGUF"),
+  messages,
+  modelOptions: { max_completion_tokens: 1024, temperature: 0.2 }
+})
 ```
 
 Unset sampling fields take the model card's values (webgllm's), and there's no output cap unless you set one. Events come back as TanStack's Chat Completions adapter writes them: reasoning, text and tool call events, and `RUN_FINISHED` with the finish reason and token usage. Timings aren't in it: measure them from the stream, as for any adapter. A model that fails to load ends the run with a `RUN_ERROR` whose `code` is webgllm's (`download-failed`, `storage-full`, `webgl2-unavailable`); other failures are TanStack's `RUN_ERROR`. Aborting the request stops the generation and ends the stream without one.
@@ -64,8 +68,20 @@ To read a prompt ahead of time (the system prompt and the messages so far while 
 
 ```ts
 const adapter = webgllmText("LiquidAI/LFM3-1.7B-GGUF", { contextLength: 8192 })
-for await (const _ of chat({ adapter, systemPrompts: [PLANNER], tools, messages, modelOptions: { max_completion_tokens: 0 } }));
-chat({ adapter, systemPrompts: [PLANNER], tools, messages: [...messages, question], threadId })
+for await (const _ of chat({
+  adapter,
+  systemPrompts: [PLANNER],
+  tools,
+  messages,
+  modelOptions: { max_completion_tokens: 0 }
+}));
+chat({
+  adapter,
+  systemPrompts: [PLANNER],
+  tools,
+  messages: [...messages, question],
+  threadId
+})
 ```
 
 ## A worker of your own
@@ -81,7 +97,9 @@ self.onmessage = (event) => handler.onmessage(event)
 ```
 
 ```ts
-const worker = new Worker(new URL("./worker.ts", import.meta.url), { type: "module" })
+const worker = new Worker(new URL("./worker.ts", import.meta.url), {
+  type: "module"
+})
 const adapter = webgllmText("LiquidAI/LFM3-1.7B-GGUF", { worker })
 ```
 
@@ -102,7 +120,8 @@ const stream = chat({
 for await (const event of stream) {
   if (event.type === "REASONING_MESSAGE_CONTENT") showThinking(event.delta)
   if (event.type === "TEXT_MESSAGE_CONTENT") showPartialJson(event.delta)
-  if (event.type === "CUSTOM" && event.name === "structured-output.complete") play(event.value.object)
+  if (event.type === "CUSTOM" && event.name === "structured-output.complete")
+    play(event.value.object)
 }
 ```
 
@@ -149,7 +168,9 @@ import { webgllmText } from "@tanstack-ai-browser/webgllm"
 
 const adapter = webgllmText("LiquidAI/LFM3-1.7B-GGUF", { contextLength: 8192 })
 await adapter.availability() // "unavailable", "downloadable", "downloading" or "available" (loaded)
-await adapter.create({ onDownloadProgress: (progress) => console.log(progress) }) // ahead of time; else the first chat loads it
+await adapter.create({
+  onDownloadProgress: (progress) => console.log(progress)
+}) // ahead of time; else the first chat loads it
 await adapter.destroy() // frees its GPU memory
 ```
 
