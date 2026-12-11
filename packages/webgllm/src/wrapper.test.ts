@@ -133,6 +133,34 @@ test("a 0-token budget reaches webgllm, to read a prompt ahead of time", async (
   assert.deepEqual(usage.promptTokensDetails, { cachedTokens: 2346 })
 })
 
+test("a budget from chat() wins over one in modelOptions, as chat()'s options do in TanStack's OpenAI adapters", async () => {
+  await collect(
+    webgllmText(MODEL).chatStream(
+      textOptions({
+        reasoning: { level: "high", summary: false, budgetTokens: 256 },
+        modelOptions: { reasoning_budget_tokens: 32 }
+      })
+    )
+  )
+  assert.equal(
+    (lastBody() as unknown as Record<string, unknown>).reasoning_budget_tokens,
+    256
+  )
+  // Without a budget from chat(), the one in modelOptions goes as given.
+  await collect(
+    webgllmText(MODEL).chatStream(
+      textOptions({
+        reasoning: { level: "high", summary: false },
+        modelOptions: { reasoning_budget_tokens: 32 }
+      })
+    )
+  )
+  assert.equal(
+    (lastBody() as unknown as Record<string, unknown>).reasoning_budget_tokens,
+    32
+  )
+})
+
 test("reasoning: off and high as webgllm's reasoning_effort, a budget as reasoning_budget_tokens", async () => {
   await collect(
     webgllmText(MODEL).chatStream(
