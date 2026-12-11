@@ -1,3 +1,13 @@
+## 0.3.27 (2026-12-11)
+
+### 🩹 Fixes
+
+- **webgllm:** webgllm 0.4.0, a thinking budget as reasoning_budget_tokens ([797ea86](https://github.com/daveycodez/tanstack-ai-browser/commit/797ea86))
+
+### ❤️ Thank You
+
+- daveycodez
+
 ## 0.3.26 (2026-12-10)
 
 This was a version bump only for prompt-api to align it with other projects, there were no code changes.
