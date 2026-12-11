@@ -1,3 +1,13 @@
+## 0.3.28 (2026-12-11)
+
+### 🩹 Fixes
+
+- **webgllm:** webgllm 0.4.1, with reasoning_budget_message in modelOptions ([a41d5ad](https://github.com/daveycodez/tanstack-ai-browser/commit/a41d5ad))
+
+### ❤️ Thank You
+
+- daveycodez
+
 ## 0.3.27 (2026-12-11)
 
 ### 🩹 Fixes
