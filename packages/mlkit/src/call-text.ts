@@ -20,39 +20,62 @@
 import { validateJsonSchema } from "@tanstack/ai"
 import type { Tool } from "@tanstack/ai"
 
+import { heldAsCall } from "./messages.js"
+
 const OPENING = "<ctrl42>"
 const CLOSING = "<ctrl43>"
 
-export function callTextFilter() {
+/**
+ * `holdLeadingSpace`: whitespace before the first other text waits too, so a
+ * reply that turns out to be nothing but calls (see `readCalls`) shows none
+ * of it. Where it isn't, the whitespace goes out with the text after it, or
+ * at the end.
+ */
+export function callTextFilter({
+  holdLeadingSpace = false
+}: { holdLeadingSpace?: boolean } = {}) {
   /** The whole text pushed: a reply's calls are read from all of it. */
   let whole = ""
   /** Text from the opening token on, or the end of a chunk that may be the start of one. */
   let held = ""
   let inCall = false
+  /** Leading whitespace waiting (with `holdLeadingSpace`), until other text is shown. */
+  let lead = ""
+  /** Whether text other than whitespace has been shown. */
+  let started = false
+  const pass = (text: string): string => {
+    if (inCall) {
+      held += text
+      return ""
+    }
+    const all = held + text
+    const at = all.indexOf(OPENING)
+    if (at >= 0) {
+      inCall = true
+      held = all.slice(at)
+      return all.slice(0, at)
+    }
+    // The end of the text may be the opening token's start: it waits for the next chunk.
+    let keep = Math.min(OPENING.length - 1, all.length)
+    while (keep > 0 && !OPENING.startsWith(all.slice(all.length - keep))) keep--
+    held = all.slice(all.length - keep)
+    return all.slice(0, all.length - keep)
+  }
   return {
     push(text: string): string {
       whole += text
-      if (inCall) {
-        held += text
-        return ""
-      }
-      const all = held + text
-      const at = all.indexOf(OPENING)
-      if (at >= 0) {
-        inCall = true
-        held = all.slice(at)
-        return all.slice(0, at)
-      }
-      // The end of the text may be the opening token's start: it waits for the next chunk.
-      let keep = Math.min(OPENING.length - 1, all.length)
-      while (keep > 0 && !OPENING.startsWith(all.slice(all.length - keep)))
-        keep--
-      held = all.slice(all.length - keep)
-      return all.slice(0, all.length - keep)
+      const out = pass(text)
+      if (!holdLeadingSpace || started) return out
+      lead += out
+      if (!/\S/.test(lead)) return ""
+      started = true
+      const shown = lead
+      lead = ""
+      return shown
     },
     /** Whether text is held back, until `end` says whether it was a call. */
     get holding(): boolean {
-      return held !== ""
+      return held !== "" || lead !== ""
     },
     /**
      * The calls the reply writes out (see `writtenCalls`), for a response ML
@@ -63,15 +86,15 @@ export function callTextFilter() {
       if (!inCall) return []
       const calls = writtenCalls(whole, tools)
       if (calls.length > 0) {
-        held = ""
+        held = lead = ""
         inCall = false
       }
       return calls
     },
     end(calledTools: boolean): string {
-      const rest = calledTools && inCall ? "" : held
-      held = whole = ""
-      inCall = false
+      const rest = calledTools && inCall ? "" : lead + held
+      held = whole = lead = ""
+      inCall = started = false
       return rest
     }
   }
@@ -255,9 +278,11 @@ function fits(call: WrittenCall, tools: ReadonlyArray<Tool>): boolean {
  * around them.
  *
  * Every block must name one of `tools`, read whole (strings between control
- * tokens or in double quotes), and pass that tool's input schema, as
- * `chat()` checks it (`validateJsonSchema`). One that doesn't, and none is
- * made: `chat()` runs a turn's calls in order and turns away only the one
+ * tokens or in double quotes), pass that tool's input schema, as `chat()`
+ * checks it (`validateJsonSchema`), and be one ML Kit's conversation can
+ * hold when the next step sends it back (`heldAsCall`: a null in a list
+ * can't be, and the next step would fail after the tool ran). One that
+ * doesn't, and none is made: `chat()` runs a turn's calls in order and turns away only the one
  * that fails, so "remove all the cards, then add Opt" with the add missing a
  * field would empty the deck and add nothing.
  *
@@ -287,5 +312,9 @@ export function writtenCalls(
     calls.push(call)
     i = end
   }
-  return calls.every((call) => fits(call, tools)) ? calls : []
+  return calls.every(
+    (call) => fits(call, tools) && heldAsCall(call.arguments, call.name)
+  )
+    ? calls
+    : []
 }

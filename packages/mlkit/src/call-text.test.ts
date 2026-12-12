@@ -178,3 +178,32 @@ test("held text with no call it can make is given back whole", () => {
   assert.deepEqual(filter.readCalls(tools), [])
   assert.equal(filter.end(false), SEEN)
 })
+
+test("a call ML Kit's conversation can't hold (a null in a list) makes no call, nor do the others", () => {
+  for (const text of [
+    "<ctrl42>call:addCards{cards:[<ctrl46>Opt<ctrl46>,null]}<ctrl43>",
+    `${SEEN}\n<ctrl42>call:addCards{cards:[[null]]}<ctrl43>`
+  ])
+    assert.deepEqual(writtenCalls(text, tools), [])
+  // A null property is left out when it's sent back, so it can be held.
+  assert.equal(
+    writtenCalls("<ctrl42>call:addCards{note:null}<ctrl43>", tools).length,
+    1
+  )
+})
+
+test("with holdLeadingSpace, leading whitespace waits for other text or the end", () => {
+  const filter = callTextFilter({ holdLeadingSpace: true })
+  assert.equal(filter.push(" \n"), "")
+  assert.equal(filter.push(" "), "")
+  assert.equal(filter.push("Hi <c"), " \n Hi ")
+  assert.equal(filter.push("x> there "), "<cx> there ")
+  assert.equal(filter.end(false), "")
+  assert.equal(filter.push("  "), "")
+  assert.equal(filter.end(false), "  ")
+  filter.push(`  ${SEEN}`)
+  assert.deepEqual(filter.readCalls(tools), [removeAll])
+  assert.equal(filter.end(false), "")
+  filter.push(`  ${SEEN}`)
+  assert.equal(filter.end(true), "")
+})

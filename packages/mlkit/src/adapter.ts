@@ -622,7 +622,8 @@ export class MlKitTextAdapter extends BaseTextAdapter<
       }
       // A tool call's own text, in the thinking and in the response, stays out: the call is its own event.
       const thinking = callTextFilter()
-      const answer = callTextFilter()
+      // The answer's leading whitespace waits too: a reply that's only written calls shows none.
+      const answer = callTextFilter({ holdLeadingSpace: true })
       /** The thinking's first characters, until they're known to be its label or not. */
       let opening: string | undefined = ""
       const thought = (piece: string) => {

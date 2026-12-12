@@ -819,6 +819,87 @@ test("a reply of nothing but call blocks and whitespace makes them all, in order
   assert.doesNotMatch(textIn(chunks), /\S/)
 })
 
+test("through chat(), a written call ML Kit's history can't hold runs nothing, and the chat goes on", async () => {
+  const ran: Array<unknown> = []
+  const saveLabels = {
+    name: "saveLabels",
+    description: "Saves the deck's labels",
+    inputSchema: {
+      type: "object",
+      properties: {
+        labels: { type: "array", items: { type: ["string", "null"] } }
+      },
+      required: ["labels"]
+    },
+    execute: async (input: unknown) => {
+      ran.push(input)
+      return { ok: true }
+    }
+  }
+  const reply =
+    "<ctrl42>call:saveLabels{labels:[<ctrl46>Draft<ctrl46>,null]}<ctrl43>"
+  for (const size of [1, 1000]) {
+    native.replies = [
+      streamed(reply, size),
+      [{ type: "done", text: "Done.", finishReason: "stop" }]
+    ]
+    const chunks: Array<Chunk> = []
+    for await (const chunk of chat({
+      adapter: mlkitText({ native }),
+      threadId: "thread",
+      messages: [user("Label it Draft.")],
+      tools: [saveLabels]
+    } as never) as AsyncIterable<Chunk>)
+      chunks.push(chunk)
+    assert.equal(textIn(chunks), reply)
+    assert.ok(!chunks.some((c) => c.type === "RUN_ERROR"))
+  }
+  assert.deepEqual(ran, [])
+  // The same call without the null is made.
+  native.replies = [
+    streamed("<ctrl42>call:saveLabels{labels:[<ctrl46>Draft<ctrl46>]}<ctrl43>"),
+    [{ type: "done", text: "Done.", finishReason: "stop" }]
+  ]
+  const chunks: Array<Chunk> = []
+  for await (const chunk of chat({
+    adapter: mlkitText({ native }),
+    threadId: "thread",
+    messages: [user("Label it Draft.")],
+    tools: [saveLabels]
+  } as never) as AsyncIterable<Chunk>)
+    chunks.push(chunk)
+  assert.deepEqual(ran, [{ labels: ["Draft"] }])
+  assert.ok(!chunks.some((c) => c.type === "RUN_ERROR"))
+})
+
+test("whitespace before a written call is held, and shown only where no call is made", async () => {
+  const leads = ["  ", "\n\n", " \t\n  "]
+  for (const size of [1, 1000]) {
+    native.replies = [
+      ...leads.map((lead) => streamed(lead + SEEN_CALL, size)),
+      streamed(`  Hi ${SEEN_CALL}`, size),
+      streamed("  Hi", size),
+      streamed("  ", size)
+    ]
+    const adapter = mlkitText({ native })
+    for (const _ of leads) {
+      const chunks = await run(adapter, { tools: [removeCards] })
+      assert.deepEqual(typesOf(chunks), [
+        "RUN_STARTED",
+        "TOOL_CALL_START",
+        "TOOL_CALL_ARGS",
+        "TOOL_CALL_END",
+        "RUN_FINISHED"
+      ])
+    }
+    const example = await run(adapter, { tools: [removeCards] })
+    assert.equal(textIn(example), `  Hi ${SEEN_CALL}`)
+    assert.deepEqual(madeCalls(example), [])
+    assert.equal(textIn(await run(adapter, { tools: [removeCards] })), "  Hi")
+    assert.equal(textIn(await run(adapter, { tools: [removeCards] })), "  ")
+  }
+})
+
 const reasoningIn = (chunks: Array<Chunk>) =>
   chunks
     .filter((c) => c.type === "REASONING_MESSAGE_CONTENT")
