@@ -41,12 +41,22 @@
  *
  * Only a call that stands alone is made, in the forms the iPhone writes: on
  * its own line (at the line's start, not indented as code, nothing after it),
- * or as a fence whose whole body is the call. A call in a sentence or in a
+ * or as a fence whose whole body is calls, one to a line. A call in a sentence or in a
  * code span (`add_label{…}` in an explanation), in an indented code block, or
  * in a fence with anything else is an example, and stays text.
  */
 import { validateJsonSchema } from "@tanstack/ai"
 import type { Tool } from "@tanstack/ai"
+
+/**
+ * The optional key a tool that takes no arguments gets before iOS/macOS 27 (see the AFM adapter's `keyedParameters`). There, AFM 2
+ * Core writes a call to a tool whose arguments have no properties as an object it can't close (`{"}}]`), and the
+ * framework fails to decode it (iPad, 13 of 13 runs). It writes a key all the same, so the tool is given one. Of the
+ * keys tried with DeckGen's prompt ("call lookupCards with its name"), "" failed 6 of 6 (`{"Thoughtseize"}`: the name
+ * with no key); "input" and "name" each decoded 6 of 6, and "Hi" called no tool with either (6 of 6). For "undo the
+ * last change", "name" called undo 4 of 5 and "input" 2 of 5.
+ */
+export const NO_ARGUMENTS_KEY = "name"
 
 export type WrittenCall = { name: string; arguments: Record<string, unknown> }
 
@@ -126,7 +136,13 @@ function readValue(
           if (typeof name !== "string") return undefined
           const item = value(i + key[0].length)
           if (!item) return undefined
-          object[name] = item.value
+          // An own key whatever its name: assigned, `__proto__` would set the object's prototype and be no key.
+          Object.defineProperty(object, name, {
+            value: item.value,
+            enumerable: true,
+            writable: true,
+            configurable: true
+          })
           i = item.end
         } else {
           const item = value(i)
@@ -276,7 +292,12 @@ export class WrittenCallStream {
 
   private readonly supplied: ReadonlySet<string>
 
-  /** Tools that take no arguments, given an optional key the model may write (the AFM adapter's `keyedParameters`): their calls get `{}`. */
+  /**
+   * Tools that take no arguments, given an optional key the model may write (`NO_ARGUMENTS_KEY`, the AFM adapter's
+   * `keyedParameters`): their calls are `{}` or that key with a string, and nothing else (see `call`). Any other call to
+   * one is no call, and leaves its whole reply text: `undoLastChange{board:<ctrl46>sideboard<ctrl46>}` after an
+   * add, in one fence, ran both tools when every key was dropped.
+   */
   private readonly keyed: ReadonlySet<string>
 
   constructor(
@@ -290,9 +311,25 @@ export class WrittenCallStream {
     this.openers = [...this.tools.keys(), "call"]
   }
 
-  /** A written call as `chat()` gets it: a tool given that key gets no arguments, before its schema is checked. */
-  private call(name: string, value: Record<string, unknown>): WrittenCall {
-    return { name, arguments: this.keyed.has(name) ? {} : value }
+  /**
+   * A written call as `chat()` gets it, or undefined where it can't be one. A tool given that key gets no arguments:
+   * its call is `{}` or the key with a string, and anything else (another key, or the key holding anything but a
+   * string) is no call, whatever the tool's own schema allows. Its schema may be open (`{ properties: {} }`), or
+   * none, and would take `{ board: "sideboard" }`.
+   */
+  private call(
+    name: string,
+    value: Record<string, unknown>
+  ): WrittenCall | undefined {
+    if (!this.keyed.has(name)) return { name, arguments: value }
+    const keys = Object.keys(value)
+    const keyOnly = keys.every((key) => key === NO_ARGUMENTS_KEY)
+    if (
+      !keyOnly ||
+      (keys.length > 0 && typeof value[NO_ARGUMENTS_KEY] !== "string")
+    )
+      return undefined
+    return { name, arguments: {} }
   }
 
   push(text: string): { text: string; calls: Array<WrittenCall> } {
@@ -304,22 +341,36 @@ export class WrittenCallStream {
   }
 
   /**
-   * The call a fence's body is, where the whole body is one call in the
-   * model's own format (```bash\nupdate_deck_settings{…}\n```, or after
-   * "call:"). Any other body is display-only: nothing in it is a call.
+   * The calls a fence's body is, where the whole body is calls in the model's
+   * own format, each on a line of its own (```bash\nupdate_deck_settings{…}\n```,
+   * or after "call:"), in the order written. AFM 3 Core (an iPhone, iOS 27)
+   * wrote "add a force of will then remove it" as two such lines in one
+   * ```bash fence. A body with anything else, a line of text or a call that
+   * doesn't read whole, is display-only: nothing in it is a call.
    */
   private fencedCall(body: string): Array<WrittenCall> {
+    const calls: Array<WrittenCall> = []
     const text = body.trim()
-    const call = this.callAt(text, 0)
-    if (!call) return []
-    const read = readValue(text, call.brace, this.supplied)
-    if (!read || !isRecord(read.value)) return []
-    const end = call.wrap
-      ? text.startsWith(call.wrap, read.end) && read.end + call.wrap.length
-      : read.end
-    return end === text.length && read.tokens + this.wrapTokens(call) > 0
-      ? [this.call(call.name, read.value)]
-      : []
+    let i = 0
+    while (i < text.length) {
+      const call = this.callAt(text, i)
+      if (!call) return []
+      const read = readValue(text, call.brace, this.supplied)
+      if (!read || !isRecord(read.value)) return []
+      const end = call.wrap
+        ? text.startsWith(call.wrap, read.end) && read.end + call.wrap.length
+        : read.end
+      if (end === false || read.tokens + this.wrapTokens(call) === 0) return []
+      // The next call starts a line of its own: only spaces, then a line break, after this one.
+      const rest = /^[ \t]*(\r?\n\s*|$)/.exec(text.slice(end))
+      if (!rest || (rest[1] === "" && end + rest[0].length < text.length))
+        return []
+      const made = this.call(call.name, read.value)
+      if (!made) return []
+      calls.push(made)
+      i = end + rest[0].length
+    }
+    return calls
   }
 
   /**
@@ -514,7 +565,9 @@ export class WrittenCallStream {
             alone &&
             isRecord(read.value) &&
             read.tokens + this.wrapTokens(call) > 0
-              ? [this.call(name, read.value)]
+              ? [this.call(name, read.value)].filter(
+                  (c): c is WrittenCall => c !== undefined
+                )
               : []
           if (found(calls)) return show(i, calls)
           i = floor = read.end

@@ -72,7 +72,7 @@ import { answerIn, jsonAsk, underLabel } from "./repair.js"
 import { toNativeSchema } from "./schema.js"
 import * as SystemLanguageModel from "./system-language-model.js"
 import { TURN_HEADER, turnBoundary } from "./turn-boundary.js"
-import { WrittenCallStream } from "./written-calls.js"
+import { NO_ARGUMENTS_KEY, WrittenCallStream } from "./written-calls.js"
 import type { WrittenCall } from "./written-calls.js"
 
 export type AfmConfig = {
@@ -326,16 +326,6 @@ const emptyObjectOf = (parameters: NativeGenerationSchema) => {
     ? object
     : undefined
 }
-
-/**
- * The optional key a tool that takes no arguments gets before iOS/macOS 27 (see `keyedParameters`). There, AFM 2
- * Core writes a call to a tool whose arguments have no properties as an object it can't close (`{"}}]`), and the
- * framework fails to decode it (iPad, 13 of 13 runs). It writes a key all the same, so the tool is given one. Of the
- * keys tried with DeckGen's prompt ("call lookupCards with its name"), "" failed 6 of 6 (`{"Thoughtseize"}`: the name
- * with no key); "input" and "name" each decoded 6 of 6, and "Hi" called no tool with either (6 of 6). For "undo the
- * last change", "name" called undo 4 of 5 and "input" 2 of 5.
- */
-const NO_ARGUMENTS_KEY = "name"
 
 /**
  * The arguments of a tool that takes none (see `takesNoArguments`), as the framework gets them before iOS/macOS 27:

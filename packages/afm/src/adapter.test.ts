@@ -6369,3 +6369,240 @@ test("destroy() as a structured answer is refused ends the stream with an error:
   assert.equal(native.named("createSession").length, 1)
   assert.equal(native.named("respond").length, 1)
 })
+
+/** A deck's card counts, changed by an add tool that takes 30 ms and a remove tool that doesn't wait. */
+function deckOf(
+  undoSchema: Record<string, unknown> | "none" = {
+    type: "object",
+    properties: {},
+    additionalProperties: false
+  }
+) {
+  const deck = new Map<string, number>()
+  const ran: Array<string> = []
+  const cards = {
+    type: "object",
+    properties: {
+      cards: {
+        type: "array",
+        items: {
+          type: "object",
+          properties: {
+            board: { type: "string" },
+            name: { type: "string" },
+            quantity: { type: "integer" }
+          },
+          required: ["board", "name", "quantity"],
+          additionalProperties: false
+        }
+      }
+    },
+    required: ["cards"],
+    additionalProperties: false
+  }
+  type Cards = {
+    cards: Array<{ name: string; quantity: number }>
+  }
+  const tools = [
+    {
+      name: "addCardsByName",
+      description: "",
+      inputSchema: cards,
+      execute: async ({ cards }: Cards) => {
+        await new Promise((resolve) => setTimeout(resolve, 30))
+        for (const card of cards)
+          deck.set(card.name, (deck.get(card.name) ?? 0) + card.quantity)
+        ran.push("addCardsByName")
+        return { success: true }
+      }
+    },
+    {
+      name: "removeCardsByName",
+      description: "",
+      inputSchema: cards,
+      execute: async ({ cards }: Cards) => {
+        for (const card of cards)
+          deck.set(
+            card.name,
+            Math.max(0, (deck.get(card.name) ?? 0) - card.quantity)
+          )
+        ran.push("removeCardsByName")
+        return { success: true }
+      }
+    },
+    {
+      name: "undoLastChange",
+      description: "",
+      ...(undoSchema !== "none" && { inputSchema: undoSchema }),
+      execute: async (input: unknown) => {
+        ran.push(`undoLastChange ${JSON.stringify(input)}`)
+        return { success: true }
+      }
+    }
+  ]
+  return { deck, ran, tools }
+}
+
+const fenced = (...calls: Array<string>) =>
+  `Ah, the flutter of willpower—what a choice! I shall summon "Force of Will" and add it, then swiftly remove it.\n\n\`\`\`bash\n${calls.join("\n")}\n\`\`\``
+const addFow =
+  "addCardsByName{cards:[{board:<ctrl46>mainboard<ctrl46>,name:<ctrl46>Force of Will<ctrl46>,quantity:1}]}"
+
+test("through chat() with sequential tools, a fence's written calls run in the order written, the first one slow: add, then remove, leaves none", async () => {
+  for (const answer of [
+    native.answer,
+    { ...native.answer, toolCallingModes: true }
+  ]) {
+    native = new FakeNative()
+    native.answer = answer
+    native.replies = [
+      [
+        {
+          type: "done",
+          text: fenced(
+            addFow,
+            addFow.replace("addCardsByName", "removeCardsByName")
+          )
+        }
+      ],
+      [{ type: "done", text: "Added, then removed." }]
+    ]
+    const { deck, ran, tools } = deckOf()
+    for await (const _ of chat({
+      adapter: afmText({ native }),
+      threadId: "fow",
+      messages: [
+        { role: "user", content: "add a force of will then remove it" }
+      ],
+      tools,
+      toolExecution: "sequential",
+      stream: true
+    } as never) as unknown as AsyncIterable<Chunk>);
+    assert.deepEqual(ran, ["addCardsByName", "removeCardsByName"])
+    assert.equal(deck.get("Force of Will"), 0)
+  }
+})
+
+test("through chat(), a fence with a call that doesn't fit its tool runs none of its calls: a key a tool that takes none doesn't have, before iOS/macOS 27 too", async () => {
+  for (const answer of [
+    native.answer,
+    { ...native.answer, toolCallingModes: true }
+  ]) {
+    native = new FakeNative()
+    native.answer = answer
+    const reply = fenced(
+      addFow,
+      "undoLastChange{board:<ctrl46>sideboard<ctrl46>}"
+    )
+    native.replies = [[{ type: "done", text: reply }]]
+    const { ran, tools } = deckOf()
+    const chunks: Array<Chunk> = []
+    for await (const chunk of chat({
+      adapter: afmText({ native }),
+      threadId: "fow-undo",
+      messages: [{ role: "user", content: "add a force of will then undo it" }],
+      tools,
+      stream: true
+    } as never) as unknown as AsyncIterable<Chunk>)
+      chunks.push(chunk)
+    assert.deepEqual(ran, [], JSON.stringify(answer))
+    assert.equal(textIn(chunks), reply)
+  }
+})
+
+test("before iOS/macOS 27, a written call to a tool that takes no arguments, with only its given key, runs with none", async () => {
+  native = new FakeNative()
+  native.replies = [
+    [
+      {
+        type: "done",
+        text: fenced("undoLastChange{name:<ctrl46>undo<ctrl46>}")
+      }
+    ],
+    [{ type: "done", text: "Undone." }]
+  ]
+  const { ran, tools } = deckOf()
+  for await (const _ of chat({
+    adapter: afmText({ native }),
+    threadId: "undo",
+    messages: [{ role: "user", content: "undo" }],
+    tools,
+    stream: true
+  } as never) as unknown as AsyncIterable<Chunk>);
+  assert.deepEqual(ran, ["undoLastChange {}"])
+})
+
+test("before iOS/macOS 27, a written call to a tool that takes no arguments is `{}` or its given key with a string: anything else runs none of its fence, whatever the tool's schema", async () => {
+  const open = { type: "object", properties: {} }
+  const closed = { type: "object", properties: {}, additionalProperties: false }
+  for (const [schema, undo] of [
+    // DeckGen's open schema takes any key; so does a tool with no schema.
+    [open, "undoLastChange{board:<ctrl46>sideboard<ctrl46>}"],
+    ["none", "undoLastChange{board:<ctrl46>sideboard<ctrl46>}"],
+    [closed, "undoLastChange{board:<ctrl46>sideboard<ctrl46>}"],
+    // The key holding anything but a string.
+    [closed, "undoLastChange{name:{board:<ctrl46>sideboard<ctrl46>}}"],
+    [open, "undoLastChange{name:[<ctrl46>sideboard<ctrl46>]}"],
+    // The key with a string, beside another key.
+    [
+      open,
+      "undoLastChange{name:<ctrl46>undo<ctrl46>,board:<ctrl46>sideboard<ctrl46>}"
+    ],
+    // A key that, assigned, would set the object's prototype and be no key.
+    ...[open, closed, "none" as const].flatMap((schema) =>
+      [
+        'undoLastChange{"__proto__":<ctrl46>example<ctrl46>}',
+        "undoLastChange{__proto__:<ctrl46>example<ctrl46>}",
+        "undoLastChange{name:<ctrl46>undo<ctrl46>,__proto__:<ctrl46>example<ctrl46>}"
+      ].map((undo) => [schema, undo] as const)
+    ),
+    // Missing schema, the other bad forms.
+    ["none", "undoLastChange{name:{board:<ctrl46>sideboard<ctrl46>}}"],
+    ["none", "undoLastChange{name:[<ctrl46>sideboard<ctrl46>]}"]
+  ] as const) {
+    native = new FakeNative()
+    const reply = fenced(addFow, undo)
+    native.replies = [[{ type: "done", text: reply }]]
+    const { ran, tools } = deckOf(schema)
+    const chunks: Array<Chunk> = []
+    for await (const chunk of chat({
+      adapter: afmText({ native }),
+      threadId: "keyed",
+      messages: [{ role: "user", content: "add a force of will then undo it" }],
+      tools,
+      toolExecution: "sequential",
+      stream: true
+    } as never) as unknown as AsyncIterable<Chunk>)
+      chunks.push(chunk)
+    assert.deepEqual(ran, [], `${JSON.stringify(schema)} ${undo}`)
+    assert.equal(textIn(chunks), reply, undo)
+  }
+  // With the key and a string, or nothing, it runs with `{}`, its schema open, closed or none.
+  for (const schema of [open, closed, "none" as const])
+    for (const undo of [
+      "undoLastChange{name:<ctrl46>undo<ctrl46>}",
+      "<ctrl46>undoLastChange{}<ctrl46>"
+    ]) {
+      native = new FakeNative()
+      native.replies = [
+        [{ type: "done", text: fenced(addFow, undo) }],
+        [{ type: "done", text: "Done." }]
+      ]
+      const { ran, tools } = deckOf(schema)
+      for await (const _ of chat({
+        adapter: afmText({ native }),
+        threadId: "keyed-ok",
+        messages: [
+          { role: "user", content: "add a force of will then undo it" }
+        ],
+        tools,
+        toolExecution: "sequential",
+        stream: true
+      } as never) as unknown as AsyncIterable<Chunk>);
+      assert.deepEqual(
+        ran,
+        ["addCardsByName", "undoLastChange {}"],
+        `${JSON.stringify(schema)} ${undo}`
+      )
+    }
+})
