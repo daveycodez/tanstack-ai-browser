@@ -6372,7 +6372,7 @@ test("destroy() as a structured answer is refused ends the stream with an error:
 
 /** A deck's card counts, changed by an add tool that takes 30 ms and a remove tool that doesn't wait. */
 function deckOf(
-  undoSchema: Record<string, unknown> | undefined = {
+  undoSchema: Record<string, unknown> | "none" = {
     type: "object",
     properties: {},
     additionalProperties: false
@@ -6433,7 +6433,7 @@ function deckOf(
     {
       name: "undoLastChange",
       description: "",
-      ...(undoSchema && { inputSchema: undoSchema }),
+      ...(undoSchema !== "none" && { inputSchema: undoSchema }),
       execute: async (input: unknown) => {
         ran.push(`undoLastChange ${JSON.stringify(input)}`)
         return { success: true }
@@ -6538,7 +6538,7 @@ test("before iOS/macOS 27, a written call to a tool that takes no arguments is `
   for (const [schema, undo] of [
     // DeckGen's open schema takes any key; so does a tool with no schema.
     [open, "undoLastChange{board:<ctrl46>sideboard<ctrl46>}"],
-    [undefined, "undoLastChange{board:<ctrl46>sideboard<ctrl46>}"],
+    ["none", "undoLastChange{board:<ctrl46>sideboard<ctrl46>}"],
     [closed, "undoLastChange{board:<ctrl46>sideboard<ctrl46>}"],
     // The key holding anything but a string.
     [closed, "undoLastChange{name:{board:<ctrl46>sideboard<ctrl46>}}"],
@@ -6547,7 +6547,18 @@ test("before iOS/macOS 27, a written call to a tool that takes no arguments is `
     [
       open,
       "undoLastChange{name:<ctrl46>undo<ctrl46>,board:<ctrl46>sideboard<ctrl46>}"
-    ]
+    ],
+    // A key that, assigned, would set the object's prototype and be no key.
+    ...[open, closed, "none" as const].flatMap((schema) =>
+      [
+        'undoLastChange{"__proto__":<ctrl46>example<ctrl46>}',
+        "undoLastChange{__proto__:<ctrl46>example<ctrl46>}",
+        "undoLastChange{name:<ctrl46>undo<ctrl46>,__proto__:<ctrl46>example<ctrl46>}"
+      ].map((undo) => [schema, undo] as const)
+    ),
+    // Missing schema, the other bad forms.
+    ["none", "undoLastChange{name:{board:<ctrl46>sideboard<ctrl46>}}"],
+    ["none", "undoLastChange{name:[<ctrl46>sideboard<ctrl46>]}"]
   ] as const) {
     native = new FakeNative()
     const reply = fenced(addFow, undo)
@@ -6567,7 +6578,7 @@ test("before iOS/macOS 27, a written call to a tool that takes no arguments is `
     assert.equal(textIn(chunks), reply, undo)
   }
   // With the key and a string, or nothing, it runs with `{}`, its schema open, closed or none.
-  for (const schema of [open, closed, undefined])
+  for (const schema of [open, closed, "none" as const])
     for (const undo of [
       "undoLastChange{name:<ctrl46>undo<ctrl46>}",
       "<ctrl46>undoLastChange{}<ctrl46>"

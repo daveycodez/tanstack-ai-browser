@@ -136,7 +136,13 @@ function readValue(
           if (typeof name !== "string") return undefined
           const item = value(i + key[0].length)
           if (!item) return undefined
-          object[name] = item.value
+          // An own key whatever its name: assigned, `__proto__` would set the object's prototype and be no key.
+          Object.defineProperty(object, name, {
+            value: item.value,
+            enumerable: true,
+            writable: true,
+            configurable: true
+          })
           i = item.end
         } else {
           const item = value(i)
