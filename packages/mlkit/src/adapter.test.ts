@@ -879,6 +879,43 @@ test("a call opened with a quote the request holds the <ctrl43> of stays text", 
   assert.deepEqual(madeCalls(chunks), [])
 })
 
+test("through chat(), an unfinished written call runs nothing, alone or after a whole one", async () => {
+  const ran: Array<string> = []
+  // Schemas that would take an empty call and an empty list.
+  const tool = (name: string) => ({
+    name,
+    description: "",
+    inputSchema: {
+      type: "object",
+      properties: { cards: { type: "array", items: { type: "string" } } }
+    },
+    execute: async () => {
+      ran.push(name)
+      return { ok: true }
+    }
+  })
+  const replies = [
+    "<ctrl42>call:removeCards{<ctrl43>",
+    "<ctrl42>call:removeCards{cards:[<ctrl43>",
+    '<ctrl42>call:addCards{cards:["Opt"]}<ctrl43>\n<ctrl42>call:removeCards{cards:[<ctrl43>',
+    '<ctrl42>call:addCards{cards:["Opt"],cards:<ctrl46>Opt"}<ctrl43>'
+  ]
+  for (const size of [1, 1000])
+    for (const reply of replies) {
+      native.replies = [streamed(reply, size), streamed("Done.")]
+      let text = ""
+      for await (const chunk of chat({
+        adapter: mlkitText({ native }),
+        threadId: "thread",
+        messages: [user("Add Opt, then clear the deck.")],
+        tools: [tool("addCards"), tool("removeCards")]
+      } as never) as AsyncIterable<Chunk>)
+        if (chunk.type === "TEXT_MESSAGE_CONTENT") text += chunk.delta as string
+      assert.equal(text, reply)
+    }
+  assert.deepEqual(ran, [])
+})
+
 test("through chat(), the Pixel's call with a string opened by a token and closed by a quote runs once", async () => {
   const ran: Array<unknown> = []
   const editCards = {

@@ -304,14 +304,75 @@ test("a string the reply never closes, with either delimiter, makes no call", ()
     assert.deepEqual(writtenCalls(text, [editCards]), [])
 })
 
-test("brackets the call leaves open at its closing token are closed, where only one reading does", () => {
+test("only the call's own brace, left open after a whole value, closes at its closing token", () => {
   const open: Tool = { name: "note", description: "" }
   assert.deepEqual(
-    writtenCalls("<ctrl42>call:note{a:[1,{b:<ctrl46>x<ctrl46><ctrl43>", [open]),
+    writtenCalls("<ctrl42>call:note{a:[1,{b:<ctrl46>x<ctrl46>}]<ctrl43>", [
+      open
+    ]),
     [{ name: "note", arguments: { a: [1, { b: "x" }] } }]
   )
-  // A bracket closed that wasn't open is no call.
-  assert.deepEqual(writtenCalls("<ctrl42>call:note{a:1}}<ctrl43>", [open]), [])
+  for (const text of [
+    // An unfinished call: nothing in it, an object or a list just opened, a value cut off.
+    "<ctrl42>call:note{<ctrl43>",
+    "<ctrl42>call:note{cards:[<ctrl43>",
+    "<ctrl42>call:note{cards:{<ctrl43>",
+    "<ctrl42>call:note{a:1,<ctrl43>",
+    "<ctrl42>call:note{a:<ctrl43>",
+    // Brackets inside it left open: only the call's own closes.
+    "<ctrl42>call:note{a:[1,{b:<ctrl46>x<ctrl46><ctrl43>",
+    "<ctrl42>call:note{a:[1,2<ctrl43>",
+    "<ctrl42>call:note{a:{b:1<ctrl43>",
+    // A bracket closed that wasn't open.
+    "<ctrl42>call:note{a:1}}<ctrl43>"
+  ])
+    assert.deepEqual(writtenCalls(text, [open]), [], text)
+})
+
+test("through a reply, a whole call beside an unfinished one makes neither", () => {
+  const open: Tool = { name: "note", description: "" }
+  assert.deepEqual(
+    writtenCalls(
+      '<ctrl42>call:note{a:"x"}<ctrl43>\n<ctrl42>call:note{cards:[<ctrl43>',
+      [open]
+    ),
+    []
+  )
+})
+
+test("a value JSON can't decode is no call, never one dropped or kept as written", () => {
+  const open: Tool = { name: "note", description: "" }
+  for (const text of [
+    // Lenient readings (a quote closing a marked string elsewhere, or the brace left open).
+    '<ctrl42>call:note{quantity:01,board:<ctrl46>deck"}<ctrl43>',
+    '<ctrl42>call:note{name:"Opt\\q",board:<ctrl46>deck"}<ctrl43>',
+    '<ctrl42>call:note{name:"Opt\\q<ctrl46>}<ctrl43>',
+    "<ctrl42>call:note{quantity:01<ctrl43>",
+    "<ctrl42>call:note{quantity:1.<ctrl43>",
+    // Strict ones.
+    "<ctrl42>call:note{quantity:01}<ctrl43>",
+    '<ctrl42>call:note{name:"Opt\\q"}<ctrl43>'
+  ])
+    assert.deepEqual(writtenCalls(text, [open]), [], text)
+  // Escapes JSON reads are read.
+  assert.deepEqual(
+    writtenCalls('<ctrl42>call:note{name:"Opt\\n\\u0041<ctrl46>}<ctrl43>', [
+      open
+    ]),
+    [{ name: "note", arguments: { name: "Opt\nA" } }]
+  )
+})
+
+test("a key written twice in an object is no call, at any depth", () => {
+  const open: Tool = { name: "note", description: "" }
+  for (const text of [
+    '<ctrl42>call:note{board:"sideboard",board:<ctrl46>mainboard"}<ctrl43>',
+    '<ctrl42>call:note{board:"sideboard",board:"mainboard"}<ctrl43>',
+    "<ctrl42>call:note{board:<ctrl46>a<ctrl46>,board:<ctrl46>a<ctrl46>}<ctrl43>",
+    '<ctrl42>call:note{cards:[{name:"x",name:<ctrl46>y"}]}<ctrl43>',
+    '<ctrl42>call:note{a:1,"a":2}<ctrl43>'
+  ])
+    assert.deepEqual(writtenCalls(text, [open]), [], text)
 })
 
 // Every mix of the call's marks (<ctrl42>, <ctrl43>, a string's <ctrl46>) with plain quotes, one kind each.

@@ -153,7 +153,9 @@ function readValue(
           )
           if (!key) return undefined
           const name = key[1] !== undefined ? json(key[1]) : key[2]
-          if (typeof name !== "string") return undefined
+          // A key written twice gives one argument two values: which is meant is a guess.
+          if (typeof name !== "string" || Object.hasOwn(object, name))
+            return undefined
           const item = value(i + key[0].length)
           if (!item) return undefined
           // An own key whatever its name: assigned, `__proto__` would set the object's prototype and be no key.
@@ -397,11 +399,10 @@ function lenientRead(
       const close: string | undefined = text[k] === '"' ? '"' : token
       if (close && ends(k + close.length)) {
         const raw = text.slice(body, k)
-        const unquoted = open === '"' ? json(`"${raw}"`) : undefined
-        yield {
-          value: typeof unquoted === "string" ? unquoted : raw,
-          end: k + close.length
-        }
+        // A quoted string's escapes are JSON's, read as JSON reads them: one it can't read is no string.
+        const decoded = open === '"' ? json(`"${raw}"`) : raw
+        if (typeof decoded === "string")
+          yield { value: decoded, end: k + close.length }
       }
       // A string ends at its first mark, closed there or not at all; a quoted one at its first quote too. A
       // quote in a marked string may close it, or be its own: `<ctrl46>Say "hi"<ctrl46>`.
@@ -409,10 +410,11 @@ function lenientRead(
       k += close?.length ?? 1
     }
   }
-  function* value(i: number): Generator<Read<unknown>> {
+  /** A value from `i`; `outer` where it's the call's own arguments, whose brace alone may be left open. */
+  function* value(i: number, outer = false): Generator<Read<unknown>> {
     tick()
     i = skip(i)
-    if (text[i] === "{") yield* members(skip(i + 1), [])
+    if (text[i] === "{") yield* members(skip(i + 1), [], outer)
     else if (text[i] === "[") yield* items(skip(i + 1), [])
     else if (text[i] === '"' || tokenAt(i)) yield* strings(i)
     else {
@@ -420,8 +422,10 @@ function lenientRead(
         /^(?:-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?|true|false|null)/.exec(
           text.slice(i)
         )?.[0]
-      if (literal !== undefined)
-        yield { value: json(literal), end: i + literal.length }
+      // A number JSON can't read (`01`) is no value: never one dropped.
+      const read = literal === undefined ? undefined : json(literal)
+      if (literal !== undefined && read !== undefined)
+        yield { value: read, end: i + literal.length }
     }
   }
   const object = (entries: ReadonlyArray<[string, unknown]>) => {
@@ -437,12 +441,15 @@ function lenientRead(
   }
   function* members(
     i: number,
-    entries: ReadonlyArray<[string, unknown]>
+    entries: ReadonlyArray<[string, unknown]>,
+    outer: boolean
   ): Generator<Read<Record<string, unknown>>> {
     tick()
-    // Closed here, or left open at the call's closing token (which the call then reads).
     if (text[i] === "}") return yield { value: object(entries), end: i + 1 }
-    if (text.startsWith(CLOSING, i))
+    // The call's own brace, left open at its closing token after a whole value (which the call then
+    // reads), as the Pixel's was. Never an object or list inside it, and never a call with nothing in it,
+    // or one cut off after a comma: an unfinished call isn't made with what it has.
+    if (outer && entries.length > 0 && text.startsWith(CLOSING, i))
       return yield { value: object(entries), end: i }
     if (entries.length > 0) {
       if (text[i] !== ",") return
@@ -453,9 +460,11 @@ function lenientRead(
     )
     if (!key) return
     const name = key[1] !== undefined ? json(key[1]) : key[2]
-    if (typeof name !== "string") return
+    // A key written twice gives one argument two values: which is meant is a guess, so it's no reading.
+    if (typeof name !== "string" || entries.some(([seen]) => seen === name))
+      return
     for (const item of value(i + key[0].length))
-      yield* members(skip(item.end), [...entries, [name, item.value]])
+      yield* members(skip(item.end), [...entries, [name, item.value]], outer)
   }
   function* items(
     i: number,
@@ -463,7 +472,6 @@ function lenientRead(
   ): Generator<Read<Array<unknown>>> {
     tick()
     if (text[i] === "]") return yield { value: [...list], end: i + 1 }
-    if (text.startsWith(CLOSING, i)) return yield { value: [...list], end: i }
     if (list.length > 0) {
       if (text[i] !== ",") return
       i = skip(i + 1)
@@ -485,7 +493,7 @@ function lenientRead(
     head.lastIndex = i
     const match = head.exec(text)
     if (!match || !names.has(match[2] as string)) return
-    for (const read of value(head.lastIndex)) {
+    for (const read of value(head.lastIndex, true)) {
       const close = skip(read.end)
       const args = read.value
       if (typeof args !== "object" || args === null || Array.isArray(args))
