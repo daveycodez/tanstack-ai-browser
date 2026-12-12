@@ -6369,3 +6369,163 @@ test("destroy() as a structured answer is refused ends the stream with an error:
   assert.equal(native.named("createSession").length, 1)
   assert.equal(native.named("respond").length, 1)
 })
+
+/** A deck's card counts, changed by an add tool that takes 30 ms and a remove tool that doesn't wait. */
+function deckOf() {
+  const deck = new Map<string, number>()
+  const ran: Array<string> = []
+  const cards = {
+    type: "object",
+    properties: {
+      cards: {
+        type: "array",
+        items: {
+          type: "object",
+          properties: {
+            board: { type: "string" },
+            name: { type: "string" },
+            quantity: { type: "integer" }
+          },
+          required: ["board", "name", "quantity"],
+          additionalProperties: false
+        }
+      }
+    },
+    required: ["cards"],
+    additionalProperties: false
+  }
+  type Cards = {
+    cards: Array<{ name: string; quantity: number }>
+  }
+  const tools = [
+    {
+      name: "addCardsByName",
+      description: "",
+      inputSchema: cards,
+      execute: async ({ cards }: Cards) => {
+        await new Promise((resolve) => setTimeout(resolve, 30))
+        for (const card of cards)
+          deck.set(card.name, (deck.get(card.name) ?? 0) + card.quantity)
+        ran.push("addCardsByName")
+        return { success: true }
+      }
+    },
+    {
+      name: "removeCardsByName",
+      description: "",
+      inputSchema: cards,
+      execute: async ({ cards }: Cards) => {
+        for (const card of cards)
+          deck.set(
+            card.name,
+            Math.max(0, (deck.get(card.name) ?? 0) - card.quantity)
+          )
+        ran.push("removeCardsByName")
+        return { success: true }
+      }
+    },
+    {
+      name: "undoLastChange",
+      description: "",
+      inputSchema: {
+        type: "object",
+        properties: {},
+        additionalProperties: false
+      },
+      execute: async () => {
+        ran.push("undoLastChange")
+        return { success: true }
+      }
+    }
+  ]
+  return { deck, ran, tools }
+}
+
+const fenced = (...calls: Array<string>) =>
+  `Ah, the flutter of willpower—what a choice! I shall summon "Force of Will" and add it, then swiftly remove it.\n\n\`\`\`bash\n${calls.join("\n")}\n\`\`\``
+const addFow =
+  "addCardsByName{cards:[{board:<ctrl46>mainboard<ctrl46>,name:<ctrl46>Force of Will<ctrl46>,quantity:1}]}"
+
+test("through chat() with sequential tools, a fence's written calls run in the order written, the first one slow: add, then remove, leaves none", async () => {
+  for (const answer of [
+    native.answer,
+    { ...native.answer, toolCallingModes: true }
+  ]) {
+    native = new FakeNative()
+    native.answer = answer
+    native.replies = [
+      [
+        {
+          type: "done",
+          text: fenced(
+            addFow,
+            addFow.replace("addCardsByName", "removeCardsByName")
+          )
+        }
+      ],
+      [{ type: "done", text: "Added, then removed." }]
+    ]
+    const { deck, ran, tools } = deckOf()
+    for await (const _ of chat({
+      adapter: afmText({ native }),
+      threadId: "fow",
+      messages: [
+        { role: "user", content: "add a force of will then remove it" }
+      ],
+      tools,
+      toolExecution: "sequential",
+      stream: true
+    } as never) as unknown as AsyncIterable<Chunk>);
+    assert.deepEqual(ran, ["addCardsByName", "removeCardsByName"])
+    assert.equal(deck.get("Force of Will"), 0)
+  }
+})
+
+test("through chat(), a fence with a call that doesn't fit its tool runs none of its calls: a key a tool that takes none doesn't have, before iOS/macOS 27 too", async () => {
+  for (const answer of [
+    native.answer,
+    { ...native.answer, toolCallingModes: true }
+  ]) {
+    native = new FakeNative()
+    native.answer = answer
+    const reply = fenced(
+      addFow,
+      "undoLastChange{board:<ctrl46>sideboard<ctrl46>}"
+    )
+    native.replies = [[{ type: "done", text: reply }]]
+    const { ran, tools } = deckOf()
+    const chunks: Array<Chunk> = []
+    for await (const chunk of chat({
+      adapter: afmText({ native }),
+      threadId: "fow-undo",
+      messages: [{ role: "user", content: "add a force of will then undo it" }],
+      tools,
+      stream: true
+    } as never) as unknown as AsyncIterable<Chunk>)
+      chunks.push(chunk)
+    assert.deepEqual(ran, [], JSON.stringify(answer))
+    assert.equal(textIn(chunks), reply)
+  }
+})
+
+test("before iOS/macOS 27, a written call to a tool that takes no arguments, with only its given key, runs with none", async () => {
+  native = new FakeNative()
+  native.replies = [
+    [
+      {
+        type: "done",
+        text: fenced("undoLastChange{name:<ctrl46>undo<ctrl46>}")
+      }
+    ],
+    [{ type: "done", text: "Undone." }]
+  ]
+  const { ran, tools } = deckOf()
+  for await (const _ of chat({
+    adapter: afmText({ native }),
+    threadId: "undo",
+    messages: [{ role: "user", content: "undo" }],
+    tools,
+    stream: true
+  } as never) as unknown as AsyncIterable<Chunk>);
+  assert.deepEqual(ran, ["undoLastChange"])
+})

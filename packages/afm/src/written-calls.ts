@@ -48,6 +48,16 @@
 import { validateJsonSchema } from "@tanstack/ai"
 import type { Tool } from "@tanstack/ai"
 
+/**
+ * The optional key a tool that takes no arguments gets before iOS/macOS 27 (see the AFM adapter's `keyedParameters`). There, AFM 2
+ * Core writes a call to a tool whose arguments have no properties as an object it can't close (`{"}}]`), and the
+ * framework fails to decode it (iPad, 13 of 13 runs). It writes a key all the same, so the tool is given one. Of the
+ * keys tried with DeckGen's prompt ("call lookupCards with its name"), "" failed 6 of 6 (`{"Thoughtseize"}`: the name
+ * with no key); "input" and "name" each decoded 6 of 6, and "Hi" called no tool with either (6 of 6). For "undo the
+ * last change", "name" called undo 4 of 5 and "input" 2 of 5.
+ */
+export const NO_ARGUMENTS_KEY = "name"
+
 export type WrittenCall = { name: string; arguments: Record<string, unknown> }
 
 const isRecord = (value: unknown): value is Record<string, unknown> =>
@@ -276,7 +286,12 @@ export class WrittenCallStream {
 
   private readonly supplied: ReadonlySet<string>
 
-  /** Tools that take no arguments, given an optional key the model may write (the AFM adapter's `keyedParameters`): their calls get `{}`. */
+  /**
+   * Tools that take no arguments, given an optional key the model may write (`NO_ARGUMENTS_KEY`, the AFM adapter's
+   * `keyedParameters`): their calls lose that key, and only that one, before they're checked. A call with any other
+   * key doesn't fit, and leaves its whole reply text: `undoLastChange{board:<ctrl46>sideboard<ctrl46>}` after an
+   * add, in one fence, ran both tools when every key was dropped.
+   */
   private readonly keyed: ReadonlySet<string>
 
   constructor(
@@ -292,7 +307,9 @@ export class WrittenCallStream {
 
   /** A written call as `chat()` gets it: a tool given that key gets no arguments, before its schema is checked. */
   private call(name: string, value: Record<string, unknown>): WrittenCall {
-    return { name, arguments: this.keyed.has(name) ? {} : value }
+    if (!this.keyed.has(name)) return { name, arguments: value }
+    const { [NO_ARGUMENTS_KEY]: _key, ...rest } = value
+    return { name, arguments: rest }
   }
 
   push(text: string): { text: string; calls: Array<WrittenCall> } {
