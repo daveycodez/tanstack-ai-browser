@@ -1,3 +1,13 @@
+## 0.3.29 (2026-12-12)
+
+### 🩹 Fixes
+
+- **webgllm:** webgllm 0.4.2, LFM3's budget cut leaves room for a tool call ([b74690b](https://github.com/daveycodez/tanstack-ai-browser/commit/b74690b))
+
+### ❤️ Thank You
+
+- daveycodez
+
 ## 0.3.28 (2026-12-11)
 
 ### 🩹 Fixes
