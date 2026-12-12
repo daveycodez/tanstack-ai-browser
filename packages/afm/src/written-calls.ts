@@ -288,8 +288,8 @@ export class WrittenCallStream {
 
   /**
    * Tools that take no arguments, given an optional key the model may write (`NO_ARGUMENTS_KEY`, the AFM adapter's
-   * `keyedParameters`): their calls lose that key, and only that one, before they're checked. A call with any other
-   * key doesn't fit, and leaves its whole reply text: `undoLastChange{board:<ctrl46>sideboard<ctrl46>}` after an
+   * `keyedParameters`): their calls are `{}` or that key with a string, and nothing else (see `call`). Any other call to
+   * one is no call, and leaves its whole reply text: `undoLastChange{board:<ctrl46>sideboard<ctrl46>}` after an
    * add, in one fence, ran both tools when every key was dropped.
    */
   private readonly keyed: ReadonlySet<string>
@@ -305,11 +305,25 @@ export class WrittenCallStream {
     this.openers = [...this.tools.keys(), "call"]
   }
 
-  /** A written call as `chat()` gets it: a tool given that key gets no arguments, before its schema is checked. */
-  private call(name: string, value: Record<string, unknown>): WrittenCall {
+  /**
+   * A written call as `chat()` gets it, or undefined where it can't be one. A tool given that key gets no arguments:
+   * its call is `{}` or the key with a string, and anything else (another key, or the key holding anything but a
+   * string) is no call, whatever the tool's own schema allows. Its schema may be open (`{ properties: {} }`), or
+   * none, and would take `{ board: "sideboard" }`.
+   */
+  private call(
+    name: string,
+    value: Record<string, unknown>
+  ): WrittenCall | undefined {
     if (!this.keyed.has(name)) return { name, arguments: value }
-    const { [NO_ARGUMENTS_KEY]: _key, ...rest } = value
-    return { name, arguments: rest }
+    const keys = Object.keys(value)
+    const keyOnly = keys.every((key) => key === NO_ARGUMENTS_KEY)
+    if (
+      !keyOnly ||
+      (keys.length > 0 && typeof value[NO_ARGUMENTS_KEY] !== "string")
+    )
+      return undefined
+    return { name, arguments: {} }
   }
 
   push(text: string): { text: string; calls: Array<WrittenCall> } {
@@ -345,7 +359,9 @@ export class WrittenCallStream {
       const rest = /^[ \t]*(\r?\n\s*|$)/.exec(text.slice(end))
       if (!rest || (rest[1] === "" && end + rest[0].length < text.length))
         return []
-      calls.push(this.call(call.name, read.value))
+      const made = this.call(call.name, read.value)
+      if (!made) return []
+      calls.push(made)
       i = end + rest[0].length
     }
     return calls
@@ -543,7 +559,9 @@ export class WrittenCallStream {
             alone &&
             isRecord(read.value) &&
             read.tokens + this.wrapTokens(call) > 0
-              ? [this.call(name, read.value)]
+              ? [this.call(name, read.value)].filter(
+                  (c): c is WrittenCall => c !== undefined
+                )
               : []
           if (found(calls)) return show(i, calls)
           i = floor = read.end
