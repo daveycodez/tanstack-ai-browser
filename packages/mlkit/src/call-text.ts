@@ -17,16 +17,17 @@
  * one string quoted and one between tokens. `readCalls` reads such calls
  * from the reply (see `writtenCalls`).
  */
+import { validateJsonSchema } from "@tanstack/ai"
+import type { Tool } from "@tanstack/ai"
+
 const OPENING = "<ctrl42>"
 const CLOSING = "<ctrl43>"
 
 export function callTextFilter() {
-  /** The whole text pushed: whether a call stands alone is read from all of it. */
+  /** The whole text pushed: a reply's calls are read from all of it. */
   let whole = ""
   /** Text from the opening token on, or the end of a chunk that may be the start of one. */
   let held = ""
-  /** Where in `whole` the held call text starts. */
-  let from = 0
   let inCall = false
   return {
     push(text: string): string {
@@ -40,7 +41,6 @@ export function callTextFilter() {
       if (at >= 0) {
         inCall = true
         held = all.slice(at)
-        from = whole.length - all.length + at
         return all.slice(0, at)
       }
       // The end of the text may be the opening token's start: it waits for the next chunk.
@@ -56,22 +56,21 @@ export function callTextFilter() {
     },
     /**
      * The calls the reply writes out (see `writtenCalls`), for a response ML
-     * Kit read none from. Their text leaves what's held, and what's left is
-     * the reply's text, which `end` then gives whatever it's told.
+     * Kit read none from. Where it makes them, the reply is nothing but them,
+     * and nothing is held to show.
      */
-    readCalls(tools: ReadonlySet<string>): Array<WrittenCall> {
+    readCalls(tools: ReadonlyArray<Tool>): Array<WrittenCall> {
       if (!inCall) return []
-      const read = writtenCalls(whole, tools, from)
-      if (read.calls.length > 0) {
-        held = read.text
+      const calls = writtenCalls(whole, tools)
+      if (calls.length > 0) {
+        held = ""
         inCall = false
       }
-      return read.calls
+      return calls
     },
     end(calledTools: boolean): string {
       const rest = calledTools && inCall ? "" : held
       held = whole = ""
-      from = 0
       inCall = false
       return rest
     }
@@ -235,93 +234,58 @@ function callIn(
   }
 }
 
-/** Whether `i` starts a line, after up to three spaces (four are indented code). */
-function startsLine(text: string, i: number): boolean {
-  let j = i
-  while (j > 0 && i - j < 3 && text[j - 1] === " ") j--
-  return j === 0 || text[j - 1] === "\n"
+/** Whether a call's arguments pass its tool's input schema, as `chat()` checks them before running it. */
+function fits(call: WrittenCall, tools: ReadonlyArray<Tool>): boolean {
+  const tool = tools.find((offered) => offered.name === call.name)
+  if (!tool) return false
+  const schema = tool.inputSchema ?? { type: "object", properties: {} }
+  return !validateJsonSchema(schema, call.arguments).issues
 }
-
-/** Where `i` is a line's end: a line feed, CR LF, or the text's end. */
-const lineEnds = (text: string, i: number) =>
-  i === text.length || text[i] === "\n" || text.startsWith("\r\n", i)
-
-/**
- * Markup that can make the text after it code, or hide it: a backtick (a code
- * span, or a fence), a run of tildes that can open a fence, an HTML element
- * whose content is shown as written, an HTML comment.
- */
-const CODE = /`|~~~|<!--|<(?:pre|code|xmp|samp|kbd|tt|textarea|script|style)\b/i
 
 /**
  * The calls a reply writes out in Gemini Nano's own format,
- * `<ctrl42>call:NAME{…}<ctrl43>`, in the order written, and its text from
- * `from` on without them.
+ * `<ctrl42>call:NAME{…}<ctrl43>`, in the order written, where the reply is
+ * nothing but them: blocks and whitespace, as the Pixel's was (the first
+ * block on a line indented three spaces at most, since four or a tab make a
+ * Markdown code block). Any other
+ * text, before, between or after them, and the reply makes no call. A
+ * reply's text may show a call on purpose (in quotes, in a code example,
+ * after "Do not run the following:"), and telling an example from a call by
+ * the words around it is guesswork. A reply that is only calls has no words
+ * around them.
  *
- * A reply's text may show a call on purpose: an example in a code span or a
- * fence, a call in a sentence ("Do not run … yet"). So its calls are made
- * only where every block it writes is one that stands alone: a line (after
- * up to three spaces) that is nothing but blocks, back to back or apart by
- * spaces, each naming one of `tools` with its arguments read whole (strings
- * between control tokens or in double quotes). One block that isn't (an
- * example, another tool, a block that doesn't read) and the reply makes no
- * call: what it wrote isn't plainly a sequence of calls, and making part of
- * one would do part of what was asked.
- *
- * Nor does a reply with code markup outside its blocks before its last one
- * (see `CODE`). Markdown is not parsed: where a fence opens and closes
- * depends on its container (a list item's indent, a quote), and a boundary
- * misjudged either way would leave an example outside its fence. So any
- * markup that could put a call in code means none is made.
+ * Every block must name one of `tools`, read whole (strings between control
+ * tokens or in double quotes), and pass that tool's input schema, as
+ * `chat()` checks it (`validateJsonSchema`). One that doesn't, and none is
+ * made: `chat()` runs a turn's calls in order and turns away only the one
+ * that fails, so "remove all the cards, then add Opt" with the add missing a
+ * field would empty the deck and add nothing.
  *
  * Every block is read as one unit (see `blockEnd`): a block written inside
- * another's string is the other's. A block that doesn't end (the reply stops
- * in it, or it's malformed) means no call. Without calls, the text is
- * returned as written; with them, the text around them is trimmed where they
- * were taken out.
+ * another's string is the other's.
  */
 export function writtenCalls(
   text: string,
-  tools: ReadonlySet<string>,
-  from = 0
-): { text: string; calls: Array<WrittenCall> } {
-  const none = { text: text.slice(from), calls: [] }
+  tools: ReadonlyArray<Tool>
+): Array<WrittenCall> {
+  const names = new Set(tools.map((tool) => tool.name))
   const calls: Array<WrittenCall> = []
-  /** The text outside the blocks, each piece up to a line of calls. */
-  const pieces: Array<string> = []
-  let kept = 0
-  for (let i = text.indexOf(OPENING, from); i !== -1;) {
-    if (!startsLine(text, i)) return none
-    let j = i
-    for (;;) {
-      const end = blockEnd(text, j)
-      if (end === -1) return none
-      const call = callIn(text, j, end, tools)
-      if (!call) return none
-      calls.push(call)
-      j = end
-      let k = j
-      while (text[k] === " " || text[k] === "\t") k++
-      if (text.startsWith(OPENING, k)) {
-        j = k
-        continue
-      }
-      if (!lineEnds(text, k)) return none
-      break
-    }
-    pieces.push(text.slice(kept, i))
-    kept = j
-    i = text.indexOf(OPENING, j)
+  let i = 0
+  for (;;) {
+    const after = i
+    while (i < text.length && /\s/.test(text[i] as string)) i++
+    if (i === text.length) break
+    if (!text.startsWith(OPENING, i)) return []
+    // The first block on a line is indented three spaces at most: four, or a tab, is a code block.
+    const line = text.lastIndexOf("\n", i - 1) + 1
+    if ((after === 0 || line > after) && !/^ {0,3}$/.test(text.slice(line, i)))
+      return []
+    const end = blockEnd(text, i)
+    if (end === -1) return []
+    const call = callIn(text, i, end, names)
+    if (!call) return []
+    calls.push(call)
+    i = end
   }
-  if (calls.length === 0 || pieces.some((piece) => CODE.test(piece)))
-    return none
-  // The text from `from` on, outside the calls: the whitespace beside a call goes with it.
-  const rest = [
-    pieces[0]?.slice(from) ?? "",
-    ...pieces.slice(1),
-    text.slice(kept)
-  ]
-    .map((piece) => piece.trim())
-    .filter(Boolean)
-  return { text: rest.join("\n"), calls }
+  return calls.every((call) => fits(call, tools)) ? calls : []
 }

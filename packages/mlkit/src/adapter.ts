@@ -646,9 +646,9 @@ export class MlKitTextAdapter extends BaseTextAdapter<
       // system instruction, a tool's description or schema, a message, an earlier call's
       // arguments or a tool's result, as they reach the model, decoded), as text the model
       // can echo. A JSON string's escapes of it count too: the model reads them as written.
-      const offered = new Set((request.tools ?? []).map((tool) => tool.name))
+      const offered = offeredTools(options)
       const writable = () =>
-        offered.size > 0 &&
+        offered.length > 0 &&
         !/(?:<|\\u003c)ctrl42(?:>|\\u003e)/i.test(JSON.stringify(request))
       /**
        * Everything held back, thinking first, then the answer, and the end of their blocks.

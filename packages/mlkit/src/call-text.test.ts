@@ -1,6 +1,8 @@
 import assert from "node:assert/strict"
 import { test } from "node:test"
 
+import type { Tool } from "@tanstack/ai"
+
 import { callTextFilter, writtenCalls } from "./call-text.js"
 
 const CALL = "<ctrl42>call:get_weather{city:<ctrl46>Paris<ctrl46>}<ctrl43>"
@@ -41,26 +43,48 @@ test("held text goes out at the end when the response made no call", () => {
   assert.equal(filter.end(false), "<ctrl42>, as text")
 })
 
-const tools = new Set(["removeCardsByDescription", "addCards", "get_weather"])
+const open = { type: "object", properties: {} }
+const tools: Array<Tool> = [
+  {
+    name: "removeCardsByDescription",
+    description: "",
+    inputSchema: {
+      type: "object",
+      properties: {
+        description: { type: "string" },
+        board: { type: "string" }
+      },
+      required: ["description", "board"]
+    }
+  },
+  { name: "addCards", description: "", inputSchema: open },
+  {
+    name: "get_weather",
+    description: "",
+    inputSchema: {
+      type: "object",
+      properties: { city: { type: "string" } },
+      required: ["city"]
+    }
+  },
+  { name: "undo", description: "" }
+]
 const SEEN =
   '<ctrl42>call:removeCardsByDescription{description: "*",board:<ctrl46>deck<ctrl46>}<ctrl43>'
+const PARIS = "<ctrl42>call:get_weather{city:<ctrl46>Paris<ctrl46>}<ctrl43>"
+const removeAll = {
+  name: "removeCardsByDescription",
+  arguments: { description: "*", board: "deck" }
+}
 
 test("a call written as text, its strings quoted or between tokens, is read as the call", () => {
-  assert.deepEqual(writtenCalls(SEEN, tools), {
-    text: "",
-    calls: [
-      {
-        name: "removeCardsByDescription",
-        arguments: { description: "*", board: "deck" }
-      }
-    ]
-  })
+  assert.deepEqual(writtenCalls(SEEN, tools), [removeAll])
 })
 
 test("nested objects and arrays, numbers, booleans and null are read", () => {
   const text =
     '<ctrl42>call:addCards{cards:[{name:<ctrl46>Force of Will<ctrl46>,quantity:1},{"name":"Brainstorm","quantity":-2.5e1}],sideboard:false,note:null,tags:[]}<ctrl43>'
-  assert.deepEqual(writtenCalls(text, tools).calls, [
+  assert.deepEqual(writtenCalls(text, tools), [
     {
       name: "addCards",
       arguments: {
@@ -76,58 +100,81 @@ test("nested objects and arrays, numbers, booleans and null are read", () => {
   ])
 })
 
-test("calls in a row are read in the order written, and the text around them stays", () => {
-  const text = `${SEEN}\n<ctrl42>call:get_weather{city:<ctrl46>Paris<ctrl46>}<ctrl43>\nDone.`
-  assert.deepEqual(writtenCalls(text, tools), {
-    text: "Done.",
-    calls: [
-      {
-        name: "removeCardsByDescription",
-        arguments: { description: "*", board: "deck" }
-      },
+test("a reply of nothing but calls and whitespace makes them all, in the order written", () => {
+  for (const text of [
+    `${SEEN}\n${PARIS}`,
+    `\n   ${SEEN}${PARIS}\n`,
+    `${SEEN} \t ${PARIS}`,
+    `${SEEN}\r\n\r\n${PARIS}\r\n`
+  ])
+    assert.deepEqual(writtenCalls(text, tools), [
+      removeAll,
       { name: "get_weather", arguments: { city: "Paris" } }
-    ]
-  })
+    ])
 })
 
-test("a block naming a tool not passed, or one that doesn't read whole, stays as it was", () => {
+test("any other text in the reply, or indented code, and it makes no call", () => {
+  for (const text of [
+    `On it.\n${SEEN}`,
+    `${SEEN}\nDone.`,
+    `${SEEN}\n"\n${PARIS}\n"`,
+    `Do not execute the following example:\n${SEEN}`,
+    `\`\`\`\n${SEEN}\n\`\`\``,
+    `    ${SEEN}`,
+    `\t${SEEN}`,
+    `${SEEN}\n    ${PARIS}`
+  ])
+    assert.deepEqual(writtenCalls(text, tools), [])
+})
+
+test("a block naming a tool not passed, one that doesn't read whole, or one its schema turns away, makes no call", () => {
   for (const text of [
     "<ctrl42>call:deleteDeck{id:<ctrl46>1<ctrl46>}<ctrl43>",
     "<ctrl42>call:get_weather{city:Paris}<ctrl43>",
     "<ctrl42>call:get_weather{city:<ctrl46>Paris<ctrl46>}",
     "<ctrl42>call:get_weather{city:<ctrl46>Paris<ctrl46>} and more<ctrl43>",
     "<ctrl42>call:get_weather[<ctrl46>Paris<ctrl46>]<ctrl43>",
+    "<ctrl42>call:get_weather{}<ctrl43>",
+    "<ctrl42>call:get_weather{city:3}<ctrl43>",
     "The token <ctrl42>, as text"
   ])
-    assert.deepEqual(writtenCalls(text, tools), { text, calls: [] })
-  // Beside a call that would be read, it leaves no call at all.
-  const unknown = "<ctrl42>call:deleteDeck{}<ctrl43>"
-  for (const text of [`${unknown}\n${SEEN}`, `${SEEN}\n${unknown}`])
-    assert.deepEqual(writtenCalls(text, tools), { text, calls: [] })
+    assert.deepEqual(writtenCalls(text, tools), [])
+  // Beside calls that would be read, it leaves none.
+  for (const bad of [
+    "<ctrl42>call:deleteDeck{}<ctrl43>",
+    "<ctrl42>call:get_weather{}<ctrl43>"
+  ])
+    for (const text of [`${bad}\n${SEEN}`, `${SEEN}\n${bad}`])
+      assert.deepEqual(writtenCalls(text, tools), [])
+})
+
+test("a tool with no schema takes any object", () => {
+  assert.deepEqual(writtenCalls("<ctrl42>call:undo{}<ctrl43>", tools), [
+    { name: "undo", arguments: {} }
+  ])
 })
 
 test("a key named __proto__ is the call's own key", () => {
   const [call] = writtenCalls(
-    "<ctrl42>call:get_weather{__proto__:<ctrl46>x<ctrl46>}<ctrl43>",
+    "<ctrl42>call:addCards{__proto__:<ctrl46>x<ctrl46>}<ctrl43>",
     tools
-  ).calls
+  )
   assert.deepEqual(Object.keys(call?.arguments ?? {}), ["__proto__"])
   assert.equal(Object.getPrototypeOf(call?.arguments), Object.prototype)
 })
 
-test("the filter's held text gives its calls, and what's left of it is the reply's", () => {
+test("the filter's held text gives its calls, and leaves nothing to show", () => {
   const filter = callTextFilter()
-  assert.equal(filter.push("On it.\n<ctr"), "On it.\n")
+  assert.equal(filter.push("\n<ctr"), "\n")
   assert.equal(filter.push("l42>call:removeCardsBy"), "")
-  assert.equal(filter.push(SEEN.slice(26)), "")
-  assert.equal(filter.push("\nDone."), "")
-  assert.equal(filter.readCalls(tools).length, 1)
-  assert.equal(filter.end(false), "Done.")
+  assert.equal(filter.push(`${SEEN.slice(26)}\n`), "")
+  assert.deepEqual(filter.readCalls(tools), [removeAll])
+  assert.equal(filter.end(false), "")
 })
 
-test("held text with no call it can read is given back whole", () => {
+test("held text with no call it can make is given back whole", () => {
   const filter = callTextFilter()
-  filter.push("<ctrl42>call:deleteDeck{}<ctrl43>")
+  assert.equal(filter.push(`On it.\n${SEEN}`), "On it.\n")
   assert.deepEqual(filter.readCalls(tools), [])
-  assert.equal(filter.end(false), "<ctrl42>call:deleteDeck{}<ctrl43>")
+  assert.equal(filter.end(false), SEEN)
 })

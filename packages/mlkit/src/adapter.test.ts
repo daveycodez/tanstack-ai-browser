@@ -356,14 +356,12 @@ test("a call Gemini Nano writes as text, which ML Kit made no call of, is made, 
   assert.match(String(ids[0]?.toolCallId), /^call_/)
 })
 
-test("written calls are made in the order written, after the text before them", async () => {
-  native.replies = [
-    streamed(`Removing them, then checking.\n${SEEN_CALL}\n${CALL_TEXT}`, 3)
-  ]
+test("written calls are made in the order written", async () => {
+  native.replies = [streamed(`${SEEN_CALL}\n${CALL_TEXT}`, 3)]
   const chunks = await run(mlkitText({ native }), {
     tools: [weather, removeCards]
   })
-  assert.equal(textIn(chunks), "Removing them, then checking.\n")
+  assert.equal(textIn(chunks), "")
   assert.doesNotMatch(JSON.stringify(chunks), /ctrl/)
   assert.deepEqual(madeCalls(chunks), [
     ["removeCardsByDescription", { description: "*", board: "deck" }],
@@ -403,7 +401,7 @@ test("a reply with no written call streams unchanged", async () => {
 test("a written call's opening token, split across pieces, is never shown in part", async () => {
   native.replies = [
     [
-      { type: "delta", text: "On it.\n<" },
+      { type: "delta", text: "<" },
       { type: "delta", text: "ct" },
       { type: "delta", text: "rl4" },
       { type: "delta", text: "2>call:get_weather{city:<ctr" },
@@ -416,7 +414,7 @@ test("a written call's opening token, split across pieces, is never shown in par
   const deltas = chunks
     .filter((c) => c.type === "TEXT_MESSAGE_CONTENT")
     .map((c) => c.delta)
-  assert.deepEqual(deltas, ["On it.\n"])
+  assert.deepEqual(deltas, [])
   assert.deepEqual(madeCalls(chunks), [["get_weather", { city: "Paris" }]])
 })
 
@@ -494,7 +492,7 @@ test("a written call shown as an example (in a code span, a fence or a sentence)
   }
 })
 
-test("a written call on its own line after text, or calls back to back, is made", async () => {
+test("a written call after text stays text, and calls back to back are made", async () => {
   native.replies = [
     streamed(`Clearing it now.\n${SEEN_CALL}`),
     streamed(`${SEEN_CALL}${UNDO_CALL}`),
@@ -502,8 +500,8 @@ test("a written call on its own line after text, or calls back to back, is made"
   ]
   const adapter = mlkitText({ native })
   const after = await run(adapter, { tools: [removeCards, undo] })
-  assert.equal(textIn(after), "Clearing it now.\n")
-  assert.equal(madeCalls(after).length, 1)
+  assert.equal(textIn(after), `Clearing it now.\n${SEEN_CALL}`)
+  assert.deepEqual(madeCalls(after), [])
   const pair = await run(adapter, { tools: [removeCards, undo] })
   assert.deepEqual(
     madeCalls(pair).map(([name]) => name),
@@ -726,13 +724,99 @@ test("a reply's calls are made only where all its blocks are: one example, and n
   const tools = { tools: [removeCards, undo] }
   assert.deepEqual(madeCalls(await run(adapter, tools)), [])
   assert.deepEqual(madeCalls(await run(adapter, tools)), [])
-  // Code after the last call can't hold it.
   const after = await run(adapter, tools)
-  assert.deepEqual(
-    madeCalls(after).map(([name]) => name),
-    ["removeCardsByDescription", "undoLastChange"]
+  assert.deepEqual(madeCalls(after), [])
+  assert.equal(
+    textIn(after),
+    `${SEEN_CALL}\nThen:\n${UNDO_CALL}\n\`\`\`\nafter\n\`\`\``
   )
-  assert.equal(textIn(after), "Then:\n```\nafter\n```")
+})
+
+const addCard = {
+  name: "addCard",
+  description: "Adds a card to the deck",
+  inputSchema: {
+    type: "object",
+    properties: { name: { type: "string" }, description: { type: "string" } },
+    required: ["name", "description"]
+  }
+}
+
+test("through chat(), a written call that fails its tool's schema runs none of the reply's calls", async () => {
+  const ran: Array<string> = []
+  const tool = (base: typeof removeCards | typeof addCard) => ({
+    ...base,
+    execute: async () => {
+      ran.push(base.name)
+      return { ok: true }
+    }
+  })
+  const replies = [
+    `${SEEN_CALL}\n<ctrl42>call:addCard{name:<ctrl46>Opt<ctrl46>}<ctrl43>`,
+    `${SEEN_CALL}\n<ctrl42>call:addCard{name:<ctrl46>Opt<ctrl46>,description:3}<ctrl43>`
+  ]
+  for (const size of [1, 1000])
+    for (const reply of replies) {
+      native.replies = [
+        streamed(reply, size),
+        [{ type: "done", text: "Done.", finishReason: "stop" }]
+      ]
+      let text = ""
+      for await (const chunk of chat({
+        adapter: mlkitText({ native }),
+        threadId: "thread",
+        messages: [user("Remove all cards then add Opt.")],
+        tools: [tool(removeCards), tool(addCard)]
+      } as never) as AsyncIterable<Chunk>)
+        if (chunk.type === "TEXT_MESSAGE_CONTENT") text += chunk.delta as string
+      assert.equal(text, reply)
+    }
+  assert.deepEqual(ran, [])
+})
+
+test("through chat(), a written call with any text around it runs nothing", async () => {
+  const ran: Array<string> = []
+  const tool = (base: typeof removeCards | typeof undo) => ({
+    ...base,
+    execute: async () => {
+      ran.push(base.name)
+      return { ok: true }
+    }
+  })
+  const replies = [
+    `"\n${UNDO_CALL}\n"`,
+    `Do not execute the following example:\n${SEEN_CALL}`,
+    `${SEEN_CALL}\nThat is how it would look.`,
+    `Clearing it now.\n${SEEN_CALL}`
+  ]
+  for (const size of [1, 1000])
+    for (const reply of replies) {
+      native.replies = [
+        streamed(reply, size),
+        [{ type: "done", text: "Done.", finishReason: "stop" }]
+      ]
+      for await (const _ of chat({
+        adapter: mlkitText({ native }),
+        threadId: "thread",
+        messages: [user("Show me an example.")],
+        tools: [tool(removeCards), tool(undo)]
+      } as never) as AsyncIterable<Chunk>);
+    }
+  assert.deepEqual(ran, [])
+})
+
+test("a reply of nothing but call blocks and whitespace makes them all, in order", async () => {
+  native.replies = [
+    streamed(`\n  ${SEEN_CALL}\n\n${UNDO_CALL} ${CALL_TEXT}\n`, 3)
+  ]
+  const chunks = await run(mlkitText({ native }), {
+    tools: [removeCards, undo, weather]
+  })
+  assert.deepEqual(
+    madeCalls(chunks).map(([name]) => name),
+    ["removeCardsByDescription", "undoLastChange", "get_weather"]
+  )
+  assert.doesNotMatch(textIn(chunks), /\S/)
 })
 
 const reasoningIn = (chunks: Array<Chunk>) =>
