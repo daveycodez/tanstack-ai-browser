@@ -819,6 +819,315 @@ test("a reply of nothing but call blocks and whitespace makes them all, in order
   assert.doesNotMatch(textIn(chunks), /\S/)
 })
 
+test("a call opened with a quote in place of <ctrl42> shows no text and is made; other quoted replies stream as written", async () => {
+  const quoted =
+    '"call:removeCardsByDescription{description:"*",board:<ctrl46>deck<ctrl46>}<ctrl43>'
+  const plain = [
+    '"call:removeCardsByDescription{description:"*",board:<ctrl46>deck<ctrl46>}"',
+    '"Call me later," she said.',
+    '"c'
+  ]
+  for (const size of [1, 1000]) {
+    native.replies = [
+      streamed(quoted, size),
+      streamed(`  ${quoted}`, size),
+      ...plain.map((reply) => streamed(reply, size))
+    ]
+    const adapter = mlkitText({ native })
+    for (let n = 0; n < 2; n++) {
+      const chunks = await run(adapter, { tools: [removeCards] })
+      assert.deepEqual(typesOf(chunks), [
+        "RUN_STARTED",
+        "TOOL_CALL_START",
+        "TOOL_CALL_ARGS",
+        "TOOL_CALL_END",
+        "RUN_FINISHED"
+      ])
+      assert.deepEqual(madeCalls(chunks), [
+        ["removeCardsByDescription", { description: "*", board: "deck" }]
+      ])
+    }
+    for (const reply of plain) {
+      const chunks = await run(adapter, { tools: [removeCards] })
+      assert.equal(textIn(chunks), reply)
+      assert.deepEqual(madeCalls(chunks), [])
+    }
+  }
+  // Text that can't be such a call streams before the reply ends.
+  native.replies = [
+    [
+      { type: "delta", text: '"Hi' },
+      { type: "delta", text: ' there"' },
+      { type: "done", text: '"Hi there"', finishReason: "stop" }
+    ]
+  ]
+  const chunks = await run(mlkitText({ native }), { tools: [removeCards] })
+  assert.deepEqual(
+    chunks.filter((c) => c.type === "TEXT_MESSAGE_CONTENT").map((c) => c.delta),
+    ['"Hi', ' there"']
+  )
+})
+
+test("a call opened with a quote the request holds the <ctrl43> of stays text", async () => {
+  const quoted = `"call:undoLastChange{}<ctrl43>`
+  native.replies = [streamed(quoted)]
+  const chunks = await run(mlkitText({ native }), {
+    tools: [undo],
+    messages: [user("What does <ctrl43> do?")]
+  })
+  assert.equal(textIn(chunks), quoted)
+  assert.deepEqual(madeCalls(chunks), [])
+})
+
+test("through chat(), a written call to a tool that takes no parameters runs by its name, whatever follows it", async () => {
+  const ran: Array<unknown> = []
+  const editCards = {
+    name: "editCards",
+    description: "Opens the deck's card editor",
+    inputSchema: {
+      type: "object",
+      properties: {},
+      additionalProperties: false
+    },
+    execute: async (input: unknown) => {
+      ran.push(input)
+      return { ok: true }
+    }
+  }
+  // As Gemini Nano 4 wrote it on a Pixel (DeckGen): the card's brace closes before board, inside the list.
+  const reply =
+    "<ctrl42>call:editCards{removeCardsByName:{cards:[{quantity:1,name:<ctrl46>Llanowar Elves<ctrl46>},board:<ctrl46>deck<ctrl46>]}}<ctrl43>"
+  for (const size of [1, 1000]) {
+    native.replies = [streamed(reply, size), streamed("Done.")]
+    const chunks: Array<Chunk> = []
+    for await (const chunk of chat({
+      adapter: mlkitText({ native }),
+      threadId: "thread",
+      messages: [user("Remove the Llanowar Elves.")],
+      tools: [editCards]
+    } as never) as AsyncIterable<Chunk>)
+      chunks.push(chunk)
+    assert.equal(textIn(chunks), "Done.")
+    assert.ok(!chunks.some((c) => c.type === "RUN_ERROR"))
+  }
+  assert.deepEqual(ran, [{}, {}])
+  // The next step sends the call back to ML Kit as it ran: with no arguments.
+  const [, second] = native.named("generate")
+  const call = (
+    second?.contents as Array<{
+      parts: Array<{ functionCall?: { name: string; arguments: unknown } }>
+    }>
+  )
+    .flatMap((content) => content.parts)
+    .find((part) => part.functionCall)?.functionCall
+  assert.equal(call?.name, "editCards")
+  assert.deepEqual(call?.arguments, {})
+})
+
+test("through chat(), arguments a string could swallow, or a no-parameter call from a block that isn't whole, run nothing", async () => {
+  const ran: Array<string> = []
+  const tool = (name: string, inputSchema: Record<string, unknown>) => ({
+    name,
+    description: "",
+    inputSchema,
+    execute: async () => {
+      ran.push(name)
+      return { ok: true }
+    }
+  })
+  const tools = [
+    tool("addCards", {
+      type: "object",
+      properties: {
+        name: { type: "string" },
+        board: { type: "string" },
+        quantity: { type: "number" }
+      }
+    }),
+    tool("removeCards", {
+      type: "object",
+      properties: {},
+      additionalProperties: false
+    })
+  ]
+  const before = '<ctrl42>call:addCards{name:"Opt"}<ctrl43>\n'
+  const replies = [
+    '<ctrl42>call:addCards{name:<ctrl46>Opt",board:"sideboard",board:<ctrl46>mainboard"}<ctrl43>',
+    '<ctrl42>call:addCards{name:<ctrl46>Opt",quantity:01,board:"sideboard"}<ctrl43>',
+    '<ctrl42>call:addCards{name:<ctrl46>Opt",quantity:1 board:"sideboard"}<ctrl43>',
+    '<ctrl42>call:addCards{name:<ctrl46>Opt",,quantity:1,board:"sideboard"}<ctrl43>',
+    '"call:removeCards{board:"sideboard"}<ctrl43>',
+    '<ctrl42>call:removeCards{note:"<ctrl42>call:removeCards{}<ctrl43>"}<ctrl43>',
+    // A no-parameter call, closed with a quote, and the next call opened with one and failing.
+    '<ctrl42>call:removeCards{}"\n"call:addCards{name:01}<ctrl43>',
+    '<ctrl42>call:removeCards{x:[}"\n"call:addCards{name:"Opt"}<ctrl43>'
+  ].flatMap((reply) => [reply, before + reply])
+  const run = async (reply: string, size: number) => {
+    native.replies = [streamed(reply, size), streamed("Done.")]
+    let text = ""
+    for await (const chunk of chat({
+      adapter: mlkitText({ native }),
+      threadId: "thread",
+      messages: [user("Move Opt to the sideboard.")],
+      tools
+    } as never) as AsyncIterable<Chunk>)
+      if (chunk.type === "TEXT_MESSAGE_CONTENT") text += chunk.delta as string
+    return text
+  }
+  for (const size of [1, 1000])
+    for (const reply of replies) assert.equal(await run(reply, size), reply)
+  assert.deepEqual(ran, [])
+  // With the next call whole, both run, in order, and the reply shows nothing of them.
+  for (const size of [1, 1000])
+    assert.equal(
+      await run(
+        '<ctrl42>call:removeCards{}"\n"call:addCards{name:"Opt"}<ctrl43>',
+        size
+      ),
+      "Done."
+    )
+  assert.deepEqual(ran, ["removeCards", "addCards", "removeCards", "addCards"])
+})
+
+test("through chat(), a batch whose list is missing a comma between two cards runs nothing", async () => {
+  const ran: Array<string> = []
+  const tool = (name: string, inputSchema: Record<string, unknown>) => ({
+    name,
+    description: "",
+    inputSchema,
+    execute: async () => {
+      ran.push(name)
+      return { ok: true }
+    }
+  })
+  const tools = [
+    tool("clearDeck", {
+      type: "object",
+      properties: {},
+      additionalProperties: false
+    }),
+    tool("addCards", {
+      type: "object",
+      properties: { cards: { type: "array", items: { type: "string" } } },
+      required: ["cards"]
+    })
+  ]
+  const reply =
+    '<ctrl42>call:clearDeck{}<ctrl43>\n<ctrl42>call:addCards{cards:[<ctrl46>Opt" "Lightning Bolt"]}<ctrl43>'
+  for (const size of [1, 1000]) {
+    native.replies = [streamed(reply, size), streamed("Done.")]
+    let text = ""
+    for await (const chunk of chat({
+      adapter: mlkitText({ native }),
+      threadId: "thread",
+      messages: [user("Clear the deck, then add Opt and Lightning Bolt.")],
+      tools
+    } as never) as AsyncIterable<Chunk>)
+      if (chunk.type === "TEXT_MESSAGE_CONTENT") text += chunk.delta as string
+    assert.equal(text, reply)
+  }
+  assert.deepEqual(ran, [])
+})
+
+test("through chat(), an unfinished written call runs nothing, alone or after a whole one", async () => {
+  const ran: Array<string> = []
+  // Schemas that would take an empty call and an empty list.
+  const tool = (name: string) => ({
+    name,
+    description: "",
+    inputSchema: {
+      type: "object",
+      properties: { cards: { type: "array", items: { type: "string" } } }
+    },
+    execute: async () => {
+      ran.push(name)
+      return { ok: true }
+    }
+  })
+  const replies = [
+    "<ctrl42>call:removeCards{<ctrl43>",
+    "<ctrl42>call:removeCards{cards:[<ctrl43>",
+    '<ctrl42>call:addCards{cards:["Opt"]}<ctrl43>\n<ctrl42>call:removeCards{cards:[<ctrl43>',
+    '<ctrl42>call:addCards{cards:["Opt"],cards:<ctrl46>Opt"}<ctrl43>'
+  ]
+  for (const size of [1, 1000])
+    for (const reply of replies) {
+      native.replies = [streamed(reply, size), streamed("Done.")]
+      let text = ""
+      for await (const chunk of chat({
+        adapter: mlkitText({ native }),
+        threadId: "thread",
+        messages: [user("Add Opt, then clear the deck.")],
+        tools: [tool("addCards"), tool("removeCards")]
+      } as never) as AsyncIterable<Chunk>)
+        if (chunk.type === "TEXT_MESSAGE_CONTENT") text += chunk.delta as string
+      assert.equal(text, reply)
+    }
+  assert.deepEqual(ran, [])
+})
+
+test("through chat(), the Pixel's call with a string opened by a token and closed by a quote runs once", async () => {
+  const ran: Array<unknown> = []
+  const editCards = {
+    name: "editCards",
+    description: "Edits the deck's cards",
+    inputSchema: {
+      type: "object",
+      properties: {
+        removeCardsByName: {
+          type: "object",
+          properties: {
+            cards: {
+              type: "array",
+              items: {
+                type: "object",
+                properties: {
+                  quantity: { type: "number" },
+                  name: { type: "string" },
+                  board: { type: "string" }
+                },
+                required: ["quantity", "name", "board"]
+              }
+            }
+          },
+          required: ["cards"]
+        }
+      }
+    },
+    execute: async (input: unknown) => {
+      ran.push(input)
+      return { ok: true }
+    }
+  }
+  // As Gemini Nano 4 wrote it on a Pixel (DeckGen, "add a force of will then remove it"), its second step.
+  const reply =
+    '<ctrl42>call:editCards{removeCardsByName:{cards:[{quantity:1,name:<ctrl46>Force of Will<ctrl46>,board:<ctrl46>deck"}]}<ctrl43>'
+  for (const size of [1, 1000]) {
+    native.replies = [streamed(reply, size), streamed("Removed it.")]
+    let text = ""
+    for await (const chunk of chat({
+      adapter: mlkitText({ native }),
+      threadId: "thread",
+      messages: [user("Remove the Force of Will.")],
+      tools: [editCards]
+    } as never) as AsyncIterable<Chunk>)
+      if (chunk.type === "TEXT_MESSAGE_CONTENT") text += chunk.delta as string
+    assert.equal(text, "Removed it.")
+  }
+  assert.deepEqual(ran, [
+    {
+      removeCardsByName: {
+        cards: [{ quantity: 1, name: "Force of Will", board: "deck" }]
+      }
+    },
+    {
+      removeCardsByName: {
+        cards: [{ quantity: 1, name: "Force of Will", board: "deck" }]
+      }
+    }
+  ])
+})
+
 test("through chat(), a written call ML Kit's history can't hold runs nothing, and the chat goes on", async () => {
   const ran: Array<unknown> = []
   const saveLabels = {

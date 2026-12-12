@@ -207,3 +207,438 @@ test("with holdLeadingSpace, leading whitespace waits for other text or the end"
   filter.push(`  ${SEEN}`)
   assert.equal(filter.end(true), "")
 })
+
+const editCards: Tool = {
+  name: "editCards",
+  description: "",
+  inputSchema: {
+    type: "object",
+    properties: {
+      removeCardsByName: {
+        type: "object",
+        properties: {
+          cards: {
+            type: "array",
+            items: {
+              type: "object",
+              properties: {
+                quantity: { type: "number" },
+                name: { type: "string" },
+                board: { type: "string" }
+              },
+              required: ["quantity", "name", "board"]
+            }
+          }
+        },
+        required: ["cards"]
+      }
+    }
+  }
+}
+/**
+ * Seen on a Pixel (Gemini Nano 4, DeckGen), as written: the last string opens with a token and closes with
+ * a quote, and the call's own brace is never closed.
+ */
+const MISMATCHED =
+  '<ctrl42>call:editCards{removeCardsByName:{cards:[{quantity:1,name:<ctrl46>Force of Will<ctrl46>,board:<ctrl46>deck"}]}<ctrl43>'
+const removeForce = {
+  name: "editCards",
+  arguments: {
+    removeCardsByName: {
+      cards: [{ quantity: 1, name: "Force of Will", board: "deck" }]
+    }
+  }
+}
+
+test('a string whose delimiters don\'t match (<ctrl46>…" or "…<ctrl46>) is read', () => {
+  assert.deepEqual(writtenCalls(MISMATCHED, [editCards]), [removeForce])
+  // With its brace closed.
+  assert.deepEqual(
+    writtenCalls(MISMATCHED.replace("]}<ctrl43>", "]}}<ctrl43>"), [editCards]),
+    [removeForce]
+  )
+  assert.deepEqual(
+    writtenCalls(
+      '<ctrl42>call:editCards{removeCardsByName:{cards:[{quantity:1,name:"Force of Will<ctrl46>,board:"deck"}]}}<ctrl43>',
+      [editCards]
+    ),
+    [removeForce]
+  )
+  // Beside a call whose delimiters match, in order.
+  assert.deepEqual(
+    writtenCalls(`${SEEN}\n${MISMATCHED}`, [...tools, editCards]),
+    [removeAll, removeForce]
+  )
+})
+
+test("a reply mismatched delimiters could read two ways makes no call", () => {
+  const open: Tool = { name: "note", description: "" }
+  // a:"x", b:"y" — or a holding all of x",b:"y.
+  assert.deepEqual(
+    writtenCalls('<ctrl42>call:note{a:<ctrl46>x",b:"y"}<ctrl43>', [open]),
+    []
+  )
+  // One reading: made.
+  assert.deepEqual(
+    writtenCalls('<ctrl42>call:note{a:<ctrl46>x"}<ctrl43>', [open]),
+    [{ name: "note", arguments: { a: "x" } }]
+  )
+})
+
+test("a reply 0.3.32 read is read the same way, matching delimiters first", () => {
+  const open: Tool = { name: "note", description: "" }
+  assert.deepEqual(
+    writtenCalls('<ctrl42>call:note{a:<ctrl46>x",b:"y<ctrl46>}<ctrl43>', [
+      open
+    ]),
+    [{ name: "note", arguments: { a: 'x",b:"y' } }]
+  )
+})
+
+test("a string the reply never closes, with either delimiter, makes no call", () => {
+  for (const text of [
+    "<ctrl42>call:editCards{removeCardsByName:{cards:[{quantity:1,name:<ctrl46>Force of Will<ctrl43>",
+    "<ctrl42>call:editCards{removeCardsByName:{cards:[{quantity:1,name:<ctrl46>Force of Will}]}}<ctrl43>",
+    "<ctrl42>call:editCards{removeCardsByName:{cards:[{quantity:1,name:<ctrl46>Force of Will<ctrl43>"
+  ])
+    assert.deepEqual(writtenCalls(text, [editCards]), [])
+})
+
+test("only the call's own brace, left open after a whole value, closes at its closing token", () => {
+  const open: Tool = { name: "note", description: "" }
+  assert.deepEqual(
+    writtenCalls("<ctrl42>call:note{a:[1,{b:<ctrl46>x<ctrl46>}]<ctrl43>", [
+      open
+    ]),
+    [{ name: "note", arguments: { a: [1, { b: "x" }] } }]
+  )
+  for (const text of [
+    // An unfinished call: nothing in it, an object or a list just opened, a value cut off.
+    "<ctrl42>call:note{<ctrl43>",
+    "<ctrl42>call:note{cards:[<ctrl43>",
+    "<ctrl42>call:note{cards:{<ctrl43>",
+    "<ctrl42>call:note{a:1,<ctrl43>",
+    "<ctrl42>call:note{a:<ctrl43>",
+    // Brackets inside it left open: only the call's own closes.
+    "<ctrl42>call:note{a:[1,{b:<ctrl46>x<ctrl46><ctrl43>",
+    "<ctrl42>call:note{a:[1,2<ctrl43>",
+    "<ctrl42>call:note{a:{b:1<ctrl43>",
+    // A bracket closed that wasn't open.
+    "<ctrl42>call:note{a:1}}<ctrl43>"
+  ])
+    assert.deepEqual(writtenCalls(text, [open]), [], text)
+})
+
+test("through a reply, a whole call beside an unfinished one makes neither", () => {
+  const open: Tool = { name: "note", description: "" }
+  assert.deepEqual(
+    writtenCalls(
+      '<ctrl42>call:note{a:"x"}<ctrl43>\n<ctrl42>call:note{cards:[<ctrl43>',
+      [open]
+    ),
+    []
+  )
+})
+
+test("a value JSON can't decode is no call, never one dropped or kept as written", () => {
+  const open: Tool = { name: "note", description: "" }
+  for (const text of [
+    // Lenient readings (a quote closing a marked string elsewhere, or the brace left open).
+    '<ctrl42>call:note{quantity:01,board:<ctrl46>deck"}<ctrl43>',
+    '<ctrl42>call:note{name:"Opt\\q",board:<ctrl46>deck"}<ctrl43>',
+    '<ctrl42>call:note{name:"Opt\\q<ctrl46>}<ctrl43>',
+    "<ctrl42>call:note{quantity:01<ctrl43>",
+    "<ctrl42>call:note{quantity:1.<ctrl43>",
+    // Strict ones.
+    "<ctrl42>call:note{quantity:01}<ctrl43>",
+    '<ctrl42>call:note{name:"Opt\\q"}<ctrl43>'
+  ])
+    assert.deepEqual(writtenCalls(text, [open]), [], text)
+  // Escapes JSON reads are read.
+  assert.deepEqual(
+    writtenCalls('<ctrl42>call:note{name:"Opt\\n\\u0041<ctrl46>}<ctrl43>', [
+      open
+    ]),
+    [{ name: "note", arguments: { name: "Opt\nA" } }]
+  )
+})
+
+test("a quote that could end a string before arguments that don't read is no call, never the string's text", () => {
+  const open: Tool = { name: "note", description: "" }
+  for (const text of [
+    // Read as arguments, a key written twice.
+    '<ctrl42>call:note{name:<ctrl46>Opt",board:"sideboard",board:<ctrl46>mainboard"}<ctrl43>',
+    // Read as arguments, a value JSON can't read.
+    '<ctrl42>call:note{name:<ctrl46>Opt",quantity:01,board:"sideboard"}<ctrl43>',
+    '<ctrl42>call:note{name:<ctrl46>Opt",quantity:1.,board:"sideboard"}<ctrl43>',
+    '<ctrl42>call:note{name:<ctrl46>Opt",board:sideboard,size:"x"}<ctrl43>',
+    '<ctrl42>call:note{name:<ctrl46>Opt",note:"a\\q",board:"x"}<ctrl43>',
+    // In a list.
+    '<ctrl42>call:note{cards:[<ctrl46>Opt",01,"x"]}<ctrl43>',
+    // After a whole call.
+    `<ctrl42>call:note{a:1}<ctrl43>\n<ctrl42>call:note{name:<ctrl46>Opt",board:"sideboard",board:<ctrl46>mainboard"}<ctrl43>`,
+    // Read as arguments, separators missing or doubled.
+    '<ctrl42>call:note{name:<ctrl46>Opt",quantity:1 board:"sideboard"}<ctrl43>',
+    '<ctrl42>call:note{name:<ctrl46>Opt",,quantity:1,board:"sideboard"}<ctrl43>',
+    '<ctrl42>call:note{name:<ctrl46>Opt",quantity:1,,board:"sideboard"}<ctrl43>',
+    `<ctrl42>call:note{a:1}<ctrl43>\n<ctrl42>call:note{name:<ctrl46>Opt",quantity:1 board:"sideboard"}<ctrl43>`,
+    // Read as arguments, a bracket closed early.
+    '<ctrl42>call:note{name:<ctrl46>Opt"},board:"sideboard"}<ctrl43>',
+    // A quote that could end it with no separator after it, or prose that reads like one.
+    '<ctrl42>call:note{name:<ctrl46>Opt" quantity:1,board:"sideboard"}<ctrl43>',
+    '<ctrl42>call:note{name:<ctrl46>He said "no", then left",board:<ctrl46>x<ctrl46>}<ctrl43>',
+    // In a list, the comma between two strings missing.
+    '<ctrl42>call:note{cards:[<ctrl46>Opt" "Lightning Bolt"]}<ctrl43>',
+    '<ctrl42>call:note{cards:[<ctrl46>Opt""Lightning Bolt"]}<ctrl43>',
+    '<ctrl42>call:note{cards:[<ctrl46>Opt" <ctrl46>Lightning Bolt"]}<ctrl43>',
+    '<ctrl42>call:note{cards:[<ctrl46>Opt",,"Lightning Bolt"]}<ctrl43>'
+  ])
+    assert.deepEqual(writtenCalls(text, [open]), [], text)
+  // A quote just before its string's own closing mark is the string's, in a reply read leniently.
+  assert.deepEqual(
+    writtenCalls(
+      '<ctrl42>call:note{a:<ctrl46>Say "hi"<ctrl46>,b:<ctrl46>y"}<ctrl43>',
+      [open]
+    ),
+    [{ name: "note", arguments: { a: 'Say "hi"', b: "y" } }]
+  )
+  // A quote that ends a string where that's the one reading: the Pixel's kind of mismatch.
+  assert.deepEqual(
+    writtenCalls(
+      '<ctrl42>call:note{a:<ctrl46>x",b:<ctrl46>y<ctrl46>,c:<ctrl46>z"}<ctrl43>',
+      [open]
+    ),
+    [{ name: "note", arguments: { a: "x", b: "y", c: "z" } }]
+  )
+  // A quote in a marked string that isn't before arguments is the string's own.
+  assert.deepEqual(
+    writtenCalls(
+      '<ctrl42>call:note{name:<ctrl46>Say "hi" twice<ctrl46>,board:"x"}<ctrl43>',
+      [open]
+    ),
+    [{ name: "note", arguments: { name: 'Say "hi" twice', board: "x" } }]
+  )
+})
+
+test("a key written twice in an object is no call, at any depth", () => {
+  const open: Tool = { name: "note", description: "" }
+  for (const text of [
+    '<ctrl42>call:note{board:"sideboard",board:<ctrl46>mainboard"}<ctrl43>',
+    '<ctrl42>call:note{board:"sideboard",board:"mainboard"}<ctrl43>',
+    "<ctrl42>call:note{board:<ctrl46>a<ctrl46>,board:<ctrl46>a<ctrl46>}<ctrl43>",
+    '<ctrl42>call:note{cards:[{name:"x",name:<ctrl46>y"}]}<ctrl43>',
+    '<ctrl42>call:note{a:1,"a":2}<ctrl43>'
+  ])
+    assert.deepEqual(writtenCalls(text, [open]), [], text)
+})
+
+// Every mix of the call's marks (<ctrl42>, <ctrl43>, a string's <ctrl46>) with plain quotes, one kind each.
+const FORCE = { quantity: 1, name: "Force of Will", board: "deck" }
+const force = (item: string) =>
+  `{removeCardsByName:{cards:[{quantity:1,name:${item},board:<ctrl46>deck<ctrl46>}]}}`
+const removeForceCall = {
+  name: "editCards",
+  arguments: { removeCardsByName: { cards: [FORCE] } }
+}
+
+test("mix: a string opened with <ctrl46> and closed with a quote", () => {
+  assert.deepEqual(
+    writtenCalls(
+      `<ctrl42>call:editCards${force('<ctrl46>Force of Will"')}<ctrl43>`,
+      [editCards]
+    ),
+    [removeForceCall]
+  )
+})
+
+test("mix: a string opened with a quote and closed with <ctrl46>", () => {
+  assert.deepEqual(
+    writtenCalls(
+      `<ctrl42>call:editCards${force('"Force of Will<ctrl46>')}<ctrl43>`,
+      [editCards]
+    ),
+    [removeForceCall]
+  )
+})
+
+test("mix: a string opened with one string mark and closed with another", () => {
+  assert.deepEqual(
+    writtenCalls(
+      `<ctrl42>call:editCards${force("<ctrl46>Force of Will<ctrl47>")}<ctrl43>`,
+      [editCards]
+    ),
+    [removeForceCall]
+  )
+})
+
+test("mix: a call closed with a quote in place of <ctrl43>", () => {
+  assert.deepEqual(
+    writtenCalls(
+      `<ctrl42>call:editCards${force("<ctrl46>Force of Will<ctrl46>")}"`,
+      [editCards]
+    ),
+    [removeForceCall]
+  )
+  // Beside a call closed as it should be, in order.
+  assert.deepEqual(
+    writtenCalls(
+      `<ctrl42>call:editCards${force("<ctrl46>Force of Will<ctrl46>")}"\n<ctrl42>call:editCards${force('"Force of Will"')}<ctrl43>`,
+      [editCards]
+    ),
+    [removeForceCall, removeForceCall]
+  )
+})
+
+test("mix: a call opened with a quote in place of <ctrl42>", () => {
+  assert.deepEqual(
+    writtenCalls(
+      `"call:editCards${force("<ctrl46>Force of Will<ctrl46>")}<ctrl43>`,
+      [editCards]
+    ),
+    [removeForceCall]
+  )
+})
+
+test("mix: a call with a quote for both of its marks is quoted text, no call", () => {
+  // Nothing in it is the model's own mark: it reads as a call quoted in prose.
+  assert.deepEqual(
+    writtenCalls(`"call:editCards${force("<ctrl46>Force of Will<ctrl46>")}"`, [
+      editCards
+    ]),
+    []
+  )
+})
+
+test("mix: a string closed by the call's own <ctrl43> or <ctrl42> is no call", () => {
+  // The value may be cut short ("Force" of "Force of Will"): running it would act on a guess.
+  for (const text of [
+    '<ctrl42>call:editCards{removeCardsByName:{cards:[{quantity:1,board:<ctrl46>deck<ctrl46>,name:"Force of Will<ctrl43>',
+    "<ctrl42>call:editCards{removeCardsByName:{cards:[{quantity:1,board:<ctrl46>deck<ctrl46>,name:<ctrl46>Force of Will<ctrl43>",
+    '<ctrl42>call:editCards{removeCardsByName:{cards:[{quantity:1,board:<ctrl46>deck<ctrl46>,name:"Force of Will<ctrl42>}]}}<ctrl43>'
+  ])
+    assert.deepEqual(writtenCalls(text, [editCards]), [])
+})
+
+// A tool that takes no parameters, as DeckGen's editCards does.
+const bare: Tool = {
+  name: "editCards",
+  description: "",
+  inputSchema: { type: "object", properties: {}, additionalProperties: false }
+}
+const editCall = { name: "editCards", arguments: {} }
+
+test("a call to a tool with no parameters runs by its name alone, whatever is written after it", () => {
+  // Seen on a Pixel (Gemini Nano 4, DeckGen): the card's brace closes before board, inside the list.
+  const pixel =
+    "<ctrl42>call:editCards{removeCardsByName:{cards:[{quantity:1,name:<ctrl46>Llanowar Elves<ctrl46>},board:<ctrl46>deck<ctrl46>]}}<ctrl43>"
+  assert.deepEqual(writtenCalls(pixel, [bare]), [editCall])
+  for (const text of [
+    // Arguments that read, but the schema turns away.
+    '<ctrl42>call:editCards{board:"deck"}<ctrl43>',
+    // Arguments that don't read, or none at all.
+    "<ctrl42>call:editCards{cards:[<ctrl43>",
+    "<ctrl42>call:editCards{<ctrl43>",
+    "<ctrl42>call:editCards<ctrl43>",
+    "<ctrl42>call:editCards{01, }]}<ctrl43>"
+  ])
+    assert.deepEqual(writtenCalls(text, [bare]), [editCall], text)
+  // A tool with no schema, or one that leaves other properties open, takes any object: its input is read.
+  for (const tool of [
+    { name: "refresh", description: "" },
+    {
+      name: "refresh",
+      description: "",
+      inputSchema: { type: "object", properties: {} }
+    }
+  ]) {
+    assert.deepEqual(
+      writtenCalls("<ctrl42>call:refresh{x:[}<ctrl43>", [tool]),
+      []
+    )
+    assert.deepEqual(
+      writtenCalls('<ctrl42>call:refresh{x:"y"}<ctrl43>', [tool]),
+      [{ name: "refresh", arguments: { x: "y" } }]
+    )
+  }
+  // In order, beside other calls.
+  assert.deepEqual(
+    writtenCalls(`${SEEN}\n${pixel}\n${SEEN}`, [...tools, bare]),
+    [removeAll, editCall, removeAll]
+  )
+})
+
+test("a call to a tool with no parameters never takes in a call written after it", () => {
+  const clearDeck: Tool = { ...bare, name: "clearDeck" }
+  const addCard: Tool = {
+    name: "addCard",
+    description: "",
+    inputSchema: {
+      type: "object",
+      properties: { name: { type: "string" } },
+      required: ["name"]
+    }
+  }
+  // Closed with a quote, and the next call opened with one: both calls, read as written, in order.
+  assert.deepEqual(
+    writtenCalls(
+      '<ctrl42>call:clearDeck{}"\n"call:addCard{name:"Opt"}<ctrl43>',
+      [clearDeck, addCard]
+    ),
+    [
+      { name: "clearDeck", arguments: {} },
+      { name: "addCard", arguments: { name: "Opt" } }
+    ]
+  )
+  for (const text of [
+    // The next call fails: neither is made.
+    '<ctrl42>call:clearDeck{}"\n"call:addCard{name:01}<ctrl43>',
+    '<ctrl42>call:clearDeck{}"\n"call:addCard{}<ctrl43>',
+    '<ctrl42>call:clearDeck{}"\n"call:addCard{name:<ctrl43>',
+    // The next call's list is missing a comma between two strings: neither is made, the deck not cleared.
+    '<ctrl42>call:clearDeck{}<ctrl43>\n<ctrl42>call:addCard{name:<ctrl46>Opt" "Lightning Bolt"}<ctrl43>',
+    // Its own arguments don't read: they aren't skipped to reach the next call.
+    '<ctrl42>call:clearDeck{x:[}"\n"call:addCard{name:"Opt"}<ctrl43>',
+    '<ctrl42>call:clearDeck{x:[} "call:addCard{name:"Opt"}<ctrl43>'
+  ])
+    assert.deepEqual(writtenCalls(text, [clearDeck, addCard]), [], text)
+})
+
+test("a call to a tool with no parameters is still no call where its block isn't whole, or the reply isn't only calls", () => {
+  for (const text of [
+    // No closing mark, or a quote in its place.
+    "<ctrl42>call:editCards{removeCardsByName:{cards:[",
+    '<ctrl42>call:editCards{x:[}"',
+    // A quote for its opening mark, with arguments that don't read.
+    '"call:editCards{x:[}<ctrl43>',
+    // A quote for its opening mark, with arguments that read: they're its input, which it takes none of.
+    '"call:editCards{board:"sideboard"}<ctrl43>',
+    // Another call's opening mark before its closing one, in a string or not.
+    "<ctrl42>call:editCards{<ctrl42>call:editCards{}<ctrl43>",
+    '<ctrl42>call:editCards{note:"<ctrl42>call:editCards{}<ctrl43>"}<ctrl43>',
+    // Its first closing mark in a string: the block ends there, and what follows is text.
+    '<ctrl42>call:editCards{note:"<ctrl43>"}<ctrl43>',
+    // A name that only starts as the tool's.
+    "<ctrl42>call:editCardsNow{}<ctrl43>",
+    // Text around it.
+    `Editing.\n<ctrl42>call:editCards{x:[}<ctrl43>`,
+    `<ctrl42>call:editCards{x:[}<ctrl43> done`
+  ])
+    assert.deepEqual(writtenCalls(text, [bare]), [], text)
+})
+
+test("a tool that declares a parameter, even an optional one, isn't run by its name alone", () => {
+  const optional: Tool = {
+    name: "editCards",
+    description: "",
+    inputSchema: { type: "object", properties: { board: { type: "string" } } }
+  }
+  for (const text of [
+    "<ctrl42>call:editCards{cards:[<ctrl43>",
+    "<ctrl42>call:editCards{removeCardsByName:{cards:[{quantity:1,name:<ctrl46>Llanowar Elves<ctrl46>},board:<ctrl46>deck<ctrl46>]}}<ctrl43>"
+  ])
+    assert.deepEqual(writtenCalls(text, [optional]), [], text)
+  assert.deepEqual(
+    writtenCalls("<ctrl42>call:editCards{}<ctrl43>", [optional]),
+    [editCall]
+  )
+})

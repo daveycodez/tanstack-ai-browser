@@ -24,12 +24,18 @@ import { heldAsCall } from "./messages.js"
 
 const OPENING = "<ctrl42>"
 const CLOSING = "<ctrl43>"
+/** A reply's start that opens a call with a quote in place of its mark, and one that may still become it. */
+const QUOTED_CALL = /^"\s*call:[^\s{<"]+\s*\{/
+const MAYBE_QUOTED_CALL =
+  /^"\s*(?:c(?:a(?:l(?:l(?::(?:[^\s{<"]+\s*)?)?)?)?)?)?$/
 
 /**
  * `holdLeadingSpace`: whitespace before the first other text waits too, so a
  * reply that turns out to be nothing but calls (see `readCalls`) shows none
  * of it. Where it isn't, the whitespace goes out with the text after it, or
- * at the end.
+ * at the end. So does a reply that opens as a call with a quote in place of
+ * its opening mark (`"call:NAME{…}<ctrl43>`, see `lenientRead`): it's held
+ * whole, as a call's text is from its mark on.
  */
 export function callTextFilter({
   holdLeadingSpace = false
@@ -67,7 +73,17 @@ export function callTextFilter({
       const out = pass(text)
       if (!holdLeadingSpace || started) return out
       lead += out
-      if (!/\S/.test(lead)) return ""
+      const head = lead.trimStart()
+      if (!head) return ""
+      // A reply that opens as a call with a quote in place of its mark (`"call:NAME{`) is held as a call's
+      // text is, and one that may still become one waits.
+      if (QUOTED_CALL.test(head)) {
+        inCall = true
+        held = lead + held
+        lead = ""
+        return ""
+      }
+      if (MAYBE_QUOTED_CALL.test(head)) return ""
       started = true
       const shown = lead
       lead = ""
@@ -137,7 +153,9 @@ function readValue(
           )
           if (!key) return undefined
           const name = key[1] !== undefined ? json(key[1]) : key[2]
-          if (typeof name !== "string") return undefined
+          // A key written twice gives one argument two values: which is meant is a guess.
+          if (typeof name !== "string" || Object.hasOwn(object, name))
+            return undefined
           const item = value(i + key[0].length)
           if (!item) return undefined
           // An own key whatever its name: assigned, `__proto__` would set the object's prototype and be no key.
@@ -257,6 +275,40 @@ function callIn(
   }
 }
 
+/**
+ * Whether a tool takes no parameters, as its schema says outright: an object
+ * schema that declares no property and takes no others
+ * (`{ type: "object", properties: {}, additionalProperties: false }`). One
+ * with no schema, or that leaves `additionalProperties` out, takes any
+ * object, and its code may read what it's given; one that holds anything else
+ * (a property, even an optional one, `anyOf`, a `$ref`) takes that.
+ */
+function takesNothing(tool: Tool): boolean {
+  const schema = tool.inputSchema as Record<string, unknown> | undefined
+  if (typeof schema !== "object" || schema === null) return false
+  const plain = new Set([
+    "type",
+    "properties",
+    "required",
+    "additionalProperties",
+    "description",
+    "title",
+    "$schema"
+  ])
+  const { type, properties, required, additionalProperties } = schema
+  return (
+    Object.keys(schema).every((key) => plain.has(key)) &&
+    (type === undefined || type === "object") &&
+    (properties === undefined ||
+      (typeof properties === "object" &&
+        properties !== null &&
+        Object.keys(properties).length === 0)) &&
+    (required === undefined ||
+      (Array.isArray(required) && required.length === 0)) &&
+    additionalProperties === false
+  )
+}
+
 /** Whether a call's arguments pass its tool's input schema, as `chat()` checks them before running it. */
 function fits(call: WrittenCall, tools: ReadonlyArray<Tool>): boolean {
   const tool = tools.find((offered) => offered.name === call.name)
@@ -294,27 +346,305 @@ export function writtenCalls(
   tools: ReadonlyArray<Tool>
 ): Array<WrittenCall> {
   const names = new Set(tools.map((tool) => tool.name))
-  const calls: Array<WrittenCall> = []
-  let i = 0
-  for (;;) {
-    const after = i
-    while (i < text.length && /\s/.test(text[i] as string)) i++
-    if (i === text.length) break
-    if (!text.startsWith(OPENING, i)) return []
-    // The first block on a line is indented three spaces at most: four, or a tab, is a code block.
-    const line = text.lastIndexOf("\n", i - 1) + 1
-    if ((after === 0 || line > after) && !/^ {0,3}$/.test(text.slice(line, i)))
-      return []
-    const end = blockEnd(text, i)
-    if (end === -1) return []
-    const call = callIn(text, i, end, names)
-    if (!call) return []
-    calls.push(call)
-    i = end
-  }
+  const bare = new Set(tools.filter(takesNothing).map((tool) => tool.name))
+  // A call to a tool that takes no parameters is made by its name alone where its block is whole (see
+  // `bareCall`), by either reading: what's written after the name isn't its input, read or not.
+  const calls =
+    strictRead(text, names, bare) ?? lenientRead(text, names, bare) ?? []
   return calls.every(
     (call) => fits(call, tools) && heldAsCall(call.arguments, call.name)
   )
     ? calls
     : []
+}
+
+/** Where the first block on a line, at `i` after whitespace from `after`, is indented as code: four spaces, or a tab. */
+function indented(text: string, after: number, i: number): boolean {
+  const line = text.lastIndexOf("\n", i - 1) + 1
+  return (after === 0 || line > after) && !/^ {0,3}$/.test(text.slice(line, i))
+}
+
+/**
+ * A call at `at` to one of `bare`, the tools that take no parameters: that
+ * tool by its name alone, whatever follows the name (it runs with nothing, so
+ * that isn't read), where its block is whole: opened with `<ctrl42>`, ending
+ * at its first `<ctrl43>`, with no other call opening before it, with its
+ * mark or a quote (`"call:`), in a string or not. Undefined where the text at
+ * `at` isn't such a call: its arguments are read then, as any call's are, and
+ * its schema takes none, so a call written as `{}` alone is made. A call to
+ * one of them opened with a quote isn't such a call either.
+ */
+function bareCall(
+  text: string,
+  at: number,
+  bare: ReadonlySet<string>
+): { name: string; end: number } | undefined {
+  const named = /<ctrl42>\s*call:([^\s{<"]+)/y
+  named.lastIndex = at
+  const own = named.exec(text)
+  if (!own || !bare.has(own[1] as string)) return undefined
+  const end = text.indexOf(CLOSING, named.lastIndex)
+  if (end === -1) return undefined
+  const block = text.slice(named.lastIndex, end)
+  if (block.includes(OPENING) || /"\s*call:/.test(block)) return undefined
+  return { name: own[1] as string, end: end + CLOSING.length }
+}
+
+/** The reply's calls, each string between matching delimiters: undefined where it isn't only such calls. */
+function strictRead(
+  text: string,
+  names: ReadonlySet<string>,
+  bare: ReadonlySet<string>
+): Array<WrittenCall> | undefined {
+  const calls: Array<WrittenCall> = []
+  let i = 0
+  for (;;) {
+    const after = i
+    while (i < text.length && /\s/.test(text[i] as string)) i++
+    if (i === text.length) return calls
+    if (!text.startsWith(OPENING, i) || indented(text, after, i))
+      return undefined
+    const own = bareCall(text, i, bare)
+    if (own) {
+      calls.push({ name: own.name, arguments: {} })
+      i = own.end
+      continue
+    }
+    const end = blockEnd(text, i)
+    if (end === -1) return undefined
+    const call = callIn(text, i, end, names)
+    if (!call) return undefined
+    calls.push(call)
+    i = end
+  }
+}
+
+type Read<T> = { value: T; end: number }
+
+/**
+ * The reply's calls read leniently, where `strictRead` can't read them: as
+ * Gemini Nano 4 wrote one on a Pixel (DeckGen),
+ * `<ctrl42>call:editCards{removeCardsByName:{cards:[{quantity:1,name:<ctrl46>Force of Will<ctrl46>,board:<ctrl46>deck"}]}<ctrl43>`,
+ * a string may close with the other delimiter (`<ctrl46>…"`, `"…<ctrl46>`),
+ * and the brackets still open at a call's closing token close there. A
+ * string still open there doesn't: the call was cut off in it.
+ *
+ * Every reading of the whole reply is tried, and the calls are made only
+ * where there's one: where mismatched delimiters let the same text read two
+ * ways (`a:<ctrl46>x",b:"y"` is a and b, or a holding all of it), it's no
+ * call. Undefined there, and where there's none.
+ */
+function lenientRead(
+  text: string,
+  names: ReadonlySet<string>,
+  bare: ReadonlySet<string>
+): Array<WrittenCall> | undefined {
+  let budget = 20000
+  const tick = () => {
+    if ((budget -= 1) < 0) throw new Error("too many readings")
+  }
+  // A quote in a string opened with a mark, with a comma, a closing bracket, the call's closing token, a
+  // key or another string after it, could end the string: what follows it may be the call's next
+  // arguments, or the list's next items. Every one a reading
+  // meets must end its string in the reading made, and none may be in a string's text: where ending it
+  // there reads no call (`name:<ctrl46>Opt",quantity:1 board:"x"`, a separator missing), reading what
+  // follows as the string's text instead is a guess, and where both read, which is meant is one too.
+  const ending = new Set<number>()
+  const ended = new Set<number>()
+  let heldInText = false
+  // The strings of the reading under way, outermost first: the quote each ends at, if it's one of those,
+  // and those it holds as text.
+  const path: Array<{ end?: number; holds: ReadonlyArray<number> }> = []
+  const skip = (i: number) => {
+    while (i < text.length && /\s/.test(text[i] as string)) i++
+    return i
+  }
+  const tokenAt = (i: number) =>
+    text[i] === "<" ? /^<ctrl\d+>/.exec(text.slice(i, i + 16))?.[0] : undefined
+  /** Whether a value can end at `i`: a comma, a closing bracket, or the call's closing token next. */
+  const ends = (i: number) => {
+    const j = skip(i)
+    return /[,}\]]/.test(text[j] ?? "") || text.startsWith(CLOSING, j)
+  }
+  function* strings(i: number): Generator<Read<string>> {
+    const open = text[i] === '"' ? '"' : tokenAt(i)
+    if (!open || open === OPENING || open === CLOSING) return
+    const body = i + open.length
+    const holds: Array<number> = []
+    for (let k = body; k < text.length;) {
+      tick()
+      if (open === '"' && text[k] === "\\") {
+        k += 2
+        continue
+      }
+      const token = tokenAt(k)
+      // The call's own tokens are never in a string read this way: a string open at them was cut off.
+      if (token === OPENING || token === CLOSING) return
+      // A quote, or any string mark: `<ctrl46>…<ctrl46>`, `<ctrl46>…"`, `"…<ctrl46>`, `<ctrl46>…<ctrl47>`.
+      const close: string | undefined = text[k] === '"' ? '"' : token
+      // A quote that could end a string opened with a mark (see `ending`): one a value can end at, or one
+      // a key or another string follows, its comma left out, where it can't end (`<ctrl46>Opt" quantity:1`,
+      // `[<ctrl46>Opt" "Lightning Bolt"]`, `[<ctrl46>Opt" <ctrl46>Bolt<ctrl46>]`). A mark just after it,
+      // with no space between, is its string's own close: `<ctrl46>Say "hi"<ctrl46>`.
+      const quote =
+        open !== '"' &&
+        close === '"' &&
+        (ends(k + 1) ||
+          /^(?:\s*(?:"(?:[^"\\]|\\.)*"|[A-Za-z_][\w-]*)\s*:|\s*"|\s+<ctrl\d+>)/.test(
+            text.slice(k + 1, k + 200)
+          ))
+      if (quote) ending.add(k)
+      if (close && ends(k + close.length)) {
+        const raw = text.slice(body, k)
+        // A quoted string's escapes are JSON's, read as JSON reads them: one it can't read is no string.
+        const decoded = open === '"' ? json(`"${raw}"`) : raw
+        if (typeof decoded === "string") {
+          path.push({ end: quote ? k : undefined, holds: [...holds] })
+          yield { value: decoded, end: k + close.length }
+          path.pop()
+        }
+      }
+      if (quote) holds.push(k)
+      // A string ends at its first mark, closed there or not at all; a quoted one at its first quote too. A
+      // quote in a marked string may close it, or be its own: `<ctrl46>Say "hi"<ctrl46>`.
+      if (close && (open === '"' || close !== '"')) return
+      k += close?.length ?? 1
+    }
+  }
+  /** A value from `i`; `outer` where it's the call's own arguments, whose brace alone may be left open. */
+  function* value(i: number, outer = false): Generator<Read<unknown>> {
+    tick()
+    i = skip(i)
+    if (text[i] === "{") yield* members(skip(i + 1), [], outer)
+    else if (text[i] === "[") yield* items(skip(i + 1), [])
+    else if (text[i] === '"' || tokenAt(i)) yield* strings(i)
+    else {
+      // Everything up to the next separator, read as JSON reads it: a number, true, false or null. One it
+      // can't read (`01`, `1.`, a bare word) is no value, never one dropped or cut short.
+      const literal = /^[^\s,:{}[\]"<]+/.exec(text.slice(i))?.[0]
+      const read = literal === undefined ? undefined : json(literal)
+      if (literal !== undefined && read !== undefined)
+        yield { value: read, end: i + literal.length }
+    }
+  }
+  const object = (entries: ReadonlyArray<[string, unknown]>) => {
+    const made: Record<string, unknown> = {}
+    for (const [key, item] of entries)
+      Object.defineProperty(made, key, {
+        value: item,
+        enumerable: true,
+        writable: true,
+        configurable: true
+      })
+    return made
+  }
+  function* members(
+    i: number,
+    entries: ReadonlyArray<[string, unknown]>,
+    outer: boolean
+  ): Generator<Read<Record<string, unknown>>> {
+    tick()
+    if (text[i] === "}") return yield { value: object(entries), end: i + 1 }
+    // The call's own brace, left open at its closing token after a whole value (which the call then
+    // reads), as the Pixel's was. Never an object or list inside it, and never a call with nothing in it,
+    // or one cut off after a comma: an unfinished call isn't made with what it has.
+    if (outer && entries.length > 0 && text.startsWith(CLOSING, i))
+      return yield { value: object(entries), end: i }
+    if (entries.length > 0) {
+      if (text[i] !== ",") return
+      i = skip(i + 1)
+    }
+    const key = /^(?:("(?:[^"\\]|\\.)*")|([A-Za-z_][\w-]*))\s*:/.exec(
+      text.slice(i)
+    )
+    if (!key) return
+    const name = key[1] !== undefined ? json(key[1]) : key[2]
+    // A key written twice gives one argument two values: which is meant is a guess.
+    if (typeof name !== "string" || entries.some(([seen]) => seen === name))
+      return
+    for (const item of value(i + key[0].length))
+      yield* members(skip(item.end), [...entries, [name, item.value]], outer)
+  }
+  function* items(
+    i: number,
+    list: ReadonlyArray<unknown>
+  ): Generator<Read<Array<unknown>>> {
+    tick()
+    if (text[i] === "]") return yield { value: [...list], end: i + 1 }
+    if (list.length > 0) {
+      if (text[i] !== ",") return
+      i = skip(i + 1)
+    }
+    for (const item of value(i))
+      yield* items(skip(item.end), [...list, item.value])
+  }
+  function* reply(
+    i: number,
+    calls: ReadonlyArray<WrittenCall>
+  ): Generator<Array<WrittenCall>> {
+    tick()
+    const after = i
+    i = skip(i)
+    if (i === text.length) return yield [...calls]
+    if (indented(text, after, i)) return
+    // A call to a tool that takes no parameters, from a whole block: its one reading.
+    const own = bareCall(text, i, bare)
+    if (own)
+      return yield* reply(own.end, [
+        ...calls,
+        { name: own.name, arguments: {} }
+      ])
+    // The call opens with its mark, or a quote in its place: `"call:NAME{…}<ctrl43>`.
+    const head = /(<ctrl42>|")\s*call:([^\s{<"]+)\s*(?=\{)/y
+    head.lastIndex = i
+    const match = head.exec(text)
+    if (!match || !names.has(match[2] as string)) return
+    for (const read of value(head.lastIndex, true)) {
+      const close = skip(read.end)
+      const args = read.value
+      if (typeof args !== "object" || args === null || Array.isArray(args))
+        continue
+      // It closes with its mark, or a quote in its place, where it opened with its own mark: a call
+      // with a quote for both is a call quoted in prose. A quote closing it is followed by whitespace,
+      // the next call, or the reply's end.
+      const end = text.startsWith(CLOSING, close)
+        ? close + CLOSING.length
+        : match[1] === OPENING && text[close] === '"'
+          ? close + 1
+          : -1
+      if (end === -1) continue
+      const next = skip(end)
+      if (
+        text[close] === '"' &&
+        next < text.length &&
+        !text.startsWith(OPENING, next) &&
+        text[next] !== '"'
+      )
+        continue
+      yield* reply(end, [
+        ...calls,
+        {
+          name: match[2] as string,
+          arguments: args as WrittenCall["arguments"]
+        }
+      ])
+    }
+  }
+  try {
+    let found: Array<WrittenCall> | undefined
+    for (const calls of reply(0, [])) {
+      if (found && JSON.stringify(found) !== JSON.stringify(calls))
+        return undefined
+      found = calls
+      for (const string of path) {
+        if (string.holds.length > 0) heldInText = true
+        if (string.end !== undefined) ended.add(string.end)
+      }
+    }
+    if (heldInText || [...ending].some((quote) => !ended.has(quote)))
+      return undefined
+    return found
+  } catch {
+    return undefined
+  }
 }
