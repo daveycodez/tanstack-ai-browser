@@ -275,6 +275,40 @@ function callIn(
   }
 }
 
+/**
+ * Whether a tool takes no parameters, as its schema says outright: an object
+ * schema that declares no property and takes no others
+ * (`{ type: "object", properties: {}, additionalProperties: false }`). One
+ * with no schema, or that leaves `additionalProperties` out, takes any
+ * object, and its code may read what it's given; one that holds anything else
+ * (a property, even an optional one, `anyOf`, a `$ref`) takes that.
+ */
+function takesNothing(tool: Tool): boolean {
+  const schema = tool.inputSchema as Record<string, unknown> | undefined
+  if (typeof schema !== "object" || schema === null) return false
+  const plain = new Set([
+    "type",
+    "properties",
+    "required",
+    "additionalProperties",
+    "description",
+    "title",
+    "$schema"
+  ])
+  const { type, properties, required, additionalProperties } = schema
+  return (
+    Object.keys(schema).every((key) => plain.has(key)) &&
+    (type === undefined || type === "object") &&
+    (properties === undefined ||
+      (typeof properties === "object" &&
+        properties !== null &&
+        Object.keys(properties).length === 0)) &&
+    (required === undefined ||
+      (Array.isArray(required) && required.length === 0)) &&
+    additionalProperties === false
+  )
+}
+
 /** Whether a call's arguments pass its tool's input schema, as `chat()` checks them before running it. */
 function fits(call: WrittenCall, tools: ReadonlyArray<Tool>): boolean {
   const tool = tools.find((offered) => offered.name === call.name)
@@ -312,7 +346,14 @@ export function writtenCalls(
   tools: ReadonlyArray<Tool>
 ): Array<WrittenCall> {
   const names = new Set(tools.map((tool) => tool.name))
-  const calls = strictRead(text, names) ?? lenientRead(text, names) ?? []
+  const bare = new Set(tools.filter(takesNothing).map((tool) => tool.name))
+  // A call to a tool that takes no parameters is made by its name alone: what's written after the name
+  // isn't its input, read or not (see `lenientRead`).
+  const calls = (
+    strictRead(text, names) ??
+    lenientRead(text, names, bare) ??
+    []
+  ).map((call) => (bare.has(call.name) ? { ...call, arguments: {} } : call))
   return calls.every(
     (call) => fits(call, tools) && heldAsCall(call.arguments, call.name)
   )
@@ -365,7 +406,8 @@ type Read<T> = { value: T; end: number }
  */
 function lenientRead(
   text: string,
-  names: ReadonlySet<string>
+  names: ReadonlySet<string>,
+  bare: ReadonlySet<string> = new Set()
 ): Array<WrittenCall> | undefined {
   let budget = 20000
   const tick = () => {
@@ -488,6 +530,21 @@ function lenientRead(
     i = skip(i)
     if (i === text.length) return yield [...calls]
     if (indented(text, after, i)) return
+    // A call to a tool that takes no parameters, between its own marks, is that tool by its name alone,
+    // whatever follows the name: it runs with nothing, so that isn't read. The block is whole: it ends at
+    // its first closing mark, with no other call opening before it. That's its one reading.
+    const named = /<ctrl42>\s*call:([^\s{<"]+)/y
+    named.lastIndex = i
+    const own = named.exec(text)
+    if (own && bare.has(own[1] as string)) {
+      const end = text.indexOf(CLOSING, named.lastIndex)
+      if (end === -1 || text.slice(named.lastIndex, end).includes(OPENING))
+        return
+      return yield* reply(end + CLOSING.length, [
+        ...calls,
+        { name: own[1] as string, arguments: {} }
+      ])
+    }
     // The call opens with its mark, or a quote in its place: `"call:NAME{…}<ctrl43>`.
     const head = /(<ctrl42>|")\s*call:([^\s{<"]+)\s*(?=\{)/y
     head.lastIndex = i

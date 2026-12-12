@@ -461,3 +461,88 @@ test("mix: a string closed by the call's own <ctrl43> or <ctrl42> is no call", (
   ])
     assert.deepEqual(writtenCalls(text, [editCards]), [])
 })
+
+// A tool that takes no parameters, as DeckGen's editCards does.
+const bare: Tool = {
+  name: "editCards",
+  description: "",
+  inputSchema: { type: "object", properties: {}, additionalProperties: false }
+}
+const editCall = { name: "editCards", arguments: {} }
+
+test("a call to a tool with no parameters runs by its name alone, whatever is written after it", () => {
+  // Seen on a Pixel (Gemini Nano 4, DeckGen): the card's brace closes before board, inside the list.
+  const pixel =
+    "<ctrl42>call:editCards{removeCardsByName:{cards:[{quantity:1,name:<ctrl46>Llanowar Elves<ctrl46>},board:<ctrl46>deck<ctrl46>]}}<ctrl43>"
+  assert.deepEqual(writtenCalls(pixel, [bare]), [editCall])
+  for (const text of [
+    // Arguments that read, but the schema turns away.
+    '<ctrl42>call:editCards{board:"deck"}<ctrl43>',
+    // Arguments that don't read, or none at all.
+    "<ctrl42>call:editCards{cards:[<ctrl43>",
+    "<ctrl42>call:editCards{<ctrl43>",
+    "<ctrl42>call:editCards<ctrl43>",
+    "<ctrl42>call:editCards{01, }]}<ctrl43>",
+    // Strings with the call's closing mark in them read as a whole block.
+    '<ctrl42>call:editCards{note:"<ctrl43>"}<ctrl43>'
+  ])
+    assert.deepEqual(writtenCalls(text, [bare]), [editCall], text)
+  // A tool with no schema, or one that leaves other properties open, takes any object: its input is read.
+  for (const tool of [
+    { name: "refresh", description: "" },
+    {
+      name: "refresh",
+      description: "",
+      inputSchema: { type: "object", properties: {} }
+    }
+  ]) {
+    assert.deepEqual(
+      writtenCalls("<ctrl42>call:refresh{x:[}<ctrl43>", [tool]),
+      []
+    )
+    assert.deepEqual(
+      writtenCalls('<ctrl42>call:refresh{x:"y"}<ctrl43>', [tool]),
+      [{ name: "refresh", arguments: { x: "y" } }]
+    )
+  }
+  // In order, beside other calls.
+  assert.deepEqual(
+    writtenCalls(`${SEEN}\n${pixel}\n${SEEN}`, [...tools, bare]),
+    [removeAll, editCall, removeAll]
+  )
+})
+
+test("a call to a tool with no parameters is still no call where its block isn't whole, or the reply isn't only calls", () => {
+  for (const text of [
+    // No closing mark, or a quote in its place.
+    "<ctrl42>call:editCards{removeCardsByName:{cards:[",
+    '<ctrl42>call:editCards{x:[}"',
+    // A quote for its opening mark, with arguments that don't read.
+    '"call:editCards{x:[}<ctrl43>',
+    // Another call's opening mark before its closing one.
+    "<ctrl42>call:editCards{<ctrl42>call:editCards{}<ctrl43>",
+    // A name that only starts as the tool's.
+    "<ctrl42>call:editCardsNow{}<ctrl43>",
+    // Text around it.
+    `Editing.\n<ctrl42>call:editCards{x:[}<ctrl43>`,
+    `<ctrl42>call:editCards{x:[}<ctrl43> done`
+  ])
+    assert.deepEqual(writtenCalls(text, [bare]), [], text)
+})
+
+test("a tool that declares a parameter, even an optional one, isn't run by its name alone", () => {
+  const optional: Tool = {
+    name: "editCards",
+    description: "",
+    inputSchema: { type: "object", properties: { board: { type: "string" } } }
+  }
+  for (const text of [
+    "<ctrl42>call:editCards{cards:[<ctrl43>",
+    "<ctrl42>call:editCards{removeCardsByName:{cards:[{quantity:1,name:<ctrl46>Llanowar Elves<ctrl46>},board:<ctrl46>deck<ctrl46>]}}<ctrl43>"
+  ])
+    assert.deepEqual(writtenCalls(text, [optional]), [], text)
+  assert.deepEqual(
+    writtenCalls("<ctrl42>call:editCards{}<ctrl43>", [optional]),
+    [editCall]
+  )
+})

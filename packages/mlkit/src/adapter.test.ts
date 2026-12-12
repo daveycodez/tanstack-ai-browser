@@ -879,6 +879,51 @@ test("a call opened with a quote the request holds the <ctrl43> of stays text", 
   assert.deepEqual(madeCalls(chunks), [])
 })
 
+test("through chat(), a written call to a tool that takes no parameters runs by its name, whatever follows it", async () => {
+  const ran: Array<unknown> = []
+  const editCards = {
+    name: "editCards",
+    description: "Opens the deck's card editor",
+    inputSchema: {
+      type: "object",
+      properties: {},
+      additionalProperties: false
+    },
+    execute: async (input: unknown) => {
+      ran.push(input)
+      return { ok: true }
+    }
+  }
+  // As Gemini Nano 4 wrote it on a Pixel (DeckGen): the card's brace closes before board, inside the list.
+  const reply =
+    "<ctrl42>call:editCards{removeCardsByName:{cards:[{quantity:1,name:<ctrl46>Llanowar Elves<ctrl46>},board:<ctrl46>deck<ctrl46>]}}<ctrl43>"
+  for (const size of [1, 1000]) {
+    native.replies = [streamed(reply, size), streamed("Done.")]
+    const chunks: Array<Chunk> = []
+    for await (const chunk of chat({
+      adapter: mlkitText({ native }),
+      threadId: "thread",
+      messages: [user("Remove the Llanowar Elves.")],
+      tools: [editCards]
+    } as never) as AsyncIterable<Chunk>)
+      chunks.push(chunk)
+    assert.equal(textIn(chunks), "Done.")
+    assert.ok(!chunks.some((c) => c.type === "RUN_ERROR"))
+  }
+  assert.deepEqual(ran, [{}, {}])
+  // The next step sends the call back to ML Kit as it ran: with no arguments.
+  const [, second] = native.named("generate")
+  const call = (
+    second?.contents as Array<{
+      parts: Array<{ functionCall?: { name: string; arguments: unknown } }>
+    }>
+  )
+    .flatMap((content) => content.parts)
+    .find((part) => part.functionCall)?.functionCall
+  assert.equal(call?.name, "editCards")
+  assert.deepEqual(call?.arguments, {})
+})
+
 test("through chat(), an unfinished written call runs nothing, alone or after a whole one", async () => {
   const ran: Array<string> = []
   // Schemas that would take an empty call and an empty list.
