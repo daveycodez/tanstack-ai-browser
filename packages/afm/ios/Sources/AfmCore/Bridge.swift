@@ -445,7 +445,11 @@ final class BridgeSession: @unchecked Sendable {
     /// Sends the waiting calls not sent yet, with the tokens of the pass that made
     /// them; the next pass starts. Called holding the lock.
     private func reportWaiting() {
-        let calls = waiting.indices.filter { !waiting[$0].reported }
+        // In the order the model wrote them: the framework runs a batch's tools at once, so their
+        // `call`s start in any order.
+        var written: [String] = []
+        if case .toolCalls(let batch) = session.transcript.last { written = batch.map(\.id) }
+        let calls = CallOrder.inWrittenOrder(waiting.indices.filter { !waiting[$0].reported }, written: written) { waiting[$0].id }
         guard !calls.isEmpty else { return }
         for index in calls { waiting[index].reported = true }
         var event: [String: Any] = ["type": "toolCalls", "calls": calls.map { ["id": waiting[$0].id, "name": waiting[$0].name, "arguments": waiting[$0].arguments] }]
