@@ -364,31 +364,33 @@ function indented(text: string, after: number, i: number): boolean {
   return (after === 0 || line > after) && !/^ {0,3}$/.test(text.slice(line, i))
 }
 
-/** The reply's calls, each string between matching delimiters: undefined where it isn't only such calls. */
 /**
  * A call at `at` to one of `bare`, the tools that take no parameters: that
  * tool by its name alone, whatever follows the name (it runs with nothing, so
- * that isn't read), where its block is whole, opened with `<ctrl42>` and
- * ending at its first `<ctrl43>`, with no other `<ctrl42>` before it, in a
- * string or not. Null where the block isn't whole: no call, by any reading.
- * Undefined where the text at `at` isn't such a call. A call to one of them
- * opened with a quote isn't: its arguments are read, and its schema takes none.
+ * that isn't read), where its block is whole: opened with `<ctrl42>`, ending
+ * at its first `<ctrl43>`, with no other call opening before it, with its
+ * mark or a quote (`"call:`), in a string or not. Undefined where the text at
+ * `at` isn't such a call: its arguments are read then, as any call's are, and
+ * its schema takes none, so a call written as `{}` alone is made. A call to
+ * one of them opened with a quote isn't such a call either.
  */
 function bareCall(
   text: string,
   at: number,
   bare: ReadonlySet<string>
-): { name: string; end: number } | null | undefined {
+): { name: string; end: number } | undefined {
   const named = /<ctrl42>\s*call:([^\s{<"]+)/y
   named.lastIndex = at
   const own = named.exec(text)
   if (!own || !bare.has(own[1] as string)) return undefined
   const end = text.indexOf(CLOSING, named.lastIndex)
-  if (end === -1 || text.slice(named.lastIndex, end).includes(OPENING))
-    return null
+  if (end === -1) return undefined
+  const block = text.slice(named.lastIndex, end)
+  if (block.includes(OPENING) || /"\s*call:/.test(block)) return undefined
   return { name: own[1] as string, end: end + CLOSING.length }
 }
 
+/** The reply's calls, each string between matching delimiters: undefined where it isn't only such calls. */
 function strictRead(
   text: string,
   names: ReadonlySet<string>,
@@ -403,7 +405,6 @@ function strictRead(
     if (!text.startsWith(OPENING, i) || indented(text, after, i))
       return undefined
     const own = bareCall(text, i, bare)
-    if (own === null) return undefined
     if (own) {
       calls.push({ name: own.name, arguments: {} })
       i = own.end
@@ -442,11 +443,17 @@ function lenientRead(
   const tick = () => {
     if ((budget -= 1) < 0) throw new Error("too many readings")
   }
-  // Set where some reading meets arguments that are written as arguments but can't be read as them: a
-  // key written twice, or a key's value JSON can't read. Every reading is then no call: one where a
-  // quote before them closes a string (`name:<ctrl46>Opt",quantity:01,…`) fails there, and one where it
-  // doesn't would take them as the string's text, which is a guess.
-  let malformed = false
+  // A quote in a string opened with a mark, with a comma, a closing bracket or the call's closing token
+  // after it, could end the string: what follows it may be the call's next arguments. Every one a reading
+  // meets must end its string in the reading made, and none may be in a string's text: where ending it
+  // there reads no call (`name:<ctrl46>Opt",quantity:1 board:"x"`, a separator missing), reading what
+  // follows as the string's text instead is a guess, and where both read, which is meant is one too.
+  const ending = new Set<number>()
+  const ended = new Set<number>()
+  let heldInText = false
+  // The strings of the reading under way, outermost first: the quote each ends at, if it's one of those,
+  // and those it holds as text.
+  const path: Array<{ end?: number; holds: ReadonlyArray<number> }> = []
   const skip = (i: number) => {
     while (i < text.length && /\s/.test(text[i] as string)) i++
     return i
@@ -462,6 +469,7 @@ function lenientRead(
     const open = text[i] === '"' ? '"' : tokenAt(i)
     if (!open || open === OPENING || open === CLOSING) return
     const body = i + open.length
+    const holds: Array<number> = []
     for (let k = body; k < text.length;) {
       tick()
       if (open === '"' && text[k] === "\\") {
@@ -473,14 +481,27 @@ function lenientRead(
       if (token === OPENING || token === CLOSING) return
       // A quote, or any string mark: `<ctrl46>…<ctrl46>`, `<ctrl46>…"`, `"…<ctrl46>`, `<ctrl46>…<ctrl47>`.
       const close: string | undefined = text[k] === '"' ? '"' : token
+      // A quote that could end a string opened with a mark (see `ending`): one a value can end at, or one
+      // a key follows, its comma left out (`<ctrl46>Opt" quantity:1`), where it can't end.
+      const quote =
+        open !== '"' &&
+        close === '"' &&
+        (ends(k + 1) ||
+          /^\s*(?:"(?:[^"\\]|\\.)*"|[A-Za-z_][\w-]*)\s*:/.test(
+            text.slice(k + 1, k + 200)
+          ))
+      if (quote) ending.add(k)
       if (close && ends(k + close.length)) {
         const raw = text.slice(body, k)
         // A quoted string's escapes are JSON's, read as JSON reads them: one it can't read is no string.
         const decoded = open === '"' ? json(`"${raw}"`) : raw
-        if (typeof decoded === "string")
+        if (typeof decoded === "string") {
+          path.push({ end: quote ? k : undefined, holds: [...holds] })
           yield { value: decoded, end: k + close.length }
-        else malformed = true
+          path.pop()
+        }
       }
+      if (quote) holds.push(k)
       // A string ends at its first mark, closed there or not at all; a quoted one at its first quote too. A
       // quote in a marked string may close it, or be its own: `<ctrl46>Say "hi"<ctrl46>`.
       if (close && (open === '"' || close !== '"')) return
@@ -501,7 +522,6 @@ function lenientRead(
       const read = literal === undefined ? undefined : json(literal)
       if (literal !== undefined && read !== undefined)
         yield { value: read, end: i + literal.length }
-      else malformed = true
     }
   }
   const object = (entries: ReadonlyArray<[string, unknown]>) => {
@@ -536,19 +556,11 @@ function lenientRead(
     )
     if (!key) return
     const name = key[1] !== undefined ? json(key[1]) : key[2]
-    if (typeof name !== "string") return
     // A key written twice gives one argument two values: which is meant is a guess.
-    if (entries.some(([seen]) => seen === name)) {
-      malformed = true
+    if (typeof name !== "string" || entries.some(([seen]) => seen === name))
       return
-    }
-    let read = false
-    for (const item of value(i + key[0].length)) {
-      read = true
+    for (const item of value(i + key[0].length))
       yield* members(skip(item.end), [...entries, [name, item.value]], outer)
-    }
-    // A key with no value that reads.
-    if (!read) malformed = true
   }
   function* items(
     i: number,
@@ -572,9 +584,8 @@ function lenientRead(
     i = skip(i)
     if (i === text.length) return yield [...calls]
     if (indented(text, after, i)) return
-    // A call to a tool that takes no parameters: its one reading, from a whole block, or none.
+    // A call to a tool that takes no parameters, from a whole block: its one reading.
     const own = bareCall(text, i, bare)
-    if (own === null) return
     if (own)
       return yield* reply(own.end, [
         ...calls,
@@ -622,8 +633,14 @@ function lenientRead(
       if (found && JSON.stringify(found) !== JSON.stringify(calls))
         return undefined
       found = calls
+      for (const string of path) {
+        if (string.holds.length > 0) heldInText = true
+        if (string.end !== undefined) ended.add(string.end)
+      }
     }
-    return malformed ? undefined : found
+    if (heldInText || [...ending].some((quote) => !ended.has(quote)))
+      return undefined
+    return found
   } catch {
     return undefined
   }

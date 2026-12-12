@@ -954,23 +954,39 @@ test("through chat(), arguments a string could swallow, or a no-parameter call f
   const replies = [
     '<ctrl42>call:addCards{name:<ctrl46>Opt",board:"sideboard",board:<ctrl46>mainboard"}<ctrl43>',
     '<ctrl42>call:addCards{name:<ctrl46>Opt",quantity:01,board:"sideboard"}<ctrl43>',
+    '<ctrl42>call:addCards{name:<ctrl46>Opt",quantity:1 board:"sideboard"}<ctrl43>',
+    '<ctrl42>call:addCards{name:<ctrl46>Opt",,quantity:1,board:"sideboard"}<ctrl43>',
     '"call:removeCards{board:"sideboard"}<ctrl43>',
-    '<ctrl42>call:removeCards{note:"<ctrl42>call:removeCards{}<ctrl43>"}<ctrl43>'
+    '<ctrl42>call:removeCards{note:"<ctrl42>call:removeCards{}<ctrl43>"}<ctrl43>',
+    // A no-parameter call, closed with a quote, and the next call opened with one and failing.
+    '<ctrl42>call:removeCards{}"\n"call:addCards{name:01}<ctrl43>',
+    '<ctrl42>call:removeCards{x:[}"\n"call:addCards{name:"Opt"}<ctrl43>'
   ].flatMap((reply) => [reply, before + reply])
+  const run = async (reply: string, size: number) => {
+    native.replies = [streamed(reply, size), streamed("Done.")]
+    let text = ""
+    for await (const chunk of chat({
+      adapter: mlkitText({ native }),
+      threadId: "thread",
+      messages: [user("Move Opt to the sideboard.")],
+      tools
+    } as never) as AsyncIterable<Chunk>)
+      if (chunk.type === "TEXT_MESSAGE_CONTENT") text += chunk.delta as string
+    return text
+  }
   for (const size of [1, 1000])
-    for (const reply of replies) {
-      native.replies = [streamed(reply, size), streamed("Done.")]
-      let text = ""
-      for await (const chunk of chat({
-        adapter: mlkitText({ native }),
-        threadId: "thread",
-        messages: [user("Move Opt to the sideboard.")],
-        tools
-      } as never) as AsyncIterable<Chunk>)
-        if (chunk.type === "TEXT_MESSAGE_CONTENT") text += chunk.delta as string
-      assert.equal(text, reply)
-    }
+    for (const reply of replies) assert.equal(await run(reply, size), reply)
   assert.deepEqual(ran, [])
+  // With the next call whole, both run, in order, and the reply shows nothing of them.
+  for (const size of [1, 1000])
+    assert.equal(
+      await run(
+        '<ctrl42>call:removeCards{}"\n"call:addCards{name:"Opt"}<ctrl43>',
+        size
+      ),
+      "Done."
+    )
+  assert.deepEqual(ran, ["removeCards", "addCards", "removeCards", "addCards"])
 })
 
 test("through chat(), an unfinished written call runs nothing, alone or after a whole one", async () => {

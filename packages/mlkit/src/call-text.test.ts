@@ -376,9 +376,27 @@ test("a quote that could end a string before arguments that don't read is no cal
     // In a list.
     '<ctrl42>call:note{cards:[<ctrl46>Opt",01,"x"]}<ctrl43>',
     // After a whole call.
-    `<ctrl42>call:note{a:1}<ctrl43>\n<ctrl42>call:note{name:<ctrl46>Opt",board:"sideboard",board:<ctrl46>mainboard"}<ctrl43>`
+    `<ctrl42>call:note{a:1}<ctrl43>\n<ctrl42>call:note{name:<ctrl46>Opt",board:"sideboard",board:<ctrl46>mainboard"}<ctrl43>`,
+    // Read as arguments, separators missing or doubled.
+    '<ctrl42>call:note{name:<ctrl46>Opt",quantity:1 board:"sideboard"}<ctrl43>',
+    '<ctrl42>call:note{name:<ctrl46>Opt",,quantity:1,board:"sideboard"}<ctrl43>',
+    '<ctrl42>call:note{name:<ctrl46>Opt",quantity:1,,board:"sideboard"}<ctrl43>',
+    `<ctrl42>call:note{a:1}<ctrl43>\n<ctrl42>call:note{name:<ctrl46>Opt",quantity:1 board:"sideboard"}<ctrl43>`,
+    // Read as arguments, a bracket closed early.
+    '<ctrl42>call:note{name:<ctrl46>Opt"},board:"sideboard"}<ctrl43>',
+    // A quote that could end it with no separator after it, or prose that reads like one.
+    '<ctrl42>call:note{name:<ctrl46>Opt" quantity:1,board:"sideboard"}<ctrl43>',
+    '<ctrl42>call:note{name:<ctrl46>He said "no", then left",board:<ctrl46>x<ctrl46>}<ctrl43>'
   ])
     assert.deepEqual(writtenCalls(text, [open]), [], text)
+  // A quote that ends a string where that's the one reading: the Pixel's kind of mismatch.
+  assert.deepEqual(
+    writtenCalls(
+      '<ctrl42>call:note{a:<ctrl46>x",b:<ctrl46>y<ctrl46>,c:<ctrl46>z"}<ctrl43>',
+      [open]
+    ),
+    [{ name: "note", arguments: { a: "x", b: "y", c: "z" } }]
+  )
   // A quote in a marked string that isn't before arguments is the string's own.
   assert.deepEqual(
     writtenCalls(
@@ -534,6 +552,40 @@ test("a call to a tool with no parameters runs by its name alone, whatever is wr
     writtenCalls(`${SEEN}\n${pixel}\n${SEEN}`, [...tools, bare]),
     [removeAll, editCall, removeAll]
   )
+})
+
+test("a call to a tool with no parameters never takes in a call written after it", () => {
+  const clearDeck: Tool = { ...bare, name: "clearDeck" }
+  const addCard: Tool = {
+    name: "addCard",
+    description: "",
+    inputSchema: {
+      type: "object",
+      properties: { name: { type: "string" } },
+      required: ["name"]
+    }
+  }
+  // Closed with a quote, and the next call opened with one: both calls, read as written, in order.
+  assert.deepEqual(
+    writtenCalls(
+      '<ctrl42>call:clearDeck{}"\n"call:addCard{name:"Opt"}<ctrl43>',
+      [clearDeck, addCard]
+    ),
+    [
+      { name: "clearDeck", arguments: {} },
+      { name: "addCard", arguments: { name: "Opt" } }
+    ]
+  )
+  for (const text of [
+    // The next call fails: neither is made.
+    '<ctrl42>call:clearDeck{}"\n"call:addCard{name:01}<ctrl43>',
+    '<ctrl42>call:clearDeck{}"\n"call:addCard{}<ctrl43>',
+    '<ctrl42>call:clearDeck{}"\n"call:addCard{name:<ctrl43>',
+    // Its own arguments don't read: they aren't skipped to reach the next call.
+    '<ctrl42>call:clearDeck{x:[}"\n"call:addCard{name:"Opt"}<ctrl43>',
+    '<ctrl42>call:clearDeck{x:[} "call:addCard{name:"Opt"}<ctrl43>'
+  ])
+    assert.deepEqual(writtenCalls(text, [clearDeck, addCard]), [], text)
 })
 
 test("a call to a tool with no parameters is still no call where its block isn't whole, or the reply isn't only calls", () => {
