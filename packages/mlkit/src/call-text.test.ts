@@ -363,6 +363,32 @@ test("a value JSON can't decode is no call, never one dropped or kept as written
   )
 })
 
+test("a quote that could end a string before arguments that don't read is no call, never the string's text", () => {
+  const open: Tool = { name: "note", description: "" }
+  for (const text of [
+    // Read as arguments, a key written twice.
+    '<ctrl42>call:note{name:<ctrl46>Opt",board:"sideboard",board:<ctrl46>mainboard"}<ctrl43>',
+    // Read as arguments, a value JSON can't read.
+    '<ctrl42>call:note{name:<ctrl46>Opt",quantity:01,board:"sideboard"}<ctrl43>',
+    '<ctrl42>call:note{name:<ctrl46>Opt",quantity:1.,board:"sideboard"}<ctrl43>',
+    '<ctrl42>call:note{name:<ctrl46>Opt",board:sideboard,size:"x"}<ctrl43>',
+    '<ctrl42>call:note{name:<ctrl46>Opt",note:"a\\q",board:"x"}<ctrl43>',
+    // In a list.
+    '<ctrl42>call:note{cards:[<ctrl46>Opt",01,"x"]}<ctrl43>',
+    // After a whole call.
+    `<ctrl42>call:note{a:1}<ctrl43>\n<ctrl42>call:note{name:<ctrl46>Opt",board:"sideboard",board:<ctrl46>mainboard"}<ctrl43>`
+  ])
+    assert.deepEqual(writtenCalls(text, [open]), [], text)
+  // A quote in a marked string that isn't before arguments is the string's own.
+  assert.deepEqual(
+    writtenCalls(
+      '<ctrl42>call:note{name:<ctrl46>Say "hi" twice<ctrl46>,board:"x"}<ctrl43>',
+      [open]
+    ),
+    [{ name: "note", arguments: { name: 'Say "hi" twice', board: "x" } }]
+  )
+})
+
 test("a key written twice in an object is no call, at any depth", () => {
   const open: Tool = { name: "note", description: "" }
   for (const text of [
@@ -482,9 +508,7 @@ test("a call to a tool with no parameters runs by its name alone, whatever is wr
     "<ctrl42>call:editCards{cards:[<ctrl43>",
     "<ctrl42>call:editCards{<ctrl43>",
     "<ctrl42>call:editCards<ctrl43>",
-    "<ctrl42>call:editCards{01, }]}<ctrl43>",
-    // Strings with the call's closing mark in them read as a whole block.
-    '<ctrl42>call:editCards{note:"<ctrl43>"}<ctrl43>'
+    "<ctrl42>call:editCards{01, }]}<ctrl43>"
   ])
     assert.deepEqual(writtenCalls(text, [bare]), [editCall], text)
   // A tool with no schema, or one that leaves other properties open, takes any object: its input is read.
@@ -519,8 +543,13 @@ test("a call to a tool with no parameters is still no call where its block isn't
     '<ctrl42>call:editCards{x:[}"',
     // A quote for its opening mark, with arguments that don't read.
     '"call:editCards{x:[}<ctrl43>',
-    // Another call's opening mark before its closing one.
+    // A quote for its opening mark, with arguments that read: they're its input, which it takes none of.
+    '"call:editCards{board:"sideboard"}<ctrl43>',
+    // Another call's opening mark before its closing one, in a string or not.
     "<ctrl42>call:editCards{<ctrl42>call:editCards{}<ctrl43>",
+    '<ctrl42>call:editCards{note:"<ctrl42>call:editCards{}<ctrl43>"}<ctrl43>',
+    // Its first closing mark in a string: the block ends there, and what follows is text.
+    '<ctrl42>call:editCards{note:"<ctrl43>"}<ctrl43>',
     // A name that only starts as the tool's.
     "<ctrl42>call:editCardsNow{}<ctrl43>",
     // Text around it.

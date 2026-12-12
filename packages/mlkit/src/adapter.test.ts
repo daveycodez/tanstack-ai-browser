@@ -924,6 +924,55 @@ test("through chat(), a written call to a tool that takes no parameters runs by 
   assert.deepEqual(call?.arguments, {})
 })
 
+test("through chat(), arguments a string could swallow, or a no-parameter call from a block that isn't whole, run nothing", async () => {
+  const ran: Array<string> = []
+  const tool = (name: string, inputSchema: Record<string, unknown>) => ({
+    name,
+    description: "",
+    inputSchema,
+    execute: async () => {
+      ran.push(name)
+      return { ok: true }
+    }
+  })
+  const tools = [
+    tool("addCards", {
+      type: "object",
+      properties: {
+        name: { type: "string" },
+        board: { type: "string" },
+        quantity: { type: "number" }
+      }
+    }),
+    tool("removeCards", {
+      type: "object",
+      properties: {},
+      additionalProperties: false
+    })
+  ]
+  const before = '<ctrl42>call:addCards{name:"Opt"}<ctrl43>\n'
+  const replies = [
+    '<ctrl42>call:addCards{name:<ctrl46>Opt",board:"sideboard",board:<ctrl46>mainboard"}<ctrl43>',
+    '<ctrl42>call:addCards{name:<ctrl46>Opt",quantity:01,board:"sideboard"}<ctrl43>',
+    '"call:removeCards{board:"sideboard"}<ctrl43>',
+    '<ctrl42>call:removeCards{note:"<ctrl42>call:removeCards{}<ctrl43>"}<ctrl43>'
+  ].flatMap((reply) => [reply, before + reply])
+  for (const size of [1, 1000])
+    for (const reply of replies) {
+      native.replies = [streamed(reply, size), streamed("Done.")]
+      let text = ""
+      for await (const chunk of chat({
+        adapter: mlkitText({ native }),
+        threadId: "thread",
+        messages: [user("Move Opt to the sideboard.")],
+        tools
+      } as never) as AsyncIterable<Chunk>)
+        if (chunk.type === "TEXT_MESSAGE_CONTENT") text += chunk.delta as string
+      assert.equal(text, reply)
+    }
+  assert.deepEqual(ran, [])
+})
+
 test("through chat(), an unfinished written call runs nothing, alone or after a whole one", async () => {
   const ran: Array<string> = []
   // Schemas that would take an empty call and an empty list.
