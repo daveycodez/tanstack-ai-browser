@@ -1,3 +1,17 @@
+## 0.3.32 (2026-12-12)
+
+### 🩹 Fixes
+
+- **mlkit:** a written call is made only where ML Kit's conversation can hold it, and whitespace before calls isn't shown ([80aeb91](https://github.com/daveycodez/tanstack-ai-browser/commit/80aeb91))
+- **mlkit:** written calls only from a reply that is nothing but calls, each passing its tool's schema ([4a36be3](https://github.com/daveycodez/tanstack-ai-browser/commit/4a36be3))
+- **mlkit:** written calls only from a response that stopped, all its blocks calls, no code markup before them ([cc39fd3](https://github.com/daveycodez/tanstack-ai-browser/commit/cc39fd3))
+- **mlkit:** a written call is made only where it stands alone, read as one block, and never one the request holds ([ed37225](https://github.com/daveycodez/tanstack-ai-browser/commit/ed37225))
+- **mlkit:** a call Gemini Nano writes as text, which ML Kit made no call of, is made ([2a8ad65](https://github.com/daveycodez/tanstack-ai-browser/commit/2a8ad65))
+
+### ❤️ Thank You
+
+- daveycodez
+
 ## 0.3.31 (2026-12-12)
 
 This was a version bump only for mlkit to align it with other projects, there were no code changes.
