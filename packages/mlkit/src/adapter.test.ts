@@ -819,6 +819,68 @@ test("a reply of nothing but call blocks and whitespace makes them all, in order
   assert.doesNotMatch(textIn(chunks), /\S/)
 })
 
+test("through chat(), the Pixel's call with a string opened by a token and closed by a quote runs once", async () => {
+  const ran: Array<unknown> = []
+  const editCards = {
+    name: "editCards",
+    description: "Edits the deck's cards",
+    inputSchema: {
+      type: "object",
+      properties: {
+        removeCardsByName: {
+          type: "object",
+          properties: {
+            cards: {
+              type: "array",
+              items: {
+                type: "object",
+                properties: {
+                  quantity: { type: "number" },
+                  name: { type: "string" },
+                  board: { type: "string" }
+                },
+                required: ["quantity", "name", "board"]
+              }
+            }
+          },
+          required: ["cards"]
+        }
+      }
+    },
+    execute: async (input: unknown) => {
+      ran.push(input)
+      return { ok: true }
+    }
+  }
+  // As Gemini Nano 4 wrote it on a Pixel (DeckGen, "add a force of will then remove it"), its second step.
+  const reply =
+    '<ctrl42>call:editCards{removeCardsByName:{cards:[{quantity:1,name:<ctrl46>Force of Will<ctrl46>,board:<ctrl46>deck"}]}<ctrl43>'
+  for (const size of [1, 1000]) {
+    native.replies = [streamed(reply, size), streamed("Removed it.")]
+    let text = ""
+    for await (const chunk of chat({
+      adapter: mlkitText({ native }),
+      threadId: "thread",
+      messages: [user("Remove the Force of Will.")],
+      tools: [editCards]
+    } as never) as AsyncIterable<Chunk>)
+      if (chunk.type === "TEXT_MESSAGE_CONTENT") text += chunk.delta as string
+    assert.equal(text, "Removed it.")
+  }
+  assert.deepEqual(ran, [
+    {
+      removeCardsByName: {
+        cards: [{ quantity: 1, name: "Force of Will", board: "deck" }]
+      }
+    },
+    {
+      removeCardsByName: {
+        cards: [{ quantity: 1, name: "Force of Will", board: "deck" }]
+      }
+    }
+  ])
+})
+
 test("through chat(), a written call ML Kit's history can't hold runs nothing, and the chat goes on", async () => {
   const ran: Array<unknown> = []
   const saveLabels = {

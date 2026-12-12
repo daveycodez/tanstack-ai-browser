@@ -294,27 +294,211 @@ export function writtenCalls(
   tools: ReadonlyArray<Tool>
 ): Array<WrittenCall> {
   const names = new Set(tools.map((tool) => tool.name))
-  const calls: Array<WrittenCall> = []
-  let i = 0
-  for (;;) {
-    const after = i
-    while (i < text.length && /\s/.test(text[i] as string)) i++
-    if (i === text.length) break
-    if (!text.startsWith(OPENING, i)) return []
-    // The first block on a line is indented three spaces at most: four, or a tab, is a code block.
-    const line = text.lastIndexOf("\n", i - 1) + 1
-    if ((after === 0 || line > after) && !/^ {0,3}$/.test(text.slice(line, i)))
-      return []
-    const end = blockEnd(text, i)
-    if (end === -1) return []
-    const call = callIn(text, i, end, names)
-    if (!call) return []
-    calls.push(call)
-    i = end
-  }
+  const calls = strictRead(text, names) ?? lenientRead(text, names) ?? []
   return calls.every(
     (call) => fits(call, tools) && heldAsCall(call.arguments, call.name)
   )
     ? calls
     : []
+}
+
+/** Where the first block on a line, at `i` after whitespace from `after`, is indented as code: four spaces, or a tab. */
+function indented(text: string, after: number, i: number): boolean {
+  const line = text.lastIndexOf("\n", i - 1) + 1
+  return (after === 0 || line > after) && !/^ {0,3}$/.test(text.slice(line, i))
+}
+
+/** The reply's calls, each string between matching delimiters: undefined where it isn't only such calls. */
+function strictRead(
+  text: string,
+  names: ReadonlySet<string>
+): Array<WrittenCall> | undefined {
+  const calls: Array<WrittenCall> = []
+  let i = 0
+  for (;;) {
+    const after = i
+    while (i < text.length && /\s/.test(text[i] as string)) i++
+    if (i === text.length) return calls
+    if (!text.startsWith(OPENING, i) || indented(text, after, i))
+      return undefined
+    const end = blockEnd(text, i)
+    if (end === -1) return undefined
+    const call = callIn(text, i, end, names)
+    if (!call) return undefined
+    calls.push(call)
+    i = end
+  }
+}
+
+type Read<T> = { value: T; end: number }
+
+/**
+ * The reply's calls read leniently, where `strictRead` can't read them: as
+ * Gemini Nano 4 wrote one on a Pixel (DeckGen),
+ * `<ctrl42>call:editCards{removeCardsByName:{cards:[{quantity:1,name:<ctrl46>Force of Will<ctrl46>,board:<ctrl46>deck"}]}<ctrl43>`,
+ * a string may close with the other delimiter (`<ctrl46>…"`, `"…<ctrl46>`),
+ * and the brackets still open at a call's closing token close there. A
+ * string still open there doesn't: the call was cut off in it.
+ *
+ * Every reading of the whole reply is tried, and the calls are made only
+ * where there's one: where mismatched delimiters let the same text read two
+ * ways (`a:<ctrl46>x",b:"y"` is a and b, or a holding all of it), it's no
+ * call. Undefined there, and where there's none.
+ */
+function lenientRead(
+  text: string,
+  names: ReadonlySet<string>
+): Array<WrittenCall> | undefined {
+  let budget = 20000
+  const tick = () => {
+    if ((budget -= 1) < 0) throw new Error("too many readings")
+  }
+  const skip = (i: number) => {
+    while (i < text.length && /\s/.test(text[i] as string)) i++
+    return i
+  }
+  const tokenAt = (i: number) =>
+    text[i] === "<" ? /^<ctrl\d+>/.exec(text.slice(i, i + 16))?.[0] : undefined
+  /** Whether a value can end at `i`: a comma, a closing bracket, or the call's closing token next. */
+  const ends = (i: number) => {
+    const j = skip(i)
+    return /[,}\]]/.test(text[j] ?? "") || text.startsWith(CLOSING, j)
+  }
+  function* strings(i: number): Generator<Read<string>> {
+    const open = text[i] === '"' ? '"' : tokenAt(i)
+    if (!open || open === OPENING || open === CLOSING) return
+    const body = i + open.length
+    for (let k = body; k < text.length;) {
+      tick()
+      if (open === '"' && text[k] === "\\") {
+        k += 2
+        continue
+      }
+      const token = tokenAt(k)
+      // The call's own tokens are never in a string read this way: a string open at them was cut off.
+      if (token === OPENING || token === CLOSING) return
+      const close: string | undefined =
+        text[k] === '"'
+          ? '"'
+          : token && (open === '"' || token === open)
+            ? token
+            : undefined
+      if (close && ends(k + close.length)) {
+        const raw = text.slice(body, k)
+        const unquoted = open === '"' ? json(`"${raw}"`) : undefined
+        yield {
+          value: typeof unquoted === "string" ? unquoted : raw,
+          end: k + close.length
+        }
+      }
+      // A string never holds its own delimiter: the first one ends it, closed there or not at all.
+      if (close === open) return
+      k += close?.length ?? token?.length ?? 1
+    }
+  }
+  function* value(i: number): Generator<Read<unknown>> {
+    tick()
+    i = skip(i)
+    if (text[i] === "{") yield* members(skip(i + 1), [])
+    else if (text[i] === "[") yield* items(skip(i + 1), [])
+    else if (text[i] === '"' || tokenAt(i)) yield* strings(i)
+    else {
+      const literal =
+        /^(?:-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?|true|false|null)/.exec(
+          text.slice(i)
+        )?.[0]
+      if (literal !== undefined)
+        yield { value: json(literal), end: i + literal.length }
+    }
+  }
+  const object = (entries: ReadonlyArray<[string, unknown]>) => {
+    const made: Record<string, unknown> = {}
+    for (const [key, item] of entries)
+      Object.defineProperty(made, key, {
+        value: item,
+        enumerable: true,
+        writable: true,
+        configurable: true
+      })
+    return made
+  }
+  function* members(
+    i: number,
+    entries: ReadonlyArray<[string, unknown]>
+  ): Generator<Read<Record<string, unknown>>> {
+    tick()
+    // Closed here, or left open at the call's closing token (which the call then reads).
+    if (text[i] === "}") return yield { value: object(entries), end: i + 1 }
+    if (text.startsWith(CLOSING, i))
+      return yield { value: object(entries), end: i }
+    if (entries.length > 0) {
+      if (text[i] !== ",") return
+      i = skip(i + 1)
+    }
+    const key = /^(?:("(?:[^"\\]|\\.)*")|([A-Za-z_][\w-]*))\s*:/.exec(
+      text.slice(i)
+    )
+    if (!key) return
+    const name = key[1] !== undefined ? json(key[1]) : key[2]
+    if (typeof name !== "string") return
+    for (const item of value(i + key[0].length))
+      yield* members(skip(item.end), [...entries, [name, item.value]])
+  }
+  function* items(
+    i: number,
+    list: ReadonlyArray<unknown>
+  ): Generator<Read<Array<unknown>>> {
+    tick()
+    if (text[i] === "]") return yield { value: [...list], end: i + 1 }
+    if (text.startsWith(CLOSING, i)) return yield { value: [...list], end: i }
+    if (list.length > 0) {
+      if (text[i] !== ",") return
+      i = skip(i + 1)
+    }
+    for (const item of value(i))
+      yield* items(skip(item.end), [...list, item.value])
+  }
+  function* reply(
+    i: number,
+    calls: ReadonlyArray<WrittenCall>
+  ): Generator<Array<WrittenCall>> {
+    tick()
+    const after = i
+    i = skip(i)
+    if (i === text.length) return yield [...calls]
+    if (!text.startsWith(OPENING, i) || indented(text, after, i)) return
+    const head = /<ctrl42>\s*call:([^\s{<]+)\s*(?=\{)/y
+    head.lastIndex = i
+    const match = head.exec(text)
+    if (!match || !names.has(match[1] as string)) return
+    for (const read of value(head.lastIndex)) {
+      const close = skip(read.end)
+      const args = read.value
+      if (
+        typeof args !== "object" ||
+        args === null ||
+        Array.isArray(args) ||
+        !text.startsWith(CLOSING, close)
+      )
+        continue
+      yield* reply(close + CLOSING.length, [
+        ...calls,
+        {
+          name: match[1] as string,
+          arguments: args as WrittenCall["arguments"]
+        }
+      ])
+    }
+  }
+  try {
+    let found: Array<WrittenCall> | undefined
+    for (const calls of reply(0, [])) {
+      if (found && JSON.stringify(found) !== JSON.stringify(calls))
+        return undefined
+      found = calls
+    }
+    return found
+  } catch {
+    return undefined
+  }
 }

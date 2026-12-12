@@ -207,3 +207,109 @@ test("with holdLeadingSpace, leading whitespace waits for other text or the end"
   filter.push(`  ${SEEN}`)
   assert.equal(filter.end(true), "")
 })
+
+const editCards: Tool = {
+  name: "editCards",
+  description: "",
+  inputSchema: {
+    type: "object",
+    properties: {
+      removeCardsByName: {
+        type: "object",
+        properties: {
+          cards: {
+            type: "array",
+            items: {
+              type: "object",
+              properties: {
+                quantity: { type: "number" },
+                name: { type: "string" },
+                board: { type: "string" }
+              },
+              required: ["quantity", "name", "board"]
+            }
+          }
+        },
+        required: ["cards"]
+      }
+    }
+  }
+}
+/**
+ * Seen on a Pixel (Gemini Nano 4, DeckGen), as written: the last string opens with a token and closes with
+ * a quote, and the call's own brace is never closed.
+ */
+const MISMATCHED =
+  '<ctrl42>call:editCards{removeCardsByName:{cards:[{quantity:1,name:<ctrl46>Force of Will<ctrl46>,board:<ctrl46>deck"}]}<ctrl43>'
+const removeForce = {
+  name: "editCards",
+  arguments: {
+    removeCardsByName: {
+      cards: [{ quantity: 1, name: "Force of Will", board: "deck" }]
+    }
+  }
+}
+
+test('a string whose delimiters don\'t match (<ctrl46>…" or "…<ctrl46>) is read', () => {
+  assert.deepEqual(writtenCalls(MISMATCHED, [editCards]), [removeForce])
+  // With its brace closed.
+  assert.deepEqual(
+    writtenCalls(MISMATCHED.replace("]}<ctrl43>", "]}}<ctrl43>"), [editCards]),
+    [removeForce]
+  )
+  assert.deepEqual(
+    writtenCalls(
+      '<ctrl42>call:editCards{removeCardsByName:{cards:[{quantity:1,name:"Force of Will<ctrl46>,board:"deck"}]}}<ctrl43>',
+      [editCards]
+    ),
+    [removeForce]
+  )
+  // Beside a call whose delimiters match, in order.
+  assert.deepEqual(
+    writtenCalls(`${SEEN}\n${MISMATCHED}`, [...tools, editCards]),
+    [removeAll, removeForce]
+  )
+})
+
+test("a reply mismatched delimiters could read two ways makes no call", () => {
+  const open: Tool = { name: "note", description: "" }
+  // a:"x", b:"y" — or a holding all of x",b:"y.
+  assert.deepEqual(
+    writtenCalls('<ctrl42>call:note{a:<ctrl46>x",b:"y"}<ctrl43>', [open]),
+    []
+  )
+  // One reading: made.
+  assert.deepEqual(
+    writtenCalls('<ctrl42>call:note{a:<ctrl46>x"}<ctrl43>', [open]),
+    [{ name: "note", arguments: { a: "x" } }]
+  )
+})
+
+test("a reply 0.3.32 read is read the same way, matching delimiters first", () => {
+  const open: Tool = { name: "note", description: "" }
+  assert.deepEqual(
+    writtenCalls('<ctrl42>call:note{a:<ctrl46>x",b:"y<ctrl46>}<ctrl43>', [
+      open
+    ]),
+    [{ name: "note", arguments: { a: 'x",b:"y' } }]
+  )
+})
+
+test("a string the reply never closes, with either delimiter, makes no call", () => {
+  for (const text of [
+    "<ctrl42>call:editCards{removeCardsByName:{cards:[{quantity:1,name:<ctrl46>Force of Will<ctrl43>",
+    "<ctrl42>call:editCards{removeCardsByName:{cards:[{quantity:1,name:<ctrl46>Force of Will}]}}<ctrl43>",
+    "<ctrl42>call:editCards{removeCardsByName:{cards:[{quantity:1,name:<ctrl46>Force of Will<ctrl43>"
+  ])
+    assert.deepEqual(writtenCalls(text, [editCards]), [])
+})
+
+test("brackets the call leaves open at its closing token are closed, where only one reading does", () => {
+  const open: Tool = { name: "note", description: "" }
+  assert.deepEqual(
+    writtenCalls("<ctrl42>call:note{a:[1,{b:<ctrl46>x<ctrl46><ctrl43>", [open]),
+    [{ name: "note", arguments: { a: [1, { b: "x" }] } }]
+  )
+  // A bracket closed that wasn't open is no call.
+  assert.deepEqual(writtenCalls("<ctrl42>call:note{a:1}}<ctrl43>", [open]), [])
+})
