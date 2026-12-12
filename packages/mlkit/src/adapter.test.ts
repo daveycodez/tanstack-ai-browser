@@ -989,6 +989,46 @@ test("through chat(), arguments a string could swallow, or a no-parameter call f
   assert.deepEqual(ran, ["removeCards", "addCards", "removeCards", "addCards"])
 })
 
+test("through chat(), a batch whose list is missing a comma between two cards runs nothing", async () => {
+  const ran: Array<string> = []
+  const tool = (name: string, inputSchema: Record<string, unknown>) => ({
+    name,
+    description: "",
+    inputSchema,
+    execute: async () => {
+      ran.push(name)
+      return { ok: true }
+    }
+  })
+  const tools = [
+    tool("clearDeck", {
+      type: "object",
+      properties: {},
+      additionalProperties: false
+    }),
+    tool("addCards", {
+      type: "object",
+      properties: { cards: { type: "array", items: { type: "string" } } },
+      required: ["cards"]
+    })
+  ]
+  const reply =
+    '<ctrl42>call:clearDeck{}<ctrl43>\n<ctrl42>call:addCards{cards:[<ctrl46>Opt" "Lightning Bolt"]}<ctrl43>'
+  for (const size of [1, 1000]) {
+    native.replies = [streamed(reply, size), streamed("Done.")]
+    let text = ""
+    for await (const chunk of chat({
+      adapter: mlkitText({ native }),
+      threadId: "thread",
+      messages: [user("Clear the deck, then add Opt and Lightning Bolt.")],
+      tools
+    } as never) as AsyncIterable<Chunk>)
+      if (chunk.type === "TEXT_MESSAGE_CONTENT") text += chunk.delta as string
+    assert.equal(text, reply)
+  }
+  assert.deepEqual(ran, [])
+})
+
 test("through chat(), an unfinished written call runs nothing, alone or after a whole one", async () => {
   const ran: Array<string> = []
   // Schemas that would take an empty call and an empty list.

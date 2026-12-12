@@ -443,8 +443,9 @@ function lenientRead(
   const tick = () => {
     if ((budget -= 1) < 0) throw new Error("too many readings")
   }
-  // A quote in a string opened with a mark, with a comma, a closing bracket or the call's closing token
-  // after it, could end the string: what follows it may be the call's next arguments. Every one a reading
+  // A quote in a string opened with a mark, with a comma, a closing bracket, the call's closing token, a
+  // key or another string after it, could end the string: what follows it may be the call's next
+  // arguments, or the list's next items. Every one a reading
   // meets must end its string in the reading made, and none may be in a string's text: where ending it
   // there reads no call (`name:<ctrl46>Opt",quantity:1 board:"x"`, a separator missing), reading what
   // follows as the string's text instead is a guess, and where both read, which is meant is one too.
@@ -482,12 +483,14 @@ function lenientRead(
       // A quote, or any string mark: `<ctrl46>…<ctrl46>`, `<ctrl46>…"`, `"…<ctrl46>`, `<ctrl46>…<ctrl47>`.
       const close: string | undefined = text[k] === '"' ? '"' : token
       // A quote that could end a string opened with a mark (see `ending`): one a value can end at, or one
-      // a key follows, its comma left out (`<ctrl46>Opt" quantity:1`), where it can't end.
+      // a key or another string follows, its comma left out, where it can't end (`<ctrl46>Opt" quantity:1`,
+      // `[<ctrl46>Opt" "Lightning Bolt"]`, `[<ctrl46>Opt" <ctrl46>Bolt<ctrl46>]`). A mark just after it,
+      // with no space between, is its string's own close: `<ctrl46>Say "hi"<ctrl46>`.
       const quote =
         open !== '"' &&
         close === '"' &&
         (ends(k + 1) ||
-          /^\s*(?:"(?:[^"\\]|\\.)*"|[A-Za-z_][\w-]*)\s*:/.test(
+          /^(?:\s*(?:"(?:[^"\\]|\\.)*"|[A-Za-z_][\w-]*)\s*:|\s*"|\s+<ctrl\d+>)/.test(
             text.slice(k + 1, k + 200)
           ))
       if (quote) ending.add(k)

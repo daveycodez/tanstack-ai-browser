@@ -386,9 +386,22 @@ test("a quote that could end a string before arguments that don't read is no cal
     '<ctrl42>call:note{name:<ctrl46>Opt"},board:"sideboard"}<ctrl43>',
     // A quote that could end it with no separator after it, or prose that reads like one.
     '<ctrl42>call:note{name:<ctrl46>Opt" quantity:1,board:"sideboard"}<ctrl43>',
-    '<ctrl42>call:note{name:<ctrl46>He said "no", then left",board:<ctrl46>x<ctrl46>}<ctrl43>'
+    '<ctrl42>call:note{name:<ctrl46>He said "no", then left",board:<ctrl46>x<ctrl46>}<ctrl43>',
+    // In a list, the comma between two strings missing.
+    '<ctrl42>call:note{cards:[<ctrl46>Opt" "Lightning Bolt"]}<ctrl43>',
+    '<ctrl42>call:note{cards:[<ctrl46>Opt""Lightning Bolt"]}<ctrl43>',
+    '<ctrl42>call:note{cards:[<ctrl46>Opt" <ctrl46>Lightning Bolt"]}<ctrl43>',
+    '<ctrl42>call:note{cards:[<ctrl46>Opt",,"Lightning Bolt"]}<ctrl43>'
   ])
     assert.deepEqual(writtenCalls(text, [open]), [], text)
+  // A quote just before its string's own closing mark is the string's, in a reply read leniently.
+  assert.deepEqual(
+    writtenCalls(
+      '<ctrl42>call:note{a:<ctrl46>Say "hi"<ctrl46>,b:<ctrl46>y"}<ctrl43>',
+      [open]
+    ),
+    [{ name: "note", arguments: { a: 'Say "hi"', b: "y" } }]
+  )
   // A quote that ends a string where that's the one reading: the Pixel's kind of mismatch.
   assert.deepEqual(
     writtenCalls(
@@ -581,6 +594,8 @@ test("a call to a tool with no parameters never takes in a call written after it
     '<ctrl42>call:clearDeck{}"\n"call:addCard{name:01}<ctrl43>',
     '<ctrl42>call:clearDeck{}"\n"call:addCard{}<ctrl43>',
     '<ctrl42>call:clearDeck{}"\n"call:addCard{name:<ctrl43>',
+    // The next call's list is missing a comma between two strings: neither is made, the deck not cleared.
+    '<ctrl42>call:clearDeck{}<ctrl43>\n<ctrl42>call:addCard{name:<ctrl46>Opt" "Lightning Bolt"}<ctrl43>',
     // Its own arguments don't read: they aren't skipped to reach the next call.
     '<ctrl42>call:clearDeck{x:[}"\n"call:addCard{name:"Opt"}<ctrl43>',
     '<ctrl42>call:clearDeck{x:[} "call:addCard{name:"Opt"}<ctrl43>'
