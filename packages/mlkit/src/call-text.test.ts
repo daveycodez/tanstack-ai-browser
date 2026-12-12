@@ -313,3 +313,90 @@ test("brackets the call leaves open at its closing token are closed, where only 
   // A bracket closed that wasn't open is no call.
   assert.deepEqual(writtenCalls("<ctrl42>call:note{a:1}}<ctrl43>", [open]), [])
 })
+
+// Every mix of the call's marks (<ctrl42>, <ctrl43>, a string's <ctrl46>) with plain quotes, one kind each.
+const FORCE = { quantity: 1, name: "Force of Will", board: "deck" }
+const force = (item: string) =>
+  `{removeCardsByName:{cards:[{quantity:1,name:${item},board:<ctrl46>deck<ctrl46>}]}}`
+const removeForceCall = {
+  name: "editCards",
+  arguments: { removeCardsByName: { cards: [FORCE] } }
+}
+
+test("mix: a string opened with <ctrl46> and closed with a quote", () => {
+  assert.deepEqual(
+    writtenCalls(
+      `<ctrl42>call:editCards${force('<ctrl46>Force of Will"')}<ctrl43>`,
+      [editCards]
+    ),
+    [removeForceCall]
+  )
+})
+
+test("mix: a string opened with a quote and closed with <ctrl46>", () => {
+  assert.deepEqual(
+    writtenCalls(
+      `<ctrl42>call:editCards${force('"Force of Will<ctrl46>')}<ctrl43>`,
+      [editCards]
+    ),
+    [removeForceCall]
+  )
+})
+
+test("mix: a string opened with one string mark and closed with another", () => {
+  assert.deepEqual(
+    writtenCalls(
+      `<ctrl42>call:editCards${force("<ctrl46>Force of Will<ctrl47>")}<ctrl43>`,
+      [editCards]
+    ),
+    [removeForceCall]
+  )
+})
+
+test("mix: a call closed with a quote in place of <ctrl43>", () => {
+  assert.deepEqual(
+    writtenCalls(
+      `<ctrl42>call:editCards${force("<ctrl46>Force of Will<ctrl46>")}"`,
+      [editCards]
+    ),
+    [removeForceCall]
+  )
+  // Beside a call closed as it should be, in order.
+  assert.deepEqual(
+    writtenCalls(
+      `<ctrl42>call:editCards${force("<ctrl46>Force of Will<ctrl46>")}"\n<ctrl42>call:editCards${force('"Force of Will"')}<ctrl43>`,
+      [editCards]
+    ),
+    [removeForceCall, removeForceCall]
+  )
+})
+
+test("mix: a call opened with a quote in place of <ctrl42>", () => {
+  assert.deepEqual(
+    writtenCalls(
+      `"call:editCards${force("<ctrl46>Force of Will<ctrl46>")}<ctrl43>`,
+      [editCards]
+    ),
+    [removeForceCall]
+  )
+})
+
+test("mix: a call with a quote for both of its marks is quoted text, no call", () => {
+  // Nothing in it is the model's own mark: it reads as a call quoted in prose.
+  assert.deepEqual(
+    writtenCalls(`"call:editCards${force("<ctrl46>Force of Will<ctrl46>")}"`, [
+      editCards
+    ]),
+    []
+  )
+})
+
+test("mix: a string closed by the call's own <ctrl43> or <ctrl42> is no call", () => {
+  // The value may be cut short ("Force" of "Force of Will"): running it would act on a guess.
+  for (const text of [
+    '<ctrl42>call:editCards{removeCardsByName:{cards:[{quantity:1,board:<ctrl46>deck<ctrl46>,name:"Force of Will<ctrl43>',
+    "<ctrl42>call:editCards{removeCardsByName:{cards:[{quantity:1,board:<ctrl46>deck<ctrl46>,name:<ctrl46>Force of Will<ctrl43>",
+    '<ctrl42>call:editCards{removeCardsByName:{cards:[{quantity:1,board:<ctrl46>deck<ctrl46>,name:"Force of Will<ctrl42>}]}}<ctrl43>'
+  ])
+    assert.deepEqual(writtenCalls(text, [editCards]), [])
+})

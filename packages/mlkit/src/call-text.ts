@@ -24,12 +24,18 @@ import { heldAsCall } from "./messages.js"
 
 const OPENING = "<ctrl42>"
 const CLOSING = "<ctrl43>"
+/** A reply's start that opens a call with a quote in place of its mark, and one that may still become it. */
+const QUOTED_CALL = /^"\s*call:[^\s{<"]+\s*\{/
+const MAYBE_QUOTED_CALL =
+  /^"\s*(?:c(?:a(?:l(?:l(?::(?:[^\s{<"]+\s*)?)?)?)?)?)?$/
 
 /**
  * `holdLeadingSpace`: whitespace before the first other text waits too, so a
  * reply that turns out to be nothing but calls (see `readCalls`) shows none
  * of it. Where it isn't, the whitespace goes out with the text after it, or
- * at the end.
+ * at the end. So does a reply that opens as a call with a quote in place of
+ * its opening mark (`"call:NAME{…}<ctrl43>`, see `lenientRead`): it's held
+ * whole, as a call's text is from its mark on.
  */
 export function callTextFilter({
   holdLeadingSpace = false
@@ -67,7 +73,17 @@ export function callTextFilter({
       const out = pass(text)
       if (!holdLeadingSpace || started) return out
       lead += out
-      if (!/\S/.test(lead)) return ""
+      const head = lead.trimStart()
+      if (!head) return ""
+      // A reply that opens as a call with a quote in place of its mark (`"call:NAME{`) is held as a call's
+      // text is, and one that may still become one waits.
+      if (QUOTED_CALL.test(head)) {
+        inCall = true
+        held = lead + held
+        lead = ""
+        return ""
+      }
+      if (MAYBE_QUOTED_CALL.test(head)) return ""
       started = true
       const shown = lead
       lead = ""
@@ -377,12 +393,8 @@ function lenientRead(
       const token = tokenAt(k)
       // The call's own tokens are never in a string read this way: a string open at them was cut off.
       if (token === OPENING || token === CLOSING) return
-      const close: string | undefined =
-        text[k] === '"'
-          ? '"'
-          : token && (open === '"' || token === open)
-            ? token
-            : undefined
+      // A quote, or any string mark: `<ctrl46>…<ctrl46>`, `<ctrl46>…"`, `"…<ctrl46>`, `<ctrl46>…<ctrl47>`.
+      const close: string | undefined = text[k] === '"' ? '"' : token
       if (close && ends(k + close.length)) {
         const raw = text.slice(body, k)
         const unquoted = open === '"' ? json(`"${raw}"`) : undefined
@@ -391,9 +403,10 @@ function lenientRead(
           end: k + close.length
         }
       }
-      // A string never holds its own delimiter: the first one ends it, closed there or not at all.
-      if (close === open) return
-      k += close?.length ?? token?.length ?? 1
+      // A string ends at its first mark, closed there or not at all; a quoted one at its first quote too. A
+      // quote in a marked string may close it, or be its own: `<ctrl46>Say "hi"<ctrl46>`.
+      if (close && (open === '"' || close !== '"')) return
+      k += close?.length ?? 1
     }
   }
   function* value(i: number): Generator<Read<unknown>> {
@@ -466,25 +479,38 @@ function lenientRead(
     const after = i
     i = skip(i)
     if (i === text.length) return yield [...calls]
-    if (!text.startsWith(OPENING, i) || indented(text, after, i)) return
-    const head = /<ctrl42>\s*call:([^\s{<]+)\s*(?=\{)/y
+    if (indented(text, after, i)) return
+    // The call opens with its mark, or a quote in its place: `"call:NAME{…}<ctrl43>`.
+    const head = /(<ctrl42>|")\s*call:([^\s{<"]+)\s*(?=\{)/y
     head.lastIndex = i
     const match = head.exec(text)
-    if (!match || !names.has(match[1] as string)) return
+    if (!match || !names.has(match[2] as string)) return
     for (const read of value(head.lastIndex)) {
       const close = skip(read.end)
       const args = read.value
+      if (typeof args !== "object" || args === null || Array.isArray(args))
+        continue
+      // It closes with its mark, or a quote in its place, where it opened with its own mark: a call
+      // with a quote for both is a call quoted in prose. A quote closing it is followed by whitespace,
+      // the next call, or the reply's end.
+      const end = text.startsWith(CLOSING, close)
+        ? close + CLOSING.length
+        : match[1] === OPENING && text[close] === '"'
+          ? close + 1
+          : -1
+      if (end === -1) continue
+      const next = skip(end)
       if (
-        typeof args !== "object" ||
-        args === null ||
-        Array.isArray(args) ||
-        !text.startsWith(CLOSING, close)
+        text[close] === '"' &&
+        next < text.length &&
+        !text.startsWith(OPENING, next) &&
+        text[next] !== '"'
       )
         continue
-      yield* reply(close + CLOSING.length, [
+      yield* reply(end, [
         ...calls,
         {
-          name: match[1] as string,
+          name: match[2] as string,
           arguments: args as WrittenCall["arguments"]
         }
       ])

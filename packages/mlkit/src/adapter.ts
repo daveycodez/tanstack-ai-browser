@@ -643,14 +643,15 @@ export class MlKitTextAdapter extends BaseTextAdapter<
       let answering = false
       let first = ""
       // The tools the model may call by writing a call out (see `callTextFilter`'s `readCalls`):
-      // none where the request ML Kit was sent holds the call's opening token itself (in the
-      // system instruction, a tool's description or schema, a message, an earlier call's
-      // arguments or a tool's result, as they reach the model, decoded), as text the model
-      // can echo. A JSON string's escapes of it count too: the model reads them as written.
+      // none where the request ML Kit was sent holds a call's opening or closing token itself
+      // (in the system instruction, a tool's description or schema, a message, an earlier
+      // call's arguments or a tool's result, as they reach the model, decoded), as text the
+      // model can echo: a call written with a quote for one of them has the other as its only
+      // mark. A JSON string's escapes of them count too: the model reads them as written.
       const offered = offeredTools(options)
       const writable = () =>
         offered.length > 0 &&
-        !/(?:<|\\u003c)ctrl42(?:>|\\u003e)/i.test(JSON.stringify(request))
+        !/(?:<|\\u003c)ctrl4[23](?:>|\\u003e)/i.test(JSON.stringify(request))
       /**
        * Everything held back, thinking first, then the answer, and the end of their blocks.
        * Text from a call's opening token on stays out where the response made a call, or may

@@ -819,6 +819,66 @@ test("a reply of nothing but call blocks and whitespace makes them all, in order
   assert.doesNotMatch(textIn(chunks), /\S/)
 })
 
+test("a call opened with a quote in place of <ctrl42> shows no text and is made; other quoted replies stream as written", async () => {
+  const quoted =
+    '"call:removeCardsByDescription{description:"*",board:<ctrl46>deck<ctrl46>}<ctrl43>'
+  const plain = [
+    '"call:removeCardsByDescription{description:"*",board:<ctrl46>deck<ctrl46>}"',
+    '"Call me later," she said.',
+    '"c'
+  ]
+  for (const size of [1, 1000]) {
+    native.replies = [
+      streamed(quoted, size),
+      streamed(`  ${quoted}`, size),
+      ...plain.map((reply) => streamed(reply, size))
+    ]
+    const adapter = mlkitText({ native })
+    for (let n = 0; n < 2; n++) {
+      const chunks = await run(adapter, { tools: [removeCards] })
+      assert.deepEqual(typesOf(chunks), [
+        "RUN_STARTED",
+        "TOOL_CALL_START",
+        "TOOL_CALL_ARGS",
+        "TOOL_CALL_END",
+        "RUN_FINISHED"
+      ])
+      assert.deepEqual(madeCalls(chunks), [
+        ["removeCardsByDescription", { description: "*", board: "deck" }]
+      ])
+    }
+    for (const reply of plain) {
+      const chunks = await run(adapter, { tools: [removeCards] })
+      assert.equal(textIn(chunks), reply)
+      assert.deepEqual(madeCalls(chunks), [])
+    }
+  }
+  // Text that can't be such a call streams before the reply ends.
+  native.replies = [
+    [
+      { type: "delta", text: '"Hi' },
+      { type: "delta", text: ' there"' },
+      { type: "done", text: '"Hi there"', finishReason: "stop" }
+    ]
+  ]
+  const chunks = await run(mlkitText({ native }), { tools: [removeCards] })
+  assert.deepEqual(
+    chunks.filter((c) => c.type === "TEXT_MESSAGE_CONTENT").map((c) => c.delta),
+    ['"Hi', ' there"']
+  )
+})
+
+test("a call opened with a quote the request holds the <ctrl43> of stays text", async () => {
+  const quoted = `"call:undoLastChange{}<ctrl43>`
+  native.replies = [streamed(quoted)]
+  const chunks = await run(mlkitText({ native }), {
+    tools: [undo],
+    messages: [user("What does <ctrl43> do?")]
+  })
+  assert.equal(textIn(chunks), quoted)
+  assert.deepEqual(madeCalls(chunks), [])
+})
+
 test("through chat(), the Pixel's call with a string opened by a token and closed by a quote runs once", async () => {
   const ran: Array<unknown> = []
   const editCards = {
