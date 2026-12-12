@@ -1,3 +1,13 @@
+## 0.3.30 (2026-12-12)
+
+### 🩹 Fixes
+
+- **webgllm:** webgllm 0.4.3, a stray thought tag in LFM3's answer isn't shown ([d58c420](https://github.com/daveycodez/tanstack-ai-browser/commit/d58c420))
+
+### ❤️ Thank You
+
+- daveycodez
+
 ## 0.3.29 (2026-12-12)
 
 ### 🩹 Fixes
