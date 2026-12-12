@@ -41,7 +41,7 @@
  *
  * Only a call that stands alone is made, in the forms the iPhone writes: on
  * its own line (at the line's start, not indented as code, nothing after it),
- * or as a fence whose whole body is the call. A call in a sentence or in a
+ * or as a fence whose whole body is calls, one to a line. A call in a sentence or in a
  * code span (`add_label{…}` in an explanation), in an indented code block, or
  * in a fence with anything else is an example, and stays text.
  */
@@ -304,22 +304,34 @@ export class WrittenCallStream {
   }
 
   /**
-   * The call a fence's body is, where the whole body is one call in the
-   * model's own format (```bash\nupdate_deck_settings{…}\n```, or after
-   * "call:"). Any other body is display-only: nothing in it is a call.
+   * The calls a fence's body is, where the whole body is calls in the model's
+   * own format, each on a line of its own (```bash\nupdate_deck_settings{…}\n```,
+   * or after "call:"), in the order written. AFM 3 Core (an iPhone, iOS 27)
+   * wrote "add a force of will then remove it" as two such lines in one
+   * ```bash fence. A body with anything else, a line of text or a call that
+   * doesn't read whole, is display-only: nothing in it is a call.
    */
   private fencedCall(body: string): Array<WrittenCall> {
+    const calls: Array<WrittenCall> = []
     const text = body.trim()
-    const call = this.callAt(text, 0)
-    if (!call) return []
-    const read = readValue(text, call.brace, this.supplied)
-    if (!read || !isRecord(read.value)) return []
-    const end = call.wrap
-      ? text.startsWith(call.wrap, read.end) && read.end + call.wrap.length
-      : read.end
-    return end === text.length && read.tokens + this.wrapTokens(call) > 0
-      ? [this.call(call.name, read.value)]
-      : []
+    let i = 0
+    while (i < text.length) {
+      const call = this.callAt(text, i)
+      if (!call) return []
+      const read = readValue(text, call.brace, this.supplied)
+      if (!read || !isRecord(read.value)) return []
+      const end = call.wrap
+        ? text.startsWith(call.wrap, read.end) && read.end + call.wrap.length
+        : read.end
+      if (end === false || read.tokens + this.wrapTokens(call) === 0) return []
+      // The next call starts a line of its own: only spaces, then a line break, after this one.
+      const rest = /^[ \t]*(\r?\n\s*|$)/.exec(text.slice(end))
+      if (!rest || (rest[1] === "" && end + rest[0].length < text.length))
+        return []
+      calls.push(this.call(call.name, read.value))
+      i = end + rest[0].length
+    }
+    return calls
   }
 
   /**

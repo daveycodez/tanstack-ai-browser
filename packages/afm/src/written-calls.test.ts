@@ -692,3 +692,85 @@ test("a call between control tokens in another case isn't the model's: an echo o
     [{ name: "undoLastChange", arguments: {} }]
   )
 })
+
+const cardsByName = (name: string): Tool => ({
+  name,
+  description: "",
+  inputSchema: {
+    type: "object",
+    properties: {
+      cards: {
+        type: "array",
+        items: {
+          type: "object",
+          properties: {
+            board: { type: "string" },
+            name: { type: "string" },
+            quantity: { type: "integer" }
+          },
+          required: ["board", "name", "quantity"],
+          additionalProperties: false
+        }
+      }
+    },
+    required: ["cards"],
+    additionalProperties: false
+  }
+})
+const deckTools = [
+  cardsByName("addCardsByName"),
+  cardsByName("removeCardsByName")
+]
+const forceOfWill = {
+  cards: [{ board: "mainboard", name: "Force of Will", quantity: 1 }]
+}
+
+test('a fence whose body is calls, one to a line, makes them all in the order written: AFM 3 Core wrote "add a force of will then remove it" so (an iPhone, iOS 27)', () => {
+  const before =
+    'Ah, the flutter of willpower—what a choice! I shall summon "Force of Will" and add it, then swiftly remove it.\n\n'
+  const reply = `${before}\`\`\`bash\naddCardsByName{cards:[{board:<ctrl46>mainboard<ctrl46>,name:<ctrl46>Force of Will<ctrl46>,quantity:1}]}\nremoveCardsByName{cards:[{board:<ctrl46>mainboard<ctrl46>,name:<ctrl46>Force of Will<ctrl46>,quantity:1}]}\n\`\`\``
+  const expected = [
+    { name: "addCardsByName", arguments: forceOfWill },
+    { name: "removeCardsByName", arguments: forceOfWill }
+  ]
+  assert.deepEqual(writtenCalls(reply, deckTools), expected)
+  for (const size of [1, 2, 7, 40, reply.length]) {
+    const { shown, calls } = streamed(reply, size, deckTools)
+    assert.deepEqual(calls, expected, `${size}`)
+    // The text before the fence shows; the calls and their control tokens don't.
+    assert.equal(shown.trimEnd(), before.trimEnd(), `${size}`)
+    assert.ok(!shown.includes("<ctrl"), `${size}`)
+  }
+})
+
+test("a fence of calls with anything else in it, or a call to a tool not offered, makes none: the reply shows byte for byte", () => {
+  const add =
+    "addCardsByName{cards:[{board:<ctrl46>mainboard<ctrl46>,name:<ctrl46>Force of Will<ctrl46>,quantity:1}]}"
+  const remove = add.replace("addCardsByName", "removeCardsByName")
+  for (const [reply, offered] of [
+    // A line of prose between the calls: an example.
+    [`\`\`\`bash\n${add}\nthen\n${remove}\n\`\`\``, deckTools],
+    // Two calls on one line.
+    [`\`\`\`bash\n${add} ${remove}\n\`\`\``, deckTools],
+    // The second names a tool the step doesn't offer.
+    [`\`\`\`bash\n${add}\n${remove}\n\`\`\``, [deckTools[0] as Tool]]
+  ] as const) {
+    assert.deepEqual(writtenCalls(reply, [...offered]), [], reply)
+    for (const size of [1, 7, reply.length]) {
+      const { shown, calls } = streamed(reply, size, [...offered])
+      assert.deepEqual(calls, [], `${size}: ${reply}`)
+      assert.equal(shown, reply, `${size}: ${reply}`)
+    }
+  }
+})
+
+test("a reply with no calls in it shows byte for byte, and makes none", () => {
+  const reply =
+    "Ah, the flutter of willpower—what a choice! Force of Will is a classic.\n\n```\nForce of Will {3}{U}{U}\n```\n\nWant me to add one?"
+  assert.deepEqual(writtenCalls(reply, deckTools), [])
+  for (const size of [1, 2, 7, reply.length]) {
+    const { shown, calls } = streamed(reply, size, deckTools)
+    assert.deepEqual(calls, [])
+    assert.equal(shown, reply)
+  }
+})
