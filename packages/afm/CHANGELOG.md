@@ -1,3 +1,17 @@
+## 0.3.31 (2026-12-12)
+
+### 🩹 Fixes
+
+- **afm:** a written call's keys are its own, __proto__ included ([14e2008](https://github.com/daveycodez/tanstack-ai-browser/commit/14e2008))
+- **afm:** a written call to a tool that takes no arguments is {} or its given key with a string, or no call ([80cf6c5](https://github.com/daveycodez/tanstack-ai-browser/commit/80cf6c5))
+- **afm:** a written call to a tool that takes no arguments loses only its given key before it's checked ([96bfe75](https://github.com/daveycodez/tanstack-ai-browser/commit/96bfe75))
+- **afm:** a turn's tool calls are reported in the order the model wrote them ([8533897](https://github.com/daveycodez/tanstack-ai-browser/commit/8533897))
+- **afm:** a fence whose body is calls in the model's own format, one to a line, makes them all in the order written ([40999f1](https://github.com/daveycodez/tanstack-ai-browser/commit/40999f1))
+
+### ❤️ Thank You
+
+- daveycodez
+
 ## 0.3.30 (2026-12-12)
 
 ### 🩹 Fixes

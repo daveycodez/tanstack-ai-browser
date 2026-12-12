@@ -1,3 +1,7 @@
+## 0.3.31 (2026-12-12)
+
+This was a version bump only for webgllm to align it with other projects, there were no code changes.
+
 ## 0.3.30 (2026-12-12)
 
 ### 🩹 Fixes
