@@ -77,7 +77,7 @@ test("nested objects and arrays, numbers, booleans and null are read", () => {
 })
 
 test("calls in a row are read in the order written, and the text around them stays", () => {
-  const text = `${SEEN}\n<ctrl42>call:get_weather{city:<ctrl46>Paris<ctrl46>}<ctrl43> Done.`
+  const text = `${SEEN}\n<ctrl42>call:get_weather{city:<ctrl46>Paris<ctrl46>}<ctrl43>\nDone.`
   assert.deepEqual(writtenCalls(text, tools), {
     text: "Done.",
     calls: [
@@ -100,9 +100,9 @@ test("a block naming a tool not passed, or one that doesn't read whole, stays as
     "The token <ctrl42>, as text"
   ])
     assert.deepEqual(writtenCalls(text, tools), { text, calls: [] })
-  // Beside a call that is read, it stays in the text.
+  // On a line before a call that is read, it stays in the text.
   const unknown = "<ctrl42>call:deleteDeck{}<ctrl43>"
-  assert.deepEqual(writtenCalls(`${unknown}${SEEN}`, tools), {
+  assert.deepEqual(writtenCalls(`${unknown}\n${SEEN}`, tools), {
     text: unknown,
     calls: [
       {
@@ -124,10 +124,10 @@ test("a key named __proto__ is the call's own key", () => {
 
 test("the filter's held text gives its calls, and what's left of it is the reply's", () => {
   const filter = callTextFilter()
-  assert.equal(filter.push("On it. <ctr"), "On it. ")
+  assert.equal(filter.push("On it.\n<ctr"), "On it.\n")
   assert.equal(filter.push("l42>call:removeCardsBy"), "")
   assert.equal(filter.push(SEEN.slice(26)), "")
-  assert.equal(filter.push(" Done."), "")
+  assert.equal(filter.push("\nDone."), "")
   assert.equal(filter.readCalls(tools).length, 1)
   assert.equal(filter.end(false), "Done.")
 })
