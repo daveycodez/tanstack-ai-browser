@@ -26,6 +26,7 @@ import type {
 } from "@tanstack/ai/adapters"
 
 import { callTextFilter } from "./call-text.js"
+import type { WrittenCall } from "./call-text.js"
 import {
   heldSchema,
   parameterless,
@@ -621,7 +622,8 @@ export class MlKitTextAdapter extends BaseTextAdapter<
       }
       // A tool call's own text, in the thinking and in the response, stays out: the call is its own event.
       const thinking = callTextFilter()
-      const answer = callTextFilter()
+      // The answer's leading whitespace waits too: a reply that's only written calls shows none.
+      const answer = callTextFilter({ holdLeadingSpace: true })
       /** The thinking's first characters, until they're known to be its label or not. */
       let opening: string | undefined = ""
       const thought = (piece: string) => {
@@ -640,15 +642,32 @@ export class MlKitTextAdapter extends BaseTextAdapter<
       // is held back, as maybe a call's text or the start of its label, until that's known.
       let answering = false
       let first = ""
+      // The tools the model may call by writing a call out (see `callTextFilter`'s `readCalls`):
+      // none where the request ML Kit was sent holds the call's opening token itself (in the
+      // system instruction, a tool's description or schema, a message, an earlier call's
+      // arguments or a tool's result, as they reach the model, decoded), as text the model
+      // can echo. A JSON string's escapes of it count too: the model reads them as written.
+      const offered = offeredTools(options)
+      const writable = () =>
+        offered.length > 0 &&
+        !/(?:<|\\u003c)ctrl42(?:>|\\u003e)/i.test(JSON.stringify(request))
       /**
        * Everything held back, thinking first, then the answer, and the end of their blocks.
        * Text from a call's opening token on stays out where the response made a call, or may
-       * have (`hideCalls`).
+       * have (`hideCalls`). A response that made none may have written its calls out in the
+       * answer (`readCalls`): they're returned, made from that text, and their text stays out
+       * as a made call's does.
        */
       const finish = function* (
-        hideCalls: boolean
-      ): Generator<AdapterYieldChunk> {
-        yield* reasoningEvents(thought(thinking.end(hideCalls)))
+        hideCalls: boolean,
+        readCalls = false
+      ): Generator<AdapterYieldChunk, Array<WrittenCall>> {
+        const written =
+          readCalls && !hideCalls && answer.holding && writable()
+            ? answer.readCalls(offered)
+            : []
+        const hide = hideCalls || written.length > 0
+        yield* reasoningEvents(thought(thinking.end(hide)))
         // Thinking that was only the start of its label, after all.
         if (opening && opening !== THOUGHT_LABEL)
           yield* reasoningEvents(opening)
@@ -662,6 +681,7 @@ export class MlKitTextAdapter extends BaseTextAdapter<
             model,
             timestamp: timestamp()
           }
+        return written
       }
       for (;;) {
         const event = await queue.next(signal)
@@ -678,8 +698,23 @@ export class MlKitTextAdapter extends BaseTextAdapter<
           answering = true
         } else if (event.type === "done") {
           ended = true
-          const calls = event.toolCalls ?? []
-          yield* finish(calls.length > 0)
+          const made = event.toolCalls ?? []
+          // Calls written out are read only from a response that ended on its own: one cut
+          // short (at the token limit, or for another reason) may have written only some of
+          // a sequence, and making those would do part of what was asked. ML Kit's own calls
+          // are made however it ended.
+          const written = yield* finish(
+            made.length > 0,
+            event.finishReason === "stop"
+          )
+          const calls =
+            made.length > 0
+              ? made
+              : written.map((call) => ({
+                  id: nextId("call"),
+                  name: call.name,
+                  arguments: JSON.stringify(call.arguments)
+                }))
           yield* callEvents(calls)
           yield {
             type: EventType.RUN_FINISHED,

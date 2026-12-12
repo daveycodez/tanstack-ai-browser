@@ -1,7 +1,9 @@
 import assert from "node:assert/strict"
 import { test } from "node:test"
 
-import { callTextFilter } from "./call-text.js"
+import type { Tool } from "@tanstack/ai"
+
+import { callTextFilter, writtenCalls } from "./call-text.js"
 
 const CALL = "<ctrl42>call:get_weather{city:<ctrl46>Paris<ctrl46>}<ctrl43>"
 
@@ -39,4 +41,169 @@ test("held text goes out at the end when the response made no call", () => {
   const filter = callTextFilter()
   assert.equal(filter.push("The token is <ctrl42>, as text"), "The token is ")
   assert.equal(filter.end(false), "<ctrl42>, as text")
+})
+
+const open = { type: "object", properties: {} }
+const tools: Array<Tool> = [
+  {
+    name: "removeCardsByDescription",
+    description: "",
+    inputSchema: {
+      type: "object",
+      properties: {
+        description: { type: "string" },
+        board: { type: "string" }
+      },
+      required: ["description", "board"]
+    }
+  },
+  { name: "addCards", description: "", inputSchema: open },
+  {
+    name: "get_weather",
+    description: "",
+    inputSchema: {
+      type: "object",
+      properties: { city: { type: "string" } },
+      required: ["city"]
+    }
+  },
+  { name: "undo", description: "" }
+]
+const SEEN =
+  '<ctrl42>call:removeCardsByDescription{description: "*",board:<ctrl46>deck<ctrl46>}<ctrl43>'
+const PARIS = "<ctrl42>call:get_weather{city:<ctrl46>Paris<ctrl46>}<ctrl43>"
+const removeAll = {
+  name: "removeCardsByDescription",
+  arguments: { description: "*", board: "deck" }
+}
+
+test("a call written as text, its strings quoted or between tokens, is read as the call", () => {
+  assert.deepEqual(writtenCalls(SEEN, tools), [removeAll])
+})
+
+test("nested objects and arrays, numbers, booleans and null are read", () => {
+  const text =
+    '<ctrl42>call:addCards{cards:[{name:<ctrl46>Force of Will<ctrl46>,quantity:1},{"name":"Brainstorm","quantity":-2.5e1}],sideboard:false,note:null,tags:[]}<ctrl43>'
+  assert.deepEqual(writtenCalls(text, tools), [
+    {
+      name: "addCards",
+      arguments: {
+        cards: [
+          { name: "Force of Will", quantity: 1 },
+          { name: "Brainstorm", quantity: -25 }
+        ],
+        sideboard: false,
+        note: null,
+        tags: []
+      }
+    }
+  ])
+})
+
+test("a reply of nothing but calls and whitespace makes them all, in the order written", () => {
+  for (const text of [
+    `${SEEN}\n${PARIS}`,
+    `\n   ${SEEN}${PARIS}\n`,
+    `${SEEN} \t ${PARIS}`,
+    `${SEEN}\r\n\r\n${PARIS}\r\n`
+  ])
+    assert.deepEqual(writtenCalls(text, tools), [
+      removeAll,
+      { name: "get_weather", arguments: { city: "Paris" } }
+    ])
+})
+
+test("any other text in the reply, or indented code, and it makes no call", () => {
+  for (const text of [
+    `On it.\n${SEEN}`,
+    `${SEEN}\nDone.`,
+    `${SEEN}\n"\n${PARIS}\n"`,
+    `Do not execute the following example:\n${SEEN}`,
+    `\`\`\`\n${SEEN}\n\`\`\``,
+    `    ${SEEN}`,
+    `\t${SEEN}`,
+    `${SEEN}\n    ${PARIS}`
+  ])
+    assert.deepEqual(writtenCalls(text, tools), [])
+})
+
+test("a block naming a tool not passed, one that doesn't read whole, or one its schema turns away, makes no call", () => {
+  for (const text of [
+    "<ctrl42>call:deleteDeck{id:<ctrl46>1<ctrl46>}<ctrl43>",
+    "<ctrl42>call:get_weather{city:Paris}<ctrl43>",
+    "<ctrl42>call:get_weather{city:<ctrl46>Paris<ctrl46>}",
+    "<ctrl42>call:get_weather{city:<ctrl46>Paris<ctrl46>} and more<ctrl43>",
+    "<ctrl42>call:get_weather[<ctrl46>Paris<ctrl46>]<ctrl43>",
+    "<ctrl42>call:get_weather{}<ctrl43>",
+    "<ctrl42>call:get_weather{city:3}<ctrl43>",
+    "The token <ctrl42>, as text"
+  ])
+    assert.deepEqual(writtenCalls(text, tools), [])
+  // Beside calls that would be read, it leaves none.
+  for (const bad of [
+    "<ctrl42>call:deleteDeck{}<ctrl43>",
+    "<ctrl42>call:get_weather{}<ctrl43>"
+  ])
+    for (const text of [`${bad}\n${SEEN}`, `${SEEN}\n${bad}`])
+      assert.deepEqual(writtenCalls(text, tools), [])
+})
+
+test("a tool with no schema takes any object", () => {
+  assert.deepEqual(writtenCalls("<ctrl42>call:undo{}<ctrl43>", tools), [
+    { name: "undo", arguments: {} }
+  ])
+})
+
+test("a key named __proto__ is the call's own key", () => {
+  const [call] = writtenCalls(
+    "<ctrl42>call:addCards{__proto__:<ctrl46>x<ctrl46>}<ctrl43>",
+    tools
+  )
+  assert.deepEqual(Object.keys(call?.arguments ?? {}), ["__proto__"])
+  assert.equal(Object.getPrototypeOf(call?.arguments), Object.prototype)
+})
+
+test("the filter's held text gives its calls, and leaves nothing to show", () => {
+  const filter = callTextFilter()
+  assert.equal(filter.push("\n<ctr"), "\n")
+  assert.equal(filter.push("l42>call:removeCardsBy"), "")
+  assert.equal(filter.push(`${SEEN.slice(26)}\n`), "")
+  assert.deepEqual(filter.readCalls(tools), [removeAll])
+  assert.equal(filter.end(false), "")
+})
+
+test("held text with no call it can make is given back whole", () => {
+  const filter = callTextFilter()
+  assert.equal(filter.push(`On it.\n${SEEN}`), "On it.\n")
+  assert.deepEqual(filter.readCalls(tools), [])
+  assert.equal(filter.end(false), SEEN)
+})
+
+test("a call ML Kit's conversation can't hold (a null in a list) makes no call, nor do the others", () => {
+  for (const text of [
+    "<ctrl42>call:addCards{cards:[<ctrl46>Opt<ctrl46>,null]}<ctrl43>",
+    `${SEEN}\n<ctrl42>call:addCards{cards:[[null]]}<ctrl43>`
+  ])
+    assert.deepEqual(writtenCalls(text, tools), [])
+  // A null property is left out when it's sent back, so it can be held.
+  assert.equal(
+    writtenCalls("<ctrl42>call:addCards{note:null}<ctrl43>", tools).length,
+    1
+  )
+})
+
+test("with holdLeadingSpace, leading whitespace waits for other text or the end", () => {
+  const filter = callTextFilter({ holdLeadingSpace: true })
+  assert.equal(filter.push(" \n"), "")
+  assert.equal(filter.push(" "), "")
+  assert.equal(filter.push("Hi <c"), " \n Hi ")
+  assert.equal(filter.push("x> there "), "<cx> there ")
+  assert.equal(filter.end(false), "")
+  assert.equal(filter.push("  "), "")
+  assert.equal(filter.end(false), "  ")
+  filter.push(`  ${SEEN}`)
+  assert.deepEqual(filter.readCalls(tools), [removeAll])
+  assert.equal(filter.end(false), "")
+  filter.push(`  ${SEEN}`)
+  assert.equal(filter.end(true), "")
 })

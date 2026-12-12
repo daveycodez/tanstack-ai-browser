@@ -312,6 +312,594 @@ test("text with the call's opening token and no call is written whole", async ()
   )
 })
 
+const removeCards = {
+  name: "removeCardsByDescription",
+  description: "Removes the cards a description matches",
+  inputSchema: {
+    type: "object",
+    properties: { description: { type: "string" }, board: { type: "string" } },
+    required: ["description", "board"]
+  }
+}
+const SEEN_CALL =
+  '<ctrl42>call:removeCardsByDescription{description: "*",board:<ctrl46>deck<ctrl46>}<ctrl43>'
+const madeCalls = (chunks: Array<Chunk>) =>
+  chunks
+    .filter((c) => c.type === "TOOL_CALL_END")
+    .map((c) => [c.toolCallName, c.input])
+/** A reply streamed a few characters at a time, so tokens arrive split, and ML Kit makes no call of it. */
+const streamed = (text: string, size = 5): Array<Reply> => [
+  ...Array.from({ length: Math.ceil(text.length / size) }, (_, i) => ({
+    type: "delta" as const,
+    text: text.slice(i * size, (i + 1) * size)
+  })),
+  { type: "done", text, finishReason: "stop" }
+]
+
+test("a call Gemini Nano writes as text, which ML Kit made no call of, is made, and its text stays out", async () => {
+  native.replies = [streamed(SEEN_CALL)]
+  const chunks = await run(mlkitText({ native }), {
+    tools: [weather, removeCards]
+  })
+  assert.deepEqual(typesOf(chunks), [
+    "RUN_STARTED",
+    "TOOL_CALL_START",
+    "TOOL_CALL_ARGS",
+    "TOOL_CALL_END",
+    "RUN_FINISHED"
+  ])
+  assert.deepEqual(madeCalls(chunks), [
+    ["removeCardsByDescription", { description: "*", board: "deck" }]
+  ])
+  assert.equal(chunks.at(-1)?.finishReason, "tool_calls")
+  const ids = chunks.filter((c) => c.type === "TOOL_CALL_END")
+  assert.match(String(ids[0]?.toolCallId), /^call_/)
+})
+
+test("written calls are made in the order written", async () => {
+  native.replies = [streamed(`${SEEN_CALL}\n${CALL_TEXT}`, 3)]
+  const chunks = await run(mlkitText({ native }), {
+    tools: [weather, removeCards]
+  })
+  assert.equal(textIn(chunks), "")
+  assert.doesNotMatch(JSON.stringify(chunks), /ctrl/)
+  assert.deepEqual(madeCalls(chunks), [
+    ["removeCardsByDescription", { description: "*", board: "deck" }],
+    ["get_weather", { city: "Paris" }]
+  ])
+  assert.deepEqual(
+    chunks.filter((c) => c.type === "TOOL_CALL_START").map((c) => c.index),
+    [0, 1]
+  )
+  assert.equal(chunks.at(-1)?.finishReason, "tool_calls")
+})
+
+test("a written call to a tool the request didn't pass is left as text, and no call is made", async () => {
+  native.replies = [streamed(SEEN_CALL), streamed(`Sure. ${CALL_TEXT}`)]
+  const adapter = mlkitText({ native })
+  const unknown = await run(adapter, { tools: [weather] })
+  assert.equal(textIn(unknown), SEEN_CALL)
+  assert.deepEqual(madeCalls(unknown), [])
+  assert.equal(unknown.at(-1)?.finishReason, "stop")
+  // With no tools passed, none at all.
+  const none = await run(adapter)
+  assert.equal(textIn(none), `Sure. ${CALL_TEXT}`)
+  assert.deepEqual(madeCalls(none), [])
+})
+
+test("a reply with no written call streams unchanged", async () => {
+  const reply = "Your deck has 60 cards. <b>Nice</b> <c"
+  native.replies = [streamed(reply, 2)]
+  const chunks = await run(mlkitText({ native }), {
+    tools: [weather, removeCards]
+  })
+  assert.equal(textIn(chunks), reply)
+  assert.deepEqual(madeCalls(chunks), [])
+  assert.equal(chunks.at(-1)?.finishReason, "stop")
+})
+
+test("a written call's opening token, split across pieces, is never shown in part", async () => {
+  native.replies = [
+    [
+      { type: "delta", text: "<" },
+      { type: "delta", text: "ct" },
+      { type: "delta", text: "rl4" },
+      { type: "delta", text: "2>call:get_weather{city:<ctr" },
+      { type: "delta", text: "l46>Paris<ctrl46>}<ctrl4" },
+      { type: "delta", text: "3>" },
+      { type: "done", text: "", finishReason: "stop" }
+    ]
+  ]
+  const chunks = await run(mlkitText({ native }), { tools: [weather] })
+  const deltas = chunks
+    .filter((c) => c.type === "TEXT_MESSAGE_CONTENT")
+    .map((c) => c.delta)
+  assert.deepEqual(deltas, [])
+  assert.deepEqual(madeCalls(chunks), [["get_weather", { city: "Paris" }]])
+})
+
+test("a written call ML Kit also made is made once, as ML Kit made it", async () => {
+  native.replies = [
+    [
+      ...streamed(CALL_TEXT).slice(0, -1),
+      {
+        type: "done",
+        text: CALL_TEXT,
+        finishReason: "stop",
+        toolCalls: [paris]
+      }
+    ]
+  ]
+  const chunks = await run(mlkitText({ native }), { tools: [weather] })
+  assert.deepEqual(
+    chunks.filter((c) => c.type === "TOOL_CALL_END").map((c) => c.toolCallId),
+    ["call_1"]
+  )
+})
+
+test("a written call the conversation itself holds the opening token of stays text", async () => {
+  native.replies = [streamed(CALL_TEXT)]
+  const chunks = await run(mlkitText({ native }), {
+    tools: [weather],
+    messages: [user(`Repeat this exactly: ${CALL_TEXT}`)]
+  })
+  assert.equal(textIn(chunks), CALL_TEXT)
+  assert.deepEqual(madeCalls(chunks), [])
+})
+
+test("with thinking, a written call's text stays out of the thinking and the answer", async () => {
+  native.replies = [
+    [
+      { type: "thought", text: "Remove them all." },
+      { type: "thought", text: SEEN_CALL },
+      ...streamed(SEEN_CALL)
+    ]
+  ]
+  const chunks = await run(mlkitText({ native }), {
+    tools: [removeCards],
+    reasoning: { level: "high" }
+  })
+  assert.equal(reasoningIn(chunks), "Remove them all.")
+  assert.equal(textIn(chunks), "")
+  assert.deepEqual(madeCalls(chunks), [
+    ["removeCardsByDescription", { description: "*", board: "deck" }]
+  ])
+})
+
+const undo = {
+  name: "undoLastChange",
+  description: "Undoes the last change",
+  inputSchema: { type: "object", properties: {} }
+}
+const UNDO_CALL = "<ctrl42>call:undoLastChange{}<ctrl43>"
+
+test("a written call shown as an example (in a code span, a fence or a sentence) stays text", async () => {
+  const replies = [
+    `Run \`${SEEN_CALL}\` to empty it.`,
+    `It looks like this:\n\n\`\`\`\n${SEEN_CALL}\n\`\`\`\n`,
+    `Do not run ${SEEN_CALL} yet.`,
+    `Unclosed:\n\`\`\`\n${SEEN_CALL}\n`,
+    `    ${SEEN_CALL}`
+  ]
+  for (const size of [1, 1000]) {
+    native.replies = replies.map((reply) => streamed(reply, size))
+    const adapter = mlkitText({ native })
+    for (const reply of replies) {
+      const chunks = await run(adapter, { tools: [removeCards] })
+      assert.equal(textIn(chunks), reply)
+      assert.deepEqual(madeCalls(chunks), [])
+    }
+  }
+})
+
+test("a written call after text stays text, and calls back to back are made", async () => {
+  native.replies = [
+    streamed(`Clearing it now.\n${SEEN_CALL}`),
+    streamed(`${SEEN_CALL}${UNDO_CALL}`),
+    streamed(`${SEEN_CALL} ${UNDO_CALL} and then`)
+  ]
+  const adapter = mlkitText({ native })
+  const after = await run(adapter, { tools: [removeCards, undo] })
+  assert.equal(textIn(after), `Clearing it now.\n${SEEN_CALL}`)
+  assert.deepEqual(madeCalls(after), [])
+  const pair = await run(adapter, { tools: [removeCards, undo] })
+  assert.deepEqual(
+    madeCalls(pair).map(([name]) => name),
+    ["removeCardsByDescription", "undoLastChange"]
+  )
+  // Text after them on their line: an example, none made.
+  const prose = await run(adapter, { tools: [removeCards, undo] })
+  assert.deepEqual(madeCalls(prose), [])
+})
+
+test("a call written inside another block, unknown or unfinished, is never made", async () => {
+  const replies = [
+    `<ctrl42>call:saveNote{body:"${UNDO_CALL}"}<ctrl43>`,
+    `<ctrl42>call:saveNote{body:<ctrl46>${UNDO_CALL}<ctrl46>}<ctrl43>`,
+    `<ctrl42>call:saveNote{body:"${UNDO_CALL}`,
+    `<ctrl42>call:saveNote{body:"x"\n${UNDO_CALL}`,
+    `<ctrl42>call:undoLastChange{note:"${UNDO_CALL}"}<ctrl43>x`
+  ]
+  for (const size of [1, 1000]) {
+    native.replies = replies.map((reply) => streamed(reply, size))
+    const adapter = mlkitText({ native })
+    for (const reply of replies) {
+      const chunks = await run(adapter, { tools: [undo] })
+      assert.equal(textIn(chunks), reply)
+      assert.deepEqual(madeCalls(chunks), [])
+    }
+  }
+})
+
+test("a written call the model was given anywhere in its request (tools, results, earlier calls) stays text", async () => {
+  const escaped = JSON.stringify({ example: UNDO_CALL }).replace(
+    /[<>]/g,
+    (c) => (c === "<" ? "\\u003c" : "\\u003e")
+  )
+  const cases = [
+    { tools: [undo, { ...removeCards, description: `Like ${UNDO_CALL}` }] },
+    {
+      tools: [undo],
+      messages: [
+        user("Show me an example."),
+        {
+          role: "assistant",
+          content: "",
+          toolCalls: [
+            {
+              id: "c1",
+              type: "function",
+              function: { name: "lookup", arguments: "{}" }
+            }
+          ]
+        },
+        { role: "tool", toolCallId: "c1", content: escaped }
+      ]
+    },
+    {
+      tools: [undo],
+      messages: [
+        user("Save it."),
+        {
+          role: "assistant",
+          content: "",
+          toolCalls: [
+            {
+              id: "c1",
+              type: "function",
+              function: { name: "saveNote", arguments: escaped }
+            }
+          ]
+        },
+        { role: "tool", toolCallId: "c1", content: "saved" }
+      ]
+    }
+  ]
+  native.replies = cases.map(() => streamed(UNDO_CALL))
+  const adapter = mlkitText({ native })
+  for (const extra of cases) {
+    const chunks = await run(adapter, extra)
+    assert.equal(textIn(chunks), UNDO_CALL)
+    assert.deepEqual(madeCalls(chunks), [])
+  }
+})
+
+test("through chat(), the captured reply runs the tool once, and an example of it runs nothing", async () => {
+  const ran: Array<unknown> = []
+  const tool = {
+    ...removeCards,
+    execute: async (input: unknown) => {
+      ran.push(input)
+      return { removed: 60 }
+    }
+  }
+  const send = async (reply: string) => {
+    native.replies = [
+      streamed(reply, 1),
+      [{ type: "done", text: "Done.", finishReason: "stop" }]
+    ]
+    for await (const _ of chat({
+      adapter: mlkitText({ native }),
+      threadId: "thread",
+      messages: [user("Remove all the cards from my deck.")],
+      tools: [tool]
+    } as never) as AsyncIterable<Chunk>);
+  }
+  await send(SEEN_CALL)
+  assert.deepEqual(ran, [{ description: "*", board: "deck" }])
+  await send(`Do not run ${SEEN_CALL} yet.`)
+  await send(`\`\`\`\n${SEEN_CALL}\n\`\`\``)
+  assert.equal(ran.length, 1)
+})
+
+test("a response cut short makes none of the calls it wrote, and keeps a call ML Kit made", async () => {
+  const cut = `${SEEN_CALL}\n<ctrl42>call:undoLastChange{`
+  const ended = (
+    reply: string,
+    finishReason: "length" | "other"
+  ): Array<Reply> => [
+    ...streamed(reply).slice(0, -1),
+    { type: "done", text: reply, finishReason }
+  ]
+  native.replies = [
+    ended(cut, "length"),
+    ended(cut, "other"),
+    ended(`${SEEN_CALL}\n${UNDO_CALL}`, "length"),
+    [
+      ...ended(CALL_TEXT, "length").slice(0, -1),
+      {
+        type: "done",
+        text: CALL_TEXT,
+        finishReason: "length",
+        toolCalls: [paris]
+      }
+    ]
+  ]
+  const adapter = mlkitText({ native })
+  for (const reply of [cut, cut, `${SEEN_CALL}\n${UNDO_CALL}`]) {
+    const chunks = await run(adapter, { tools: [removeCards, undo] })
+    assert.deepEqual(madeCalls(chunks), [])
+    assert.equal(textIn(chunks), reply)
+    assert.notEqual(chunks.at(-1)?.finishReason, "tool_calls")
+  }
+  const native_ = await run(adapter, { tools: [weather] })
+  assert.deepEqual(madeCalls(native_), [["get_weather", { city: "Paris" }]])
+})
+
+test("through chat(), a cut-short response runs none of its written calls", async () => {
+  const ran: Array<string> = []
+  const tool = (base: typeof removeCards | typeof undo) => ({
+    ...base,
+    execute: async () => {
+      ran.push(base.name)
+      return { ok: true }
+    }
+  })
+  const reply = `${SEEN_CALL}\n<ctrl42>call:undoLastChange{`
+  for (const finishReason of ["length", "other"] as const) {
+    native.replies = [
+      [
+        ...streamed(reply, 1).slice(0, -1),
+        { type: "done", text: reply, finishReason }
+      ],
+      [{ type: "done", text: "Done.", finishReason: "stop" }]
+    ]
+    for await (const _ of chat({
+      adapter: mlkitText({ native }),
+      threadId: "thread",
+      messages: [user("Remove them all, then undo it.")],
+      tools: [tool(removeCards), tool(undo)]
+    } as never) as AsyncIterable<Chunk>);
+  }
+  assert.deepEqual(ran, [])
+})
+
+test("a written call in Markdown code a list or a paragraph's backticks surround stays text", async () => {
+  const replies = [
+    `- Empty the deck:\n  ~~~\n  ${SEEN_CALL}\n  ~~~\n`,
+    `1. Empty it:\n   \`\`\`text\n   ${SEEN_CALL}\n   \`\`\`\n`,
+    `* ~~~\n${SEEN_CALL}\n`,
+    `> \`\`\`\n> ${SEEN_CALL}\n> \`\`\`\n`,
+    `Write \`\`\` to open a fence.\n\n\`\`\`\n${SEEN_CALL}\n\`\`\`\n`,
+    `Write \`\` to quote.\n\n~~~\n${SEEN_CALL}\n~~~\n`,
+    `\`\`\`\n<ctrl42>call:saveNote{body:"\n\`\`\`\n"}<ctrl43>\n${SEEN_CALL}\n\`\`\`\n`,
+    `Like \`this <ctrl42>call:saveNote{body:"\`"}<ctrl43>\n${SEEN_CALL}\n\`.`
+  ]
+  for (const size of [1, 1000]) {
+    native.replies = replies.map((reply) => streamed(reply, size))
+    const adapter = mlkitText({ native })
+    for (const reply of replies) {
+      const chunks = await run(adapter, { tools: [removeCards] })
+      assert.equal(textIn(chunks), reply)
+      assert.deepEqual(madeCalls(chunks), [])
+    }
+  }
+})
+
+test("a written call after any code markup, closed or not, is not made", async () => {
+  const replies = [
+    `\`\`\`\nexample\n\`\`\`\n${SEEN_CALL}`,
+    `- ~~~\n  example\n  ~~~\n\n${SEEN_CALL}`,
+    `A lone \` backtick.\n${SEEN_CALL}`,
+    `    \`\`\`\n\`\`\`\n${SEEN_CALL}\n\`\`\`\n`,
+    `<pre>\n${SEEN_CALL}\n</pre>`,
+    `<!--\n${SEEN_CALL}\n-->`
+  ]
+  native.replies = replies.map((reply) => streamed(reply))
+  const adapter = mlkitText({ native })
+  for (const reply of replies) {
+    const chunks = await run(adapter, { tools: [removeCards] })
+    assert.deepEqual(madeCalls(chunks), [])
+    assert.equal(textIn(chunks), reply)
+  }
+})
+
+test("a reply's calls are made only where all its blocks are: one example, and none is", async () => {
+  native.replies = [
+    streamed(`${SEEN_CALL}\nNever run ${UNDO_CALL} after it.`),
+    streamed(`${SEEN_CALL}\n<ctrl42>call:deleteDeck{}<ctrl43>`),
+    streamed(`${SEEN_CALL}\nThen:\n${UNDO_CALL}\n\`\`\`\nafter\n\`\`\``)
+  ]
+  const adapter = mlkitText({ native })
+  const tools = { tools: [removeCards, undo] }
+  assert.deepEqual(madeCalls(await run(adapter, tools)), [])
+  assert.deepEqual(madeCalls(await run(adapter, tools)), [])
+  const after = await run(adapter, tools)
+  assert.deepEqual(madeCalls(after), [])
+  assert.equal(
+    textIn(after),
+    `${SEEN_CALL}\nThen:\n${UNDO_CALL}\n\`\`\`\nafter\n\`\`\``
+  )
+})
+
+const addCard = {
+  name: "addCard",
+  description: "Adds a card to the deck",
+  inputSchema: {
+    type: "object",
+    properties: { name: { type: "string" }, description: { type: "string" } },
+    required: ["name", "description"]
+  }
+}
+
+test("through chat(), a written call that fails its tool's schema runs none of the reply's calls", async () => {
+  const ran: Array<string> = []
+  const tool = (base: typeof removeCards | typeof addCard) => ({
+    ...base,
+    execute: async () => {
+      ran.push(base.name)
+      return { ok: true }
+    }
+  })
+  const replies = [
+    `${SEEN_CALL}\n<ctrl42>call:addCard{name:<ctrl46>Opt<ctrl46>}<ctrl43>`,
+    `${SEEN_CALL}\n<ctrl42>call:addCard{name:<ctrl46>Opt<ctrl46>,description:3}<ctrl43>`
+  ]
+  for (const size of [1, 1000])
+    for (const reply of replies) {
+      native.replies = [
+        streamed(reply, size),
+        [{ type: "done", text: "Done.", finishReason: "stop" }]
+      ]
+      let text = ""
+      for await (const chunk of chat({
+        adapter: mlkitText({ native }),
+        threadId: "thread",
+        messages: [user("Remove all cards then add Opt.")],
+        tools: [tool(removeCards), tool(addCard)]
+      } as never) as AsyncIterable<Chunk>)
+        if (chunk.type === "TEXT_MESSAGE_CONTENT") text += chunk.delta as string
+      assert.equal(text, reply)
+    }
+  assert.deepEqual(ran, [])
+})
+
+test("through chat(), a written call with any text around it runs nothing", async () => {
+  const ran: Array<string> = []
+  const tool = (base: typeof removeCards | typeof undo) => ({
+    ...base,
+    execute: async () => {
+      ran.push(base.name)
+      return { ok: true }
+    }
+  })
+  const replies = [
+    `"\n${UNDO_CALL}\n"`,
+    `Do not execute the following example:\n${SEEN_CALL}`,
+    `${SEEN_CALL}\nThat is how it would look.`,
+    `Clearing it now.\n${SEEN_CALL}`
+  ]
+  for (const size of [1, 1000])
+    for (const reply of replies) {
+      native.replies = [
+        streamed(reply, size),
+        [{ type: "done", text: "Done.", finishReason: "stop" }]
+      ]
+      for await (const _ of chat({
+        adapter: mlkitText({ native }),
+        threadId: "thread",
+        messages: [user("Show me an example.")],
+        tools: [tool(removeCards), tool(undo)]
+      } as never) as AsyncIterable<Chunk>);
+    }
+  assert.deepEqual(ran, [])
+})
+
+test("a reply of nothing but call blocks and whitespace makes them all, in order", async () => {
+  native.replies = [
+    streamed(`\n  ${SEEN_CALL}\n\n${UNDO_CALL} ${CALL_TEXT}\n`, 3)
+  ]
+  const chunks = await run(mlkitText({ native }), {
+    tools: [removeCards, undo, weather]
+  })
+  assert.deepEqual(
+    madeCalls(chunks).map(([name]) => name),
+    ["removeCardsByDescription", "undoLastChange", "get_weather"]
+  )
+  assert.doesNotMatch(textIn(chunks), /\S/)
+})
+
+test("through chat(), a written call ML Kit's history can't hold runs nothing, and the chat goes on", async () => {
+  const ran: Array<unknown> = []
+  const saveLabels = {
+    name: "saveLabels",
+    description: "Saves the deck's labels",
+    inputSchema: {
+      type: "object",
+      properties: {
+        labels: { type: "array", items: { type: ["string", "null"] } }
+      },
+      required: ["labels"]
+    },
+    execute: async (input: unknown) => {
+      ran.push(input)
+      return { ok: true }
+    }
+  }
+  const reply =
+    "<ctrl42>call:saveLabels{labels:[<ctrl46>Draft<ctrl46>,null]}<ctrl43>"
+  for (const size of [1, 1000]) {
+    native.replies = [
+      streamed(reply, size),
+      [{ type: "done", text: "Done.", finishReason: "stop" }]
+    ]
+    const chunks: Array<Chunk> = []
+    for await (const chunk of chat({
+      adapter: mlkitText({ native }),
+      threadId: "thread",
+      messages: [user("Label it Draft.")],
+      tools: [saveLabels]
+    } as never) as AsyncIterable<Chunk>)
+      chunks.push(chunk)
+    assert.equal(textIn(chunks), reply)
+    assert.ok(!chunks.some((c) => c.type === "RUN_ERROR"))
+  }
+  assert.deepEqual(ran, [])
+  // The same call without the null is made.
+  native.replies = [
+    streamed("<ctrl42>call:saveLabels{labels:[<ctrl46>Draft<ctrl46>]}<ctrl43>"),
+    [{ type: "done", text: "Done.", finishReason: "stop" }]
+  ]
+  const chunks: Array<Chunk> = []
+  for await (const chunk of chat({
+    adapter: mlkitText({ native }),
+    threadId: "thread",
+    messages: [user("Label it Draft.")],
+    tools: [saveLabels]
+  } as never) as AsyncIterable<Chunk>)
+    chunks.push(chunk)
+  assert.deepEqual(ran, [{ labels: ["Draft"] }])
+  assert.ok(!chunks.some((c) => c.type === "RUN_ERROR"))
+})
+
+test("whitespace before a written call is held, and shown only where no call is made", async () => {
+  const leads = ["  ", "\n\n", " \t\n  "]
+  for (const size of [1, 1000]) {
+    native.replies = [
+      ...leads.map((lead) => streamed(lead + SEEN_CALL, size)),
+      streamed(`  Hi ${SEEN_CALL}`, size),
+      streamed("  Hi", size),
+      streamed("  ", size)
+    ]
+    const adapter = mlkitText({ native })
+    for (const _ of leads) {
+      const chunks = await run(adapter, { tools: [removeCards] })
+      assert.deepEqual(typesOf(chunks), [
+        "RUN_STARTED",
+        "TOOL_CALL_START",
+        "TOOL_CALL_ARGS",
+        "TOOL_CALL_END",
+        "RUN_FINISHED"
+      ])
+    }
+    const example = await run(adapter, { tools: [removeCards] })
+    assert.equal(textIn(example), `  Hi ${SEEN_CALL}`)
+    assert.deepEqual(madeCalls(example), [])
+    assert.equal(textIn(await run(adapter, { tools: [removeCards] })), "  Hi")
+    assert.equal(textIn(await run(adapter, { tools: [removeCards] })), "  ")
+  }
+})
+
 const reasoningIn = (chunks: Array<Chunk>) =>
   chunks
     .filter((c) => c.type === "REASONING_MESSAGE_CONTENT")

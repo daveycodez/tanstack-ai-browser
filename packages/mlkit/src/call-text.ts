@@ -9,42 +9,312 @@
  * token, with what follows held back. `end` returns what was held if the
  * response made no call after all (the model wrote the token as plain text),
  * and nothing if it did.
+ *
+ * At times ML Kit reads no call from that text, and the response ends with
+ * the call written out and none made: Gemini Nano 4 on a Pixel (DeckGen,
+ * tools passed), for "remove all the cards from my deck", wrote
+ * `<ctrl42>call:removeCardsByDescription{description: "*",board:<ctrl46>deck<ctrl46>}<ctrl43>`,
+ * one string quoted and one between tokens. `readCalls` reads such calls
+ * from the reply (see `writtenCalls`).
  */
-const OPENING = "<ctrl42>"
+import { validateJsonSchema } from "@tanstack/ai"
+import type { Tool } from "@tanstack/ai"
 
-export function callTextFilter() {
+import { heldAsCall } from "./messages.js"
+
+const OPENING = "<ctrl42>"
+const CLOSING = "<ctrl43>"
+
+/**
+ * `holdLeadingSpace`: whitespace before the first other text waits too, so a
+ * reply that turns out to be nothing but calls (see `readCalls`) shows none
+ * of it. Where it isn't, the whitespace goes out with the text after it, or
+ * at the end.
+ */
+export function callTextFilter({
+  holdLeadingSpace = false
+}: { holdLeadingSpace?: boolean } = {}) {
+  /** The whole text pushed: a reply's calls are read from all of it. */
+  let whole = ""
   /** Text from the opening token on, or the end of a chunk that may be the start of one. */
   let held = ""
   let inCall = false
+  /** Leading whitespace waiting (with `holdLeadingSpace`), until other text is shown. */
+  let lead = ""
+  /** Whether text other than whitespace has been shown. */
+  let started = false
+  const pass = (text: string): string => {
+    if (inCall) {
+      held += text
+      return ""
+    }
+    const all = held + text
+    const at = all.indexOf(OPENING)
+    if (at >= 0) {
+      inCall = true
+      held = all.slice(at)
+      return all.slice(0, at)
+    }
+    // The end of the text may be the opening token's start: it waits for the next chunk.
+    let keep = Math.min(OPENING.length - 1, all.length)
+    while (keep > 0 && !OPENING.startsWith(all.slice(all.length - keep))) keep--
+    held = all.slice(all.length - keep)
+    return all.slice(0, all.length - keep)
+  }
   return {
     push(text: string): string {
-      if (inCall) {
-        held += text
-        return ""
-      }
-      const all = held + text
-      const at = all.indexOf(OPENING)
-      if (at >= 0) {
-        inCall = true
-        held = all.slice(at)
-        return all.slice(0, at)
-      }
-      // The end of the text may be the opening token's start: it waits for the next chunk.
-      let keep = Math.min(OPENING.length - 1, all.length)
-      while (keep > 0 && !OPENING.startsWith(all.slice(all.length - keep)))
-        keep--
-      held = all.slice(all.length - keep)
-      return all.slice(0, all.length - keep)
+      whole += text
+      const out = pass(text)
+      if (!holdLeadingSpace || started) return out
+      lead += out
+      if (!/\S/.test(lead)) return ""
+      started = true
+      const shown = lead
+      lead = ""
+      return shown
     },
     /** Whether text is held back, until `end` says whether it was a call. */
     get holding(): boolean {
-      return held !== ""
+      return held !== "" || lead !== ""
+    },
+    /**
+     * The calls the reply writes out (see `writtenCalls`), for a response ML
+     * Kit read none from. Where it makes them, the reply is nothing but them,
+     * and nothing is held to show.
+     */
+    readCalls(tools: ReadonlyArray<Tool>): Array<WrittenCall> {
+      if (!inCall) return []
+      const calls = writtenCalls(whole, tools)
+      if (calls.length > 0) {
+        held = lead = ""
+        inCall = false
+      }
+      return calls
     },
     end(calledTools: boolean): string {
-      const rest = calledTools && inCall ? "" : held
-      held = ""
-      inCall = false
+      const rest = calledTools && inCall ? "" : lead + held
+      held = whole = lead = ""
+      inCall = started = false
       return rest
     }
   }
+}
+
+export type WrittenCall = { name: string; arguments: Record<string, unknown> }
+
+/**
+ * A value in Gemini Nano's call format, read from `at`: an object or array, a
+ * string between two of the same control token (`<ctrl46>deck<ctrl46>`) or
+ * in double quotes, a number, true, false or null. Keys are bare or quoted.
+ * Undefined where it isn't one.
+ */
+function readValue(
+  text: string,
+  at: number
+): { value: unknown; end: number } | undefined {
+  const skip = (i: number) => {
+    while (i < text.length && /\s/.test(text[i] as string)) i++
+    return i
+  }
+  const value = (i: number): { value: unknown; end: number } | undefined => {
+    i = skip(i)
+    const char = text[i]
+    if (char === "{" || char === "[") {
+      const close = char === "{" ? "}" : "]"
+      const object: Record<string, unknown> = {}
+      const array: Array<unknown> = []
+      const done = (end: number) => ({
+        value: char === "{" ? object : array,
+        end
+      })
+      i = skip(i + 1)
+      if (text[i] === close) return done(i + 1)
+      for (;;) {
+        if (char === "{") {
+          i = skip(i)
+          const key = /^(?:("(?:[^"\\]|\\.)*")|([A-Za-z_][\w-]*))\s*:/.exec(
+            text.slice(i)
+          )
+          if (!key) return undefined
+          const name = key[1] !== undefined ? json(key[1]) : key[2]
+          if (typeof name !== "string") return undefined
+          const item = value(i + key[0].length)
+          if (!item) return undefined
+          // An own key whatever its name: assigned, `__proto__` would set the object's prototype and be no key.
+          Object.defineProperty(object, name, {
+            value: item.value,
+            enumerable: true,
+            writable: true,
+            configurable: true
+          })
+          i = item.end
+        } else {
+          const item = value(i)
+          if (!item) return undefined
+          array.push(item.value)
+          i = item.end
+        }
+        i = skip(i)
+        if (text[i] === ",") {
+          i++
+          continue
+        }
+        if (text[i] === close) return done(i + 1)
+        return undefined
+      }
+    }
+    // A string between two of the same control token: <ctrl46>…<ctrl46>.
+    const token = /^<ctrl\d+>/.exec(text.slice(i))?.[0]
+    if (token) {
+      const end = text.indexOf(token, i + token.length)
+      if (end === -1) return undefined
+      return {
+        value: text.slice(i + token.length, end),
+        end: end + token.length
+      }
+    }
+    const literal =
+      /^(?:"(?:[^"\\]|\\.)*"|-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?|true|false|null)/.exec(
+        text.slice(i)
+      )?.[0]
+    if (literal === undefined) return undefined
+    const parsed = json(literal)
+    if (parsed === undefined) return undefined
+    return { value: parsed, end: i + literal.length }
+  }
+  return value(at)
+}
+
+const json = (text: string): unknown => {
+  try {
+    return JSON.parse(text) as unknown
+  } catch {
+    return undefined
+  }
+}
+
+/**
+ * Where the block opened at `at` ends, after its closing token: its strings
+ * (in double quotes, or between two of the same control token) and its
+ * brackets are read as units, so a block written inside a string is part of
+ * it. -1 where it doesn't end (the reply ends first), or where an opening or
+ * closing token comes where it can't (inside brackets, or another block
+ * opening in it): such a block isn't one to read anything from.
+ */
+function blockEnd(text: string, at: number): number {
+  let depth = 0
+  for (let i = at + OPENING.length; i < text.length;) {
+    const char = text[i]
+    if (char === '"') {
+      i++
+      while (i < text.length && text[i] !== '"') i += text[i] === "\\" ? 2 : 1
+      if (i >= text.length) return -1
+      i++
+      continue
+    }
+    const token =
+      char === "<" ? /^<ctrl\d+>/.exec(text.slice(i, i + 16))?.[0] : undefined
+    if (token === CLOSING) return depth === 0 ? i + CLOSING.length : -1
+    if (token === OPENING) return -1
+    if (token) {
+      const end = text.indexOf(token, i + token.length)
+      if (end === -1) return -1
+      i = end + token.length
+      continue
+    }
+    if (char === "{" || char === "[") depth++
+    else if (char === "}" || char === "]") {
+      depth--
+      if (depth < 0) return -1
+    }
+    i++
+  }
+  return -1
+}
+
+/** The call the block from `at` to `end` is: `<ctrl42>call:NAME{…}<ctrl43>`, naming one of `tools`, read whole. */
+function callIn(
+  text: string,
+  at: number,
+  end: number,
+  tools: ReadonlySet<string>
+): WrittenCall | undefined {
+  const head = /<ctrl42>\s*call:([^\s{<]+)\s*(?=\{)/y
+  head.lastIndex = at
+  const match = head.exec(text)
+  if (!match || !tools.has(match[1] as string)) return undefined
+  const read = readValue(text, head.lastIndex)
+  if (!read) return undefined
+  const value = read.value
+  if (typeof value !== "object" || value === null || Array.isArray(value))
+    return undefined
+  let close = read.end
+  while (close < end && /\s/.test(text[close] as string)) close++
+  if (close !== end - CLOSING.length) return undefined
+  return {
+    name: match[1] as string,
+    arguments: value as WrittenCall["arguments"]
+  }
+}
+
+/** Whether a call's arguments pass its tool's input schema, as `chat()` checks them before running it. */
+function fits(call: WrittenCall, tools: ReadonlyArray<Tool>): boolean {
+  const tool = tools.find((offered) => offered.name === call.name)
+  if (!tool) return false
+  const schema = tool.inputSchema ?? { type: "object", properties: {} }
+  return !validateJsonSchema(schema, call.arguments).issues
+}
+
+/**
+ * The calls a reply writes out in Gemini Nano's own format,
+ * `<ctrl42>call:NAME{…}<ctrl43>`, in the order written, where the reply is
+ * nothing but them: blocks and whitespace, as the Pixel's was (the first
+ * block on a line indented three spaces at most, since four or a tab make a
+ * Markdown code block). Any other
+ * text, before, between or after them, and the reply makes no call. A
+ * reply's text may show a call on purpose (in quotes, in a code example,
+ * after "Do not run the following:"), and telling an example from a call by
+ * the words around it is guesswork. A reply that is only calls has no words
+ * around them.
+ *
+ * Every block must name one of `tools`, read whole (strings between control
+ * tokens or in double quotes), pass that tool's input schema, as `chat()`
+ * checks it (`validateJsonSchema`), and be one ML Kit's conversation can
+ * hold when the next step sends it back (`heldAsCall`: a null in a list
+ * can't be, and the next step would fail after the tool ran). One that
+ * doesn't, and none is made: `chat()` runs a turn's calls in order and turns away only the one
+ * that fails, so "remove all the cards, then add Opt" with the add missing a
+ * field would empty the deck and add nothing.
+ *
+ * Every block is read as one unit (see `blockEnd`): a block written inside
+ * another's string is the other's.
+ */
+export function writtenCalls(
+  text: string,
+  tools: ReadonlyArray<Tool>
+): Array<WrittenCall> {
+  const names = new Set(tools.map((tool) => tool.name))
+  const calls: Array<WrittenCall> = []
+  let i = 0
+  for (;;) {
+    const after = i
+    while (i < text.length && /\s/.test(text[i] as string)) i++
+    if (i === text.length) break
+    if (!text.startsWith(OPENING, i)) return []
+    // The first block on a line is indented three spaces at most: four, or a tab, is a code block.
+    const line = text.lastIndexOf("\n", i - 1) + 1
+    if ((after === 0 || line > after) && !/^ {0,3}$/.test(text.slice(line, i)))
+      return []
+    const end = blockEnd(text, i)
+    if (end === -1) return []
+    const call = callIn(text, i, end, names)
+    if (!call) return []
+    calls.push(call)
+    i = end
+  }
+  return calls.every(
+    (call) => fits(call, tools) && heldAsCall(call.arguments, call.name)
+  )
+    ? calls
+    : []
 }
