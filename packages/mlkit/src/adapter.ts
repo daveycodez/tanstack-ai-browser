@@ -698,7 +698,14 @@ export class MlKitTextAdapter extends BaseTextAdapter<
         } else if (event.type === "done") {
           ended = true
           const made = event.toolCalls ?? []
-          const written = yield* finish(made.length > 0, true)
+          // Calls written out are read only from a response that ended on its own: one cut
+          // short (at the token limit, or for another reason) may have written only some of
+          // a sequence, and making those would do part of what was asked. ML Kit's own calls
+          // are made however it ended.
+          const written = yield* finish(
+            made.length > 0,
+            event.finishReason === "stop"
+          )
           const calls =
             made.length > 0
               ? made

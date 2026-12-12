@@ -100,17 +100,10 @@ test("a block naming a tool not passed, or one that doesn't read whole, stays as
     "The token <ctrl42>, as text"
   ])
     assert.deepEqual(writtenCalls(text, tools), { text, calls: [] })
-  // On a line before a call that is read, it stays in the text.
+  // Beside a call that would be read, it leaves no call at all.
   const unknown = "<ctrl42>call:deleteDeck{}<ctrl43>"
-  assert.deepEqual(writtenCalls(`${unknown}\n${SEEN}`, tools), {
-    text: unknown,
-    calls: [
-      {
-        name: "removeCardsByDescription",
-        arguments: { description: "*", board: "deck" }
-      }
-    ]
-  })
+  for (const text of [`${unknown}\n${SEEN}`, `${SEEN}\n${unknown}`])
+    assert.deepEqual(writtenCalls(text, tools), { text, calls: [] })
 })
 
 test("a key named __proto__ is the call's own key", () => {

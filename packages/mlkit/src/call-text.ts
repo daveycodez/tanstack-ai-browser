@@ -242,16 +242,16 @@ function startsLine(text: string, i: number): boolean {
   return j === 0 || text[j - 1] === "\n"
 }
 
-/** How many of `char` run from `i`. */
-function run(text: string, i: number, char: string): number {
-  let n = 0
-  while (text[i + n] === char) n++
-  return n
-}
-
 /** Where `i` is a line's end: a line feed, CR LF, or the text's end. */
 const lineEnds = (text: string, i: number) =>
   i === text.length || text[i] === "\n" || text.startsWith("\r\n", i)
+
+/**
+ * Markup that can make the text after it code, or hide it: a backtick (a code
+ * span, or a fence), a run of tildes that can open a fence, an HTML element
+ * whose content is shown as written, an HTML comment.
+ */
+const CODE = /`|~~~|<!--|<(?:pre|code|xmp|samp|kbd|tt|textarea|script|style)\b/i
 
 /**
  * The calls a reply writes out in Gemini Nano's own format,
@@ -259,91 +259,46 @@ const lineEnds = (text: string, i: number) =>
  * `from` on without them.
  *
  * A reply's text may show a call on purpose: an example in a code span or a
- * fence, a call in a sentence ("Do not run … yet"). So only calls that stand
- * alone are made: a line (after up to three spaces) that is nothing but
- * blocks, back to back or apart by spaces, each naming one of `tools` with
- * its arguments read whole (strings between control tokens or in double
- * quotes). Markdown code is read as Markdown reads it, and nothing in it is
- * a call: a fence opens with three or more backticks or tildes at a line's
- * start and closes on a line of at least as many of the same character (one
- * that never closes holds the rest of the reply), and a run of backticks
- * mid-line opens a code span, closed by a run of the same length.
+ * fence, a call in a sentence ("Do not run … yet"). So its calls are made
+ * only where every block it writes is one that stands alone: a line (after
+ * up to three spaces) that is nothing but blocks, back to back or apart by
+ * spaces, each naming one of `tools` with its arguments read whole (strings
+ * between control tokens or in double quotes). One block that isn't (an
+ * example, another tool, a block that doesn't read) and the reply makes no
+ * call: what it wrote isn't plainly a sequence of calls, and making part of
+ * one would do part of what was asked.
+ *
+ * Nor does a reply with code markup outside its blocks before its last one
+ * (see `CODE`). Markdown is not parsed: where a fence opens and closes
+ * depends on its container (a list item's indent, a quote), and a boundary
+ * misjudged either way would leave an example outside its fence. So any
+ * markup that could put a call in code means none is made.
  *
  * Every block is read as one unit (see `blockEnd`): a block written inside
- * another's string is the other's, never a call of its own. A block that
- * doesn't end (the reply stops in it, or it's malformed) leaves the rest of
- * the reply as text. Blocks that aren't made stay in the text as written;
- * the text around the calls made is trimmed where they were taken out.
+ * another's string is the other's. A block that doesn't end (the reply stops
+ * in it, or it's malformed) means no call. Without calls, the text is
+ * returned as written; with them, the text around them is trimmed where they
+ * were taken out.
  */
 export function writtenCalls(
   text: string,
   tools: ReadonlySet<string>,
   from = 0
 ): { text: string; calls: Array<WrittenCall> } {
+  const none = { text: text.slice(from), calls: [] }
   const calls: Array<WrittenCall> = []
+  /** The text outside the blocks, each piece up to a line of calls. */
   const pieces: Array<string> = []
-  let kept = from
-  let i = 0
-  scan: while (i < text.length) {
-    const char = text[i] as string
-    if (char === "`" || char === "~") {
-      const size = run(text, i, char)
-      const line = text.indexOf("\n", i + size)
-      const info = text.slice(i + size, line === -1 ? text.length : line)
-      if (
-        size >= 3 &&
-        startsLine(text, i) &&
-        !(char === "`" && info.includes("`"))
-      ) {
-        if (line === -1) break
-        const closer = new RegExp(
-          `^ {0,3}${char === "`" ? "`" : "~"}{${size},}[ \\t]*\\r?$`,
-          "gm"
-        )
-        closer.lastIndex = line + 1
-        const close = closer.exec(text)
-        // A fence that never closes holds the rest of the reply.
-        if (!close) break
-        i = close.index + close[0].length
-        continue
-      }
-      if (char === "`") {
-        // A code span, to the next run of exactly as many backticks; with none, the run is text.
-        let j = i + size
-        for (;;) {
-          j = text.indexOf("`", j)
-          if (j === -1) break
-          const length = run(text, j, "`")
-          if (length === size) break
-          j += length
-        }
-        i = j === -1 ? i + size : j + size
-        continue
-      }
-      i += size
-      continue
-    }
-    if (!text.startsWith(OPENING, i)) {
-      i++
-      continue
-    }
-    if (!startsLine(text, i)) {
-      // A block in a sentence: an example, read as one unit.
-      const end = blockEnd(text, i)
-      if (end === -1) break
-      i = end
-      continue
-    }
-    // A line of blocks: made where every one on it is a call, and nothing else is on it.
-    const line: Array<WrittenCall> = []
-    let alone = true
+  let kept = 0
+  for (let i = text.indexOf(OPENING, from); i !== -1;) {
+    if (!startsLine(text, i)) return none
     let j = i
     for (;;) {
       const end = blockEnd(text, j)
-      if (end === -1) break scan
+      if (end === -1) return none
       const call = callIn(text, j, end, tools)
-      if (call) line.push(call)
-      else alone = false
+      if (!call) return none
+      calls.push(call)
       j = end
       let k = j
       while (text[k] === " " || text[k] === "\t") k++
@@ -351,19 +306,22 @@ export function writtenCalls(
         j = k
         continue
       }
-      if (!lineEnds(text, k)) alone = false
+      if (!lineEnds(text, k)) return none
       break
     }
-    if (alone) {
-      pieces.push(text.slice(kept, i))
-      calls.push(...line)
-      kept = j
-    }
-    i = j
+    pieces.push(text.slice(kept, i))
+    kept = j
+    i = text.indexOf(OPENING, j)
   }
-  if (calls.length === 0) return { text: text.slice(from), calls }
-  pieces.push(text.slice(kept))
-  // Each piece is next to a call taken out: the whitespace beside the call goes with it.
-  const rest = pieces.map((piece) => piece.trim()).filter(Boolean)
+  if (calls.length === 0 || pieces.some((piece) => CODE.test(piece)))
+    return none
+  // The text from `from` on, outside the calls: the whitespace beside a call goes with it.
+  const rest = [
+    pieces[0]?.slice(from) ?? "",
+    ...pieces.slice(1),
+    text.slice(kept)
+  ]
+    .map((piece) => piece.trim())
+    .filter(Boolean)
   return { text: rest.join("\n"), calls }
 }
