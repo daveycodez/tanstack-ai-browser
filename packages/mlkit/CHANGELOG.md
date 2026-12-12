@@ -1,3 +1,19 @@
+## 0.3.33 (2026-12-12)
+
+### 🩹 Fixes
+
+- **mlkit:** a quote another string follows, its comma left out, could end a string ([c236fcf](https://github.com/daveycodez/tanstack-ai-browser/commit/c236fcf))
+- **mlkit:** a quote that could end a string must end it, and a no-parameter call never takes in the next ([7838071](https://github.com/daveycodez/tanstack-ai-browser/commit/7838071))
+- **mlkit:** arguments a string could swallow, or a no-parameter call from a broken block, make no call ([f4c0b05](https://github.com/daveycodez/tanstack-ai-browser/commit/f4c0b05))
+- **mlkit:** a written call to a tool that takes no parameters is made by its name alone ([1170594](https://github.com/daveycodez/tanstack-ai-browser/commit/1170594))
+- **mlkit:** a written call is never completed with empty values, dropped values or a key's second value ([6a42248](https://github.com/daveycodez/tanstack-ai-browser/commit/6a42248))
+- **mlkit:** every mix of a written call's marks with plain quotes that reads one way is repaired ([d9d5ef6](https://github.com/daveycodez/tanstack-ai-browser/commit/d9d5ef6))
+- **mlkit:** a written call whose string closes with the other delimiter is made, where it reads only one way ([cdf4d3c](https://github.com/daveycodez/tanstack-ai-browser/commit/cdf4d3c))
+
+### ❤️ Thank You
+
+- daveycodez
+
 ## 0.3.32 (2026-12-12)
 
 ### 🩹 Fixes
