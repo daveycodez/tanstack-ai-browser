@@ -411,13 +411,23 @@ export class WrittenCallStream {
   }
 
   /**
-   * Whether the reply before `i` holds anything like a call, which wasn't made: a control token, the conversation's
-   * own included, a name with a brace after it, or a brace that opens anything but one word (`{name:"Opt"}`, `{}`,
-   * JSON; a symbol in braces, `{2}`, is text).
+   * Whether the reply before `i` may hold a call that wasn't made, before one to `name`: an offered tool's name with
+   * something like arguments after it, or on its own where it's no plain word (`addCard`, not `undo`; `name`'s own is
+   * the reply saying what it calls). For a tool not offered, what only a call has: a control token (the
+   * conversation's own included), a name with its arguments' bracket, or a brace that opens anything but one word
+   * (`{name:"Opt"}`, `{}`, JSON; a symbol in braces, `{2}`, is text).
    */
-  private callBefore(text: string, i: number): boolean {
-    return /<ctrl\d+>|[\w-]\{|^[ \t]*[\w-]+\s*\{|\{(?!\s*[\w/]+\s*\})/m.test(
-      text.slice(0, i)
+  private callBefore(text: string, i: number, name: string): boolean {
+    const before = text.slice(0, i)
+    for (const tool of this.tools.keys()) {
+      const word = tool.replace(/[^\w-]/g, "\\$&")
+      const named = `(?<![\\w-])${word}(?![\\w-])`
+      const plain = /^[A-Za-z]?[a-z]*$/.test(tool) || tool === name
+      if (new RegExp(plain ? `${named}\\s*[({[<:=]` : named, "i").test(before))
+        return true
+    }
+    return /<ctrl\d+>|[\w-]\{|^[ \t]*[\w-]+\s*\{|\bcall\b[:\s]*[\w-]+\s*[({]|[\w-]\((?:\s*\)|[^)]*[=:"'{])|\{(?!\s*[\w/]+\s*\})/im.test(
+      before
     )
   }
 
@@ -590,7 +600,7 @@ export class WrittenCallStream {
             isRecord(read.value) &&
             read.tokens + this.wrapTokens(call) > 0
               ? [
-                  this.bare.has(name) && !this.callBefore(text, i)
+                  this.bare.has(name) && !this.callBefore(text, i, name)
                     ? { name, arguments: {} }
                     : this.call(name, read.value)
                 ].filter((c): c is WrittenCall => c !== undefined)

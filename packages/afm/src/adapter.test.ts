@@ -6715,6 +6715,20 @@ test("a call whose arguments would be dropped isn't made after any other call th
     '`addCardsByName{name:"Opt"}`',
     'addCardsByName({"name":"Opt"})',
     'notOffered{name:"Opt"}',
+    'notOffered(name="Opt")',
+    "notOffered()",
+    "Call notOffered {Opt}",
+    "Call addCardsByName {Opt}",
+    "Then addCardsByName {Opt}",
+    'addCardsByName(name="Opt")',
+    "addCardsByName (Opt)",
+    "addCardsByName\n{Opt}",
+    "addCardsByName: Opt",
+    "addCardsByName Opt",
+    "<tool>addCardsByName</tool>",
+    "ADDCARDSBYNAME [Opt]",
+    // A tool whose name is a word, with something like arguments after it.
+    "undo (Opt)",
     '```json\n{"tool_calls":[{"name":"addCardsByName","arguments":{}}]}\n```',
     // With a control token the user's message holds.
     "addCardsByName{name:<ctrl47>Opt<ctrl47>}"
@@ -6733,11 +6747,17 @@ test("a call whose arguments would be dropped isn't made after any other call th
       assert.deepEqual(ran, [], before)
       assert.equal(text, reply)
     }
-  // A symbol in braces is no call.
-  const { ran } = await agentsRun(
-    agentsReply("It costs {2}{U} or {W/U}.", renameCall),
-    native.answer,
-    schema
-  )
-  assert.deepEqual(ran, ["updateDeckMetadata {}"])
+  // Prose is no call: a symbol in braces, a word that's a tool's name too, the called tool named first.
+  for (const before of [
+    "It costs {2}{U} or {W/U}.",
+    "You can undo this later, card(s) and all (or not).",
+    "I'll use updateDeckMetadata for the name."
+  ]) {
+    const { ran } = await agentsRun(
+      agentsReply(before, renameCall),
+      native.answer,
+      schema
+    )
+    assert.deepEqual(ran, ["updateDeckMetadata {}"], before)
+  }
 })
