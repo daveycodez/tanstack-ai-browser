@@ -307,7 +307,7 @@ export class WrittenCallStream {
    * them all the same (`updateDeckMetadata{name:<ctrl46>blue slayer<ctrl46>}`, an agent with a closed, empty schema),
    * and no tool ran. On a line of its own such a call is made with `{}`: it's the step's only call, so the model sees
    * its result before it makes another. Not in a fence, whose calls are all made, nor after a written call that
-   * wasn't made (see `tokensBefore`): an undo that followed an add would undo something else.
+   * wasn't made (see `callBefore`): an undo that followed an add would undo something else.
    */
   private readonly bare: ReadonlySet<string>
 
@@ -410,10 +410,14 @@ export class WrittenCallStream {
       : undefined
   }
 
-  /** Whether the reply before `i` holds a control token the conversation doesn't: a call the model wrote there that wasn't made. */
-  private tokensBefore(text: string, i: number): boolean {
-    return (text.slice(0, i).match(/<ctrl\d+>/g) ?? []).some(
-      (token) => !this.supplied.has(token)
+  /**
+   * Whether the reply before `i` holds anything like a call, which wasn't made: a control token, the conversation's
+   * own included, a name with a brace after it, or a brace that opens anything but one word (`{name:"Opt"}`, `{}`,
+   * JSON; a symbol in braces, `{2}`, is text).
+   */
+  private callBefore(text: string, i: number): boolean {
+    return /<ctrl\d+>|[\w-]\{|^[ \t]*[\w-]+\s*\{|\{(?!\s*[\w/]+\s*\})/m.test(
+      text.slice(0, i)
     )
   }
 
@@ -586,7 +590,7 @@ export class WrittenCallStream {
             isRecord(read.value) &&
             read.tokens + this.wrapTokens(call) > 0
               ? [
-                  this.bare.has(name) && !this.tokensBefore(text, i)
+                  this.bare.has(name) && !this.callBefore(text, i)
                     ? { name, arguments: {} }
                     : this.call(name, read.value)
                 ].filter((c): c is WrittenCall => c !== undefined)

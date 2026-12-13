@@ -6616,7 +6616,8 @@ const editCall = "editCards{card_names:[<ctrl46>four brainstorms<ctrl46>]}"
 async function agentsRun(
   reply: string,
   answer: NativeAvailability,
-  inputSchema: Record<string, unknown>
+  inputSchema: Record<string, unknown>,
+  content = "add four brainstorms and rename my deck to blue slayer"
 ) {
   native = new FakeNative()
   native.answer = answer
@@ -6646,12 +6647,7 @@ async function agentsRun(
   for await (const chunk of chat({
     adapter: afmText({ native }),
     threadId: "agents",
-    messages: [
-      {
-        role: "user",
-        content: "add four brainstorms and rename my deck to blue slayer"
-      }
-    ],
+    messages: [{ role: "user", content }],
     tools: [...tools, cardTools[0]],
     toolExecution: "sequential",
     stream: true
@@ -6703,4 +6699,45 @@ test("a call whose arguments would be dropped isn't made in a sentence, with no 
     assert.deepEqual(ran, [], reply)
     assert.equal(text, reply)
   }
+})
+
+test("a call whose arguments would be dropped isn't made after any other call the reply wrote that wasn't made, however it was written: an undo would undo an earlier change", async () => {
+  const schema = { type: "object", properties: {}, additionalProperties: false }
+  const undo = "undo{board:<ctrl46>sideboard<ctrl46>}"
+  for (const before of [
+    'addCardsByName{name:"Opt"}',
+    "addCardsByName{}",
+    "addCardsByName {}",
+    "addCardsByName{Opt}",
+    "addCardsByName {Opt}",
+    'Call addCardsByName{name:"Opt"}',
+    '- addCardsByName{name:"Opt"}',
+    '`addCardsByName{name:"Opt"}`',
+    'addCardsByName({"name":"Opt"})',
+    'notOffered{name:"Opt"}',
+    '```json\n{"tool_calls":[{"name":"addCardsByName","arguments":{}}]}\n```',
+    // With a control token the user's message holds.
+    "addCardsByName{name:<ctrl47>Opt<ctrl47>}"
+  ])
+    for (const answer of [
+      native.answer,
+      { ...native.answer, toolCallingModes: true }
+    ]) {
+      const reply = agentsReply(before, undo)
+      const { ran, text } = await agentsRun(
+        reply,
+        answer,
+        schema,
+        "what does <ctrl47> mean? add opt, then undo it"
+      )
+      assert.deepEqual(ran, [], before)
+      assert.equal(text, reply)
+    }
+  // A symbol in braces is no call.
+  const { ran } = await agentsRun(
+    agentsReply("It costs {2}{U} or {W/U}.", renameCall),
+    native.answer,
+    schema
+  )
+  assert.deepEqual(ran, ["updateDeckMetadata {}"])
 })
