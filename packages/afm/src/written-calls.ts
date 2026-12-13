@@ -30,7 +30,8 @@
  * TanStack AI's own validator (`validateJsonSchema`, as `chat()` checks a
  * tool's input) turns away. One exception: a call on a line of its own to a
  * tool that takes no arguments is made with none, whatever the model wrote in
- * it (see `bare`).
+ * it (see `bare`). Another: a whole reply that is only the name of such a
+ * tool is its call (see `alone`).
  *
  * The reply is read with one cursor: text inside a value (a call written in a
  * note's body) is part of that value, never a call of its own, and a value
@@ -311,15 +312,24 @@ export class WrittenCallStream {
    */
   private readonly bare: ReadonlySet<string>
 
+  /**
+   * Tools whose name, as the whole reply, is their call, made with `{}`. AFM 3 Core (an iPhone, iOS 27) answered "add a
+   * thoughtseize" with `editCards` and nothing else, and no tool ran. There's no control token to tell it by, so the
+   * caller gives only names that answer nothing the user asked (the AFM adapter's `namedAlone`).
+   */
+  private readonly alone: ReadonlySet<string>
+
   constructor(
     tools: ReadonlyArray<Tool>,
     supplied: ReadonlySet<string> = new Set(),
     keyed: ReadonlySet<string> = new Set(),
-    bare: ReadonlySet<string> = new Set()
+    bare: ReadonlySet<string> = new Set(),
+    alone: ReadonlySet<string> = new Set()
   ) {
     this.supplied = supplied
     this.keyed = keyed
     this.bare = bare
+    this.alone = alone
     this.tools = new Map(tools.map((tool) => [tool.name, tool]))
     this.openers = [...this.tools.keys(), "call"]
   }
@@ -519,6 +529,10 @@ export class WrittenCallStream {
     const found = (calls: Array<WrittenCall>) =>
       calls.length > 0 && calls.every((call) => fits(call, this.tools))
     if (this.tools.size === 0) return show(text.length)
+    // The whole reply a tool's name: none of it is shown yet, as a word that could become one waits.
+    const whole = text.trim()
+    if (final && this.alone.has(whole) && text.slice(0, start).trim() === "")
+      return show(start, [{ name: whole, arguments: {} }])
     let i = start
     // Text that goes on a string in double quotes from an earlier piece: nothing in it is a call.
     if (this.quoted) {

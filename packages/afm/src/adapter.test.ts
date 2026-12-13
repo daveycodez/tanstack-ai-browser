@@ -6781,3 +6781,64 @@ test("a call whose arguments would be dropped isn't made after any other call th
     assert.deepEqual(ran, ["updateDeckMetadata {}"], before)
   }
 })
+
+test("through chat(), a whole reply that is the name of a tool that takes no arguments is its call, and the name is never shown", async () => {
+  const closed = { type: "object", properties: {}, additionalProperties: false }
+  // An iPhone (AFM 3 Core) answered "add a thoughtseize" with "editCards", and no tool ran.
+  for (const answer of [
+    native.answer,
+    { ...native.answer, toolCallingModes: true }
+  ])
+    for (const reply of ["editCards", "\neditCards \n"]) {
+      const { ran, text } = await agentsRun(
+        reply,
+        answer,
+        closed,
+        "add a thoughtseize"
+      )
+      assert.deepEqual(ran, ["editCards {}"], JSON.stringify(reply))
+      assert.equal(text, "Done.")
+    }
+})
+
+test("a tool's name that isn't a whole reply's call stays text: in a sentence, marked up, a plain word, a tool that takes arguments, or a name the user wrote", async () => {
+  const closed = { type: "object", properties: {}, additionalProperties: false }
+  const add = "add a thoughtseize"
+  for (const [reply, content, schema] of [
+    ["call editCards and weave Thoughtseize into the deck", add, closed],
+    ["editCards.", add, closed],
+    ["`editCards`", add, closed],
+    ["editCards\nupdateDeckMetadata", add, closed],
+    ["editcards", add, closed],
+    ["notOffered", add, closed],
+    // It answers a question as well as it calls a tool.
+    ["undo", "what's the opposite of redo, in one word?", closed],
+    ["editCards", "which is for cards, editCards or undo?", closed],
+    ["addCardsByName", add, closed],
+    [
+      "editCards",
+      add,
+      { type: "object", properties: { name: { type: "string" } } }
+    ]
+  ] as const) {
+    const { ran, text } = await agentsRun(
+      reply,
+      { ...native.answer, toolCallingModes: true },
+      schema,
+      content
+    )
+    assert.deepEqual(ran, [], reply)
+    assert.equal(text, reply)
+  }
+})
+
+test("a reply under maximumResponseTokens that is a tool's name stays text: it may be a cut-off sentence", async () => {
+  native = new FakeNative()
+  native.replies = [[{ type: "done", text: "lookupCards" }]]
+  const chunks = await run(afmText({ native }), {
+    tools: [{ ...lookup, inputSchema: { type: "object", properties: {} } }],
+    modelOptions: { maximumResponseTokens: 3 }
+  })
+  assert.equal(textIn(chunks), "lookupCards")
+  assert.ok(!chunks.some((c) => c.type === "TOOL_CALL_START"))
+})

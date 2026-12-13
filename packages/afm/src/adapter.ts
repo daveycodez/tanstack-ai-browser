@@ -622,6 +622,34 @@ function heldBy(options: TextOptions<AfmTextModelOptions>) {
 const suppliedTokens = (options: TextOptions<AfmTextModelOptions>) =>
   controlTokensIn(conversationStrings(options).join("\n"))
 
+/**
+ * The tools whose name, as a whole reply, is taken for their call (written-calls.ts `alone`): those that take no
+ * arguments, with a name only code has (`editCards`; `undo` is a word a reply may be), which no message of the user's
+ * or a tool's holds (asked "editCards or undo?", the name is the answer). None with `maximumResponseTokens` set: the
+ * name may be the start of a reply cut off there.
+ */
+function namedAlone(
+  options: TextOptions<AfmTextModelOptions>
+): ReadonlySet<string> {
+  if (options.modelOptions?.maximumResponseTokens !== undefined)
+    return new Set()
+  const said = options.messages
+    .filter((m) => m.role !== "assistant")
+    .map((m) => contentText(m.content))
+    .join("\n")
+    .toLowerCase()
+  return new Set(
+    offeredTools(options)
+      .filter(takesNoArguments)
+      .map((tool) => tool.name)
+      .filter(
+        (name) =>
+          /[a-z][A-Z]|[A-Za-z0-9]_[A-Za-z0-9]/.test(name) &&
+          !said.includes(name.toLowerCase())
+      )
+  )
+}
+
 /** The model's tool calls, as the events `chat()` runs them from. */
 function* toolCallChunks(
   calls: ReadonlyArray<{ id: string; name: string; arguments: string }>,
@@ -1672,7 +1700,10 @@ export class AfmTextAdapter extends BaseTextAdapter<
               writing,
               suppliedTokens(options),
               thread.keyed,
-              new Set(writing.filter(takesNoArguments).map((tool) => tool.name))
+              new Set(
+                writing.filter(takesNoArguments).map((tool) => tool.name)
+              ),
+              namedAlone(options)
             )
           : undefined
       const own = () => thread.native.slice(start)
