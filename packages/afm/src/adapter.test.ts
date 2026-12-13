@@ -6765,6 +6765,8 @@ test("a call whose arguments would be dropped isn't made after any other call th
   for (const before of [
     "It costs {2}{U} or {W/U}.",
     "Counterspell {U}{U}",
+    "I'll rename your deck to blue_slayer.",
+    "On macOS, your deck is now blue_slayer: a fine name!",
     "Counterspell {U}{U}\nBrainstorm {U}\nGush {4}{U}",
     "{T}: Add {C}.",
     "Your deck (it's blue) in DeckGen, on an iPhone:",
