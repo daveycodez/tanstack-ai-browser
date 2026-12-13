@@ -1,3 +1,17 @@
+## 0.3.34 (2026-12-13)
+
+### 🩹 Fixes
+
+- **afm:** a call written on its own line to a tool that takes no arguments runs with none ([5432074](https://github.com/daveycodez/tanstack-ai-browser/commit/5432074))
+- **afm:** arguments aren't dropped after any earlier call the reply wrote, however it was written ([5183f2a](https://github.com/daveycodez/tanstack-ai-browser/commit/5183f2a))
+- **afm:** arguments aren't dropped after another offered tool's name in the reply ([82f45ec](https://github.com/daveycodez/tanstack-ai-browser/commit/82f45ec))
+- **afm:** a name only code has counts as an earlier call, offered or not; a mana symbol after a word doesn't ([ae0fb98](https://github.com/daveycodez/tanstack-ai-browser/commit/ae0fb98))
+- **afm:** a code-style word in prose isn't taken for an earlier call without arguments after it ([317a7ee](https://github.com/daveycodez/tanstack-ai-browser/commit/317a7ee))
+
+### ❤️ Thank You
+
+- daveycodez
+
 ## 0.3.33 (2026-12-12)
 
 ### 🩹 Fixes
