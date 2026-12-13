@@ -1671,7 +1671,8 @@ export class AfmTextAdapter extends BaseTextAdapter<
           ? new WrittenCallStream(
               writing,
               suppliedTokens(options),
-              thread.keyed
+              thread.keyed,
+              new Set(writing.filter(takesNoArguments).map((tool) => tool.name))
             )
           : undefined
       const own = () => thread.native.slice(start)

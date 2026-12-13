@@ -6606,3 +6606,101 @@ test("before iOS/macOS 27, a written call to a tool that takes no arguments is `
       )
     }
 })
+
+const agentsReply = (...calls: Array<string>) =>
+  `Ah, the spark of creativity dances in the air—let me weave those changes into your deck! First, I shall rename it, then add the four brainstorms.\n\n${calls.join("\n")}`
+const renameCall = "updateDeckMetadata{name:<ctrl46>blue slayer<ctrl46>}"
+const editCall = "editCards{card_names:[<ctrl46>four brainstorms<ctrl46>]}"
+
+/** A chat whose first reply is `reply`, streamed in small pieces, with agents that take no arguments: the calls that ran, and the first step's text. */
+async function agentsRun(
+  reply: string,
+  answer: NativeAvailability,
+  inputSchema: Record<string, unknown>
+) {
+  native = new FakeNative()
+  native.answer = answer
+  const pieces = reply.match(/[\s\S]{1,7}/g) ?? []
+  native.replies = [
+    [
+      ...pieces.map((text) => ({
+        type: "delta" as const,
+        text
+      })),
+      { type: "done", text: reply }
+    ],
+    [{ type: "done", text: "Done." }]
+  ]
+  const ran: Array<string> = []
+  const tools = ["updateDeckMetadata", "editCards", "undo"].map((name) => ({
+    name,
+    description: "",
+    inputSchema,
+    execute: async (input: unknown) => {
+      ran.push(`${name} ${JSON.stringify(input)}`)
+      return { success: true }
+    }
+  }))
+  const { tools: cardTools } = deckOf()
+  const chunks: Array<Chunk> = []
+  for await (const chunk of chat({
+    adapter: afmText({ native }),
+    threadId: "agents",
+    messages: [
+      {
+        role: "user",
+        content: "add four brainstorms and rename my deck to blue slayer"
+      }
+    ],
+    tools: [...tools, cardTools[0]],
+    toolExecution: "sequential",
+    stream: true
+  } as never) as unknown as AsyncIterable<Chunk>)
+    chunks.push(chunk)
+  return { ran, text: textIn(chunks) }
+}
+
+test("through chat(), a call on a line of its own to a tool that takes no arguments runs with none, whatever arguments the model wrote, and only the first", async () => {
+  // An iPhone (AFM 3 Core) wrote this whole reply to DeckGen's agents, and no tool ran.
+  const reply = agentsReply(renameCall, editCall)
+  for (const answer of [
+    native.answer,
+    { ...native.answer, toolCallingModes: true }
+  ])
+    for (const schema of [
+      { type: "object", properties: {}, additionalProperties: false },
+      { type: "object", properties: {} }
+    ]) {
+      const { ran, text } = await agentsRun(reply, answer, schema)
+      assert.deepEqual(ran, ["updateDeckMetadata {}"])
+      assert.equal(
+        text,
+        `${reply.slice(0, reply.indexOf("\n\nupdateDeck"))}Done.`
+      )
+    }
+})
+
+test("a call whose arguments would be dropped isn't made in a sentence, with no control tokens, or after a written call that wasn't made", async () => {
+  const schema = { type: "object", properties: {}, additionalProperties: false }
+  for (const reply of [
+    `I'd write ${renameCall} for that.`,
+    agentsReply('updateDeckMetadata{name:"blue slayer"}'),
+    // The undo followed an add that can't be made: alone, it would undo an earlier change.
+    ...["addCardsByName", "notOffered"].map((name) =>
+      agentsReply(
+        `${name}{card:<ctrl46>Brainstorm<ctrl46>}`,
+        "undo{board:<ctrl46>sideboard<ctrl46>}"
+      )
+    ),
+    // Nor in a fence, whose calls are all made.
+    fenced(addFow, "undo{board:<ctrl46>sideboard<ctrl46>}")
+  ]) {
+    const { ran, text } = await agentsRun(
+      reply,
+      { ...native.answer, toolCallingModes: true },
+      schema
+    )
+    assert.deepEqual(ran, [], reply)
+    assert.equal(text, reply)
+  }
+})
