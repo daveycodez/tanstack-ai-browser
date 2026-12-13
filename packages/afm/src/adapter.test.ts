@@ -6717,6 +6717,20 @@ test("a call whose arguments would be dropped isn't made after any other call th
     'notOffered{name:"Opt"}',
     'notOffered(name="Opt")',
     "notOffered()",
+    'notOffered (name="Opt")',
+    "notOffered ()",
+    "notOffered (Opt)",
+    "Then notOffered (Opt), and:",
+    "notOffered {U}",
+    "not_offered: Opt",
+    // Not offered, its name a plain word.
+    'lookup (name="Opt")',
+    "lookup ()",
+    "lookup (Opt)",
+    "lookup(Opt)",
+    'Then lookup ("Opt"), and:',
+    "lookup {Opt}",
+    "Call lookup {U}",
     "Call notOffered {Opt}",
     "Call addCardsByName {Opt}",
     "Then addCardsByName {Opt}",
@@ -6750,6 +6764,10 @@ test("a call whose arguments would be dropped isn't made after any other call th
   // Prose is no call: a symbol in braces, a word that's a tool's name too, the called tool named first.
   for (const before of [
     "It costs {2}{U} or {W/U}.",
+    "Counterspell {U}{U}",
+    "Counterspell {U}{U}\nBrainstorm {U}\nGush {4}{U}",
+    "{T}: Add {C}.",
+    "Your deck (it's blue) in DeckGen, on an iPhone:",
     "You can undo this later, card(s) and all (or not).",
     "I'll use updateDeckMetadata for the name."
   ]) {

@@ -411,11 +411,11 @@ export class WrittenCallStream {
   }
 
   /**
-   * Whether the reply before `i` may hold a call that wasn't made, before one to `name`: an offered tool's name with
-   * something like arguments after it, or on its own where it's no plain word (`addCard`, not `undo`; `name`'s own is
-   * the reply saying what it calls). For a tool not offered, what only a call has: a control token (the
-   * conversation's own included), a name with its arguments' bracket, or a brace that opens anything but one word
-   * (`{name:"Opt"}`, `{}`, JSON; a symbol in braces, `{2}`, is text).
+   * Whether the reply before `i` may hold a call that wasn't made, before one to `name`. A tool's name is the sign,
+   * whatever follows it: an offered one's, or one only code has (`addCard`, `add_card`), as a tool not offered is
+   * named; but not `name`'s own, the reply saying what it calls. A plain word (`undo`) is one only with something
+   * like arguments after it. So is what only a call holds: a control token (the conversation's own included), or a
+   * brace that opens anything but a symbol (`{name:"Opt"}`, `{Opt}`, `{}`, JSON; `{2}{U}` and `{W/U}` are text).
    */
   private callBefore(text: string, i: number, name: string): boolean {
     const before = text.slice(0, i)
@@ -426,8 +426,22 @@ export class WrittenCallStream {
       if (new RegExp(plain ? `${named}\\s*[({[<:=]` : named, "i").test(before))
         return true
     }
-    return /<ctrl\d+>|[\w-]\{|^[ \t]*[\w-]+\s*\{|\bcall\b[:\s]*[\w-]+\s*[({]|[\w-]\((?:\s*\)|[^)]*[=:"'{])|\{(?!\s*[\w/]+\s*\})/im.test(
-      before
+    const words = before.match(/[\w-]+/g) ?? []
+    return (
+      words.some(
+        (word) =>
+          word !== name &&
+          /^[a-z]{2,}\w*[A-Z]|[A-Za-z0-9]_[A-Za-z0-9]/.test(word)
+      ) ||
+      [
+        /<ctrl\d+>/,
+        /\{(?!\s*(?:[A-Z0-9/]+|[a-z])\s*\})/,
+        // A plain word with its arguments: against the brace, after "call", in named, quoted or no arguments, or a line of its own.
+        /[\w-]\{/,
+        /\bcall\b[:\s]*[\w-]+\s*[({]/i,
+        /[\w-]\s*\(\s*(?:\)|["'{[]|[\w-]+\s*[=:])/,
+        /^\W*[\w-]+[ \t]*\([^)\n]*\)\W*$/m
+      ].some((sign) => sign.test(before))
     )
   }
 
