@@ -622,22 +622,36 @@ function heldBy(options: TextOptions<AfmTextModelOptions>) {
 const suppliedTokens = (options: TextOptions<AfmTextModelOptions>) =>
   controlTokensIn(conversationStrings(options).join("\n"))
 
+/** A text's letters and digits, in lower case: "Clear deck" and `clearDeck` are the same. */
+const spelled = (text: string) =>
+  text.toLowerCase().replace(/[^\p{L}\p{N}]/gu, "")
+
 /**
  * The tools whose name, as a whole reply, is taken for their call (written-calls.ts `alone`): those that take no
  * arguments, with a name only code has (`editCards`; `undo` is a word a reply may be), which no message of the user's
- * or a tool's holds (asked "editCards or undo?", the name is the answer). None with `maximumResponseTokens` set: the
- * name may be the start of a reply cut off there.
+ * or a tool's spells out (asked "editCards or undo?", or for "edit cards" in camel case, the name is the answer), and
+ * not called since the user's last message (after a call's result, the name may be the reply saying what was done, and
+ * a second undo would undo another change). None with `maximumResponseTokens` set: the name may be the start of a
+ * reply cut off there.
  */
 function namedAlone(
   options: TextOptions<AfmTextModelOptions>
 ): ReadonlySet<string> {
-  if (options.modelOptions?.maximumResponseTokens !== undefined)
-    return new Set()
-  const said = options.messages
+  const { messages, modelOptions } = options
+  if (modelOptions?.maximumResponseTokens !== undefined) return new Set()
+  const said = messages
     .filter((m) => m.role !== "assistant")
-    .map((m) => contentText(m.content))
-    .join("\n")
-    .toLowerCase()
+    .map((m) => spelled(contentText(m.content)))
+  const turn = messages.slice(
+    messages.map((m) => m.role).lastIndexOf("user") + 1
+  )
+  const called = new Set(
+    turn.flatMap((m) =>
+      m.role === "assistant"
+        ? (m.toolCalls ?? []).map((call) => call.function.name)
+        : []
+    )
+  )
   return new Set(
     offeredTools(options)
       .filter(takesNoArguments)
@@ -645,7 +659,8 @@ function namedAlone(
       .filter(
         (name) =>
           /[a-z][A-Z]|[A-Za-z0-9]_[A-Za-z0-9]/.test(name) &&
-          !said.includes(name.toLowerCase())
+          !called.has(name) &&
+          !said.some((text) => text.includes(spelled(name)))
       )
   )
 }

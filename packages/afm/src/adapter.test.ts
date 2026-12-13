@@ -6811,6 +6811,16 @@ test("a tool's name that isn't a whole reply's call stays text: in a sentence, m
     ["editCards\nupdateDeckMetadata", add, closed],
     ["editcards", add, closed],
     ["notOffered", add, closed],
+    // A code block.
+    ["    editCards", add, closed],
+    ["\n\teditCards\n", add, closed],
+    // The user spelled the name out.
+    [
+      "editCards",
+      'Convert "edit cards" to lower camel case. Return only the identifier.',
+      closed
+    ],
+    ["editCards", "EDIT-CARDS in camel case?", closed],
     // It answers a question as well as it calls a tool.
     ["undo", "what's the opposite of redo, in one word?", closed],
     ["editCards", "which is for cards, editCards or undo?", closed],
@@ -6841,4 +6851,64 @@ test("a reply under maximumResponseTokens that is a tool's name stays text: it m
   })
   assert.equal(textIn(chunks), "lookupCards")
   assert.ok(!chunks.some((c) => c.type === "TOOL_CALL_START"))
+})
+
+test("a tool already called since the user's message isn't called again by a reply that is its name: undo, once, undoes one change; the next message's reply can call it", async () => {
+  for (const answer of [
+    native.answer,
+    { ...native.answer, toolCallingModes: true }
+  ])
+    // The first call made natively, or written as the name alone too.
+    for (const first of [
+      {
+        type: "toolCalls",
+        calls: [{ id: "c", name: "undoLastChange", arguments: "{}" }]
+      },
+      { type: "done", text: "undoLastChange" }
+    ] as Array<Event>) {
+      native = new FakeNative()
+      native.answer = answer
+      const name = [{ type: "done" as const, text: "undoLastChange" }]
+      const done = [{ type: "done" as const, text: "Done." }]
+      // A native call's response goes on with its result; after a written one, a new response is asked for.
+      if (first.type === "toolCalls") {
+        native.replies = [[first], name, done]
+        native.resumes = [name]
+      } else native.replies = [[first], name, name, done]
+      const { ran, tools } = deckOf()
+      const adapter = afmText({ native })
+      const ask = async (messages: Array<unknown>) => {
+        const chunks: Array<Chunk> = []
+        for await (const chunk of chat({
+          adapter,
+          threadId: "once",
+          messages,
+          tools,
+          stream: true
+        } as never) as unknown as AsyncIterable<Chunk>)
+          chunks.push(chunk)
+        return textIn(chunks)
+      }
+      const user = { role: "user", content: "take that back once" }
+      assert.equal(await ask([user]), "undoLastChange")
+      assert.deepEqual(ran, ["undoLastChange {}"])
+      await ask([
+        user,
+        {
+          role: "assistant",
+          content: "",
+          toolCalls: [
+            {
+              id: "c",
+              type: "function",
+              function: { name: "undoLastChange", arguments: "{}" }
+            }
+          ]
+        },
+        { role: "tool", toolCallId: "c", content: '{"success":true}' },
+        { role: "assistant", content: "Done." },
+        { role: "user", content: "and one more" }
+      ])
+      assert.deepEqual(ran, ["undoLastChange {}", "undoLastChange {}"])
+    }
 })

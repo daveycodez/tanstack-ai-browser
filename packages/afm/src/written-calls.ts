@@ -531,7 +531,13 @@ export class WrittenCallStream {
     if (this.tools.size === 0) return show(text.length)
     // The whole reply a tool's name: none of it is shown yet, as a word that could become one waits.
     const whole = text.trim()
-    if (final && this.alone.has(whole) && text.slice(0, start).trim() === "")
+    if (
+      final &&
+      this.alone.has(whole) &&
+      text.slice(0, start).trim() === "" &&
+      // Not indented as code.
+      startsLine(text, text.indexOf(whole))
+    )
       return show(start, [{ name: whole, arguments: {} }])
     let i = start
     // Text that goes on a string in double quotes from an earlier piece: nothing in it is a call.
