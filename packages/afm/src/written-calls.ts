@@ -28,7 +28,9 @@
  * (`Call refresh{}`) stay text: nothing in them tells an example from a call.
  * So does a call to a tool the step doesn't offer, or one whose arguments
  * TanStack AI's own validator (`validateJsonSchema`, as `chat()` checks a
- * tool's input) turns away.
+ * tool's input) turns away. One exception: a call on a line of its own to a
+ * tool that takes no arguments is made with none, whatever the model wrote in
+ * it (see `bare`).
  *
  * The reply is read with one cursor: text inside a value (a call written in a
  * note's body) is part of that value, never a call of its own, and a value
@@ -294,19 +296,30 @@ export class WrittenCallStream {
 
   /**
    * Tools that take no arguments, given an optional key the model may write (`NO_ARGUMENTS_KEY`, the AFM adapter's
-   * `keyedParameters`): their calls are `{}` or that key with a string, and nothing else (see `call`). Any other call to
-   * one is no call, and leaves its whole reply text: `undoLastChange{board:<ctrl46>sideboard<ctrl46>}` after an
+   * `keyedParameters`): in a fence, their calls are `{}` or that key with a string, and nothing else (see `call`). Any
+   * other call to one is no call, and leaves its whole fence text: `undoLastChange{board:<ctrl46>sideboard<ctrl46>}` after an
    * add, in one fence, ran both tools when every key was dropped.
    */
   private readonly keyed: ReadonlySet<string>
 
+  /**
+   * Tools that take no arguments, whatever the OS. AFM 3 Core (an iPhone, iOS 27) wrote arguments into its calls to
+   * them all the same (`updateDeckMetadata{name:<ctrl46>blue slayer<ctrl46>}`, an agent with a closed, empty schema),
+   * and no tool ran. On a line of its own such a call is made with `{}`: it's the step's only call, so the model sees
+   * its result before it makes another. Not in a fence, whose calls are all made, nor after a written call that
+   * wasn't made (see `callBefore`): an undo that followed an add would undo something else.
+   */
+  private readonly bare: ReadonlySet<string>
+
   constructor(
     tools: ReadonlyArray<Tool>,
     supplied: ReadonlySet<string> = new Set(),
-    keyed: ReadonlySet<string> = new Set()
+    keyed: ReadonlySet<string> = new Set(),
+    bare: ReadonlySet<string> = new Set()
   ) {
     this.supplied = supplied
     this.keyed = keyed
+    this.bare = bare
     this.tools = new Map(tools.map((tool) => [tool.name, tool]))
     this.openers = [...this.tools.keys(), "call"]
   }
@@ -395,6 +408,37 @@ export class WrittenCallStream {
           ...(match[1] ? { wrap: match[1] } : {})
         }
       : undefined
+  }
+
+  /**
+   * Whether the reply before `i` may hold a call that wasn't made, before one to `name`. An offered tool's name is
+   * the sign, whatever follows it, but for a plain word (`undo`) and `name`'s own (the reply saying what it calls),
+   * which need something like arguments after them. So does the name of a tool not offered: one only code has
+   * (`addCard`, `add_card`) is in prose too (`macOS`, a deck named `blue_slayer`). What only a call holds is a sign
+   * itself: a control token (the conversation's own included), or a brace that opens anything but a symbol
+   * (`{name:"Opt"}`, `{Opt}`, `{}`, JSON; `{2}{U}` and `{W/U}` are text).
+   */
+  private callBefore(text: string, i: number, name: string): boolean {
+    const before = text.slice(0, i)
+    for (const tool of this.tools.keys()) {
+      const word = tool.replace(/[^\w-]/g, "\\$&")
+      const named = `(?<![\\w-])${word}(?![\\w-])`
+      const plain = /^[A-Za-z]?[a-z]*$/.test(tool) || tool === name
+      if (new RegExp(plain ? `${named}\\s*[({[<:=]` : named, "i").test(before))
+        return true
+    }
+    return [
+      // A name only code has, with arguments after it, or a colon where it starts the line (`blue_slayer` alone is text).
+      /(?<![\w-])(?:[a-z]{2,}\w*[A-Z]\w*|\w*[A-Za-z0-9]_[A-Za-z0-9]\w*)\s*[({[<=]/,
+      /^\W*(?:[a-z]{2,}\w*[A-Z]\w*|\w*[A-Za-z0-9]_[A-Za-z0-9]\w*)\s*:/m,
+      /<ctrl\d+>/,
+      /\{(?!\s*(?:[A-Z0-9/]+|[a-z])\s*\})/,
+      // A plain word with its arguments: against the brace, after "call", in named, quoted or no arguments, or a line of its own.
+      /[\w-]\{/,
+      /\bcall\b[:\s]*[\w-]+\s*[({]/i,
+      /[\w-]\s*\(\s*(?:\)|["'{[]|[\w-]+\s*[=:])/,
+      /^\W*[\w-]+[ \t]*\([^)\n]*\)\W*$/m
+    ].some((sign) => sign.test(before))
   }
 
   /** The control tokens a call stands between that the conversation doesn't hold: the same signal as its strings'. */
@@ -565,9 +609,11 @@ export class WrittenCallStream {
             alone &&
             isRecord(read.value) &&
             read.tokens + this.wrapTokens(call) > 0
-              ? [this.call(name, read.value)].filter(
-                  (c): c is WrittenCall => c !== undefined
-                )
+              ? [
+                  this.bare.has(name) && !this.callBefore(text, i, name)
+                    ? { name, arguments: {} }
+                    : this.call(name, read.value)
+                ].filter((c): c is WrittenCall => c !== undefined)
               : []
           if (found(calls)) return show(i, calls)
           i = floor = read.end

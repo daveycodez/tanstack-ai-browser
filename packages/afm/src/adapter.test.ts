@@ -6606,3 +6606,178 @@ test("before iOS/macOS 27, a written call to a tool that takes no arguments is `
       )
     }
 })
+
+const agentsReply = (...calls: Array<string>) =>
+  `Ah, the spark of creativity dances in the air—let me weave those changes into your deck! First, I shall rename it, then add the four brainstorms.\n\n${calls.join("\n")}`
+const renameCall = "updateDeckMetadata{name:<ctrl46>blue slayer<ctrl46>}"
+const editCall = "editCards{card_names:[<ctrl46>four brainstorms<ctrl46>]}"
+
+/** A chat whose first reply is `reply`, streamed in small pieces, with agents that take no arguments: the calls that ran, and the first step's text. */
+async function agentsRun(
+  reply: string,
+  answer: NativeAvailability,
+  inputSchema: Record<string, unknown>,
+  content = "add four brainstorms and rename my deck to blue slayer"
+) {
+  native = new FakeNative()
+  native.answer = answer
+  const pieces = reply.match(/[\s\S]{1,7}/g) ?? []
+  native.replies = [
+    [
+      ...pieces.map((text) => ({
+        type: "delta" as const,
+        text
+      })),
+      { type: "done", text: reply }
+    ],
+    [{ type: "done", text: "Done." }]
+  ]
+  const ran: Array<string> = []
+  const tools = ["updateDeckMetadata", "editCards", "undo"].map((name) => ({
+    name,
+    description: "",
+    inputSchema,
+    execute: async (input: unknown) => {
+      ran.push(`${name} ${JSON.stringify(input)}`)
+      return { success: true }
+    }
+  }))
+  const { tools: cardTools } = deckOf()
+  const chunks: Array<Chunk> = []
+  for await (const chunk of chat({
+    adapter: afmText({ native }),
+    threadId: "agents",
+    messages: [{ role: "user", content }],
+    tools: [...tools, cardTools[0]],
+    toolExecution: "sequential",
+    stream: true
+  } as never) as unknown as AsyncIterable<Chunk>)
+    chunks.push(chunk)
+  return { ran, text: textIn(chunks) }
+}
+
+test("through chat(), a call on a line of its own to a tool that takes no arguments runs with none, whatever arguments the model wrote, and only the first", async () => {
+  // An iPhone (AFM 3 Core) wrote this whole reply to DeckGen's agents, and no tool ran.
+  const reply = agentsReply(renameCall, editCall)
+  for (const answer of [
+    native.answer,
+    { ...native.answer, toolCallingModes: true }
+  ])
+    for (const schema of [
+      { type: "object", properties: {}, additionalProperties: false },
+      { type: "object", properties: {} }
+    ]) {
+      const { ran, text } = await agentsRun(reply, answer, schema)
+      assert.deepEqual(ran, ["updateDeckMetadata {}"])
+      assert.equal(
+        text,
+        `${reply.slice(0, reply.indexOf("\n\nupdateDeck"))}Done.`
+      )
+    }
+})
+
+test("a call whose arguments would be dropped isn't made in a sentence, with no control tokens, or after a written call that wasn't made", async () => {
+  const schema = { type: "object", properties: {}, additionalProperties: false }
+  for (const reply of [
+    `I'd write ${renameCall} for that.`,
+    agentsReply('updateDeckMetadata{name:"blue slayer"}'),
+    // The undo followed an add that can't be made: alone, it would undo an earlier change.
+    ...["addCardsByName", "notOffered"].map((name) =>
+      agentsReply(
+        `${name}{card:<ctrl46>Brainstorm<ctrl46>}`,
+        "undo{board:<ctrl46>sideboard<ctrl46>}"
+      )
+    ),
+    // Nor in a fence, whose calls are all made.
+    fenced(addFow, "undo{board:<ctrl46>sideboard<ctrl46>}")
+  ]) {
+    const { ran, text } = await agentsRun(
+      reply,
+      { ...native.answer, toolCallingModes: true },
+      schema
+    )
+    assert.deepEqual(ran, [], reply)
+    assert.equal(text, reply)
+  }
+})
+
+test("a call whose arguments would be dropped isn't made after any other call the reply wrote that wasn't made, however it was written: an undo would undo an earlier change", async () => {
+  const schema = { type: "object", properties: {}, additionalProperties: false }
+  const undo = "undo{board:<ctrl46>sideboard<ctrl46>}"
+  for (const before of [
+    'addCardsByName{name:"Opt"}',
+    "addCardsByName{}",
+    "addCardsByName {}",
+    "addCardsByName{Opt}",
+    "addCardsByName {Opt}",
+    'Call addCardsByName{name:"Opt"}',
+    '- addCardsByName{name:"Opt"}',
+    '`addCardsByName{name:"Opt"}`',
+    'addCardsByName({"name":"Opt"})',
+    'notOffered{name:"Opt"}',
+    'notOffered(name="Opt")',
+    "notOffered()",
+    'notOffered (name="Opt")',
+    "notOffered ()",
+    "notOffered (Opt)",
+    "Then notOffered (Opt), and:",
+    "notOffered {U}",
+    "not_offered: Opt",
+    // Not offered, its name a plain word.
+    'lookup (name="Opt")',
+    "lookup ()",
+    "lookup (Opt)",
+    "lookup(Opt)",
+    'Then lookup ("Opt"), and:',
+    "lookup {Opt}",
+    "Call lookup {U}",
+    "Call notOffered {Opt}",
+    "Call addCardsByName {Opt}",
+    "Then addCardsByName {Opt}",
+    'addCardsByName(name="Opt")',
+    "addCardsByName (Opt)",
+    "addCardsByName\n{Opt}",
+    "addCardsByName: Opt",
+    "addCardsByName Opt",
+    "<tool>addCardsByName</tool>",
+    "ADDCARDSBYNAME [Opt]",
+    // A tool whose name is a word, with something like arguments after it.
+    "undo (Opt)",
+    '```json\n{"tool_calls":[{"name":"addCardsByName","arguments":{}}]}\n```',
+    // With a control token the user's message holds.
+    "addCardsByName{name:<ctrl47>Opt<ctrl47>}"
+  ])
+    for (const answer of [
+      native.answer,
+      { ...native.answer, toolCallingModes: true }
+    ]) {
+      const reply = agentsReply(before, undo)
+      const { ran, text } = await agentsRun(
+        reply,
+        answer,
+        schema,
+        "what does <ctrl47> mean? add opt, then undo it"
+      )
+      assert.deepEqual(ran, [], before)
+      assert.equal(text, reply)
+    }
+  // Prose is no call: a symbol in braces, a word that's a tool's name too, the called tool named first.
+  for (const before of [
+    "It costs {2}{U} or {W/U}.",
+    "Counterspell {U}{U}",
+    "I'll rename your deck to blue_slayer.",
+    "On macOS, your deck is now blue_slayer: a fine name!",
+    "Counterspell {U}{U}\nBrainstorm {U}\nGush {4}{U}",
+    "{T}: Add {C}.",
+    "Your deck (it's blue) in DeckGen, on an iPhone:",
+    "You can undo this later, card(s) and all (or not).",
+    "I'll use updateDeckMetadata for the name."
+  ]) {
+    const { ran } = await agentsRun(
+      agentsReply(before, renameCall),
+      native.answer,
+      schema
+    )
+    assert.deepEqual(ran, ["updateDeckMetadata {}"], before)
+  }
+})
