@@ -2712,6 +2712,136 @@ test("a response that made the same calls over and over makes each different one
   }
 })
 
+/** A response ended for repeating its calls, with the different ones. */
+const repeated = (
+  calls: Array<[name: string, args: string]>,
+  code = "repeatedCalls"
+): Event => ({
+  type: "error",
+  code,
+  message: "30 calls over and over",
+  calls: calls.map(([name, args], i) => ({
+    id: `r${i}`,
+    name,
+    arguments: args
+  })),
+  usage: { inputTokens: 1178, outputTokens: 310 }
+})
+const addCard = {
+  name: "addCard",
+  description: "",
+  inputSchema: {
+    type: "object",
+    properties: {
+      name: { type: "string", minLength: 1 },
+      quantity: { type: "integer" },
+      boards: { type: "array", items: { type: "string" } },
+      printing: {
+        type: "object",
+        properties: { set: { type: "string" }, foil: { type: "boolean" } }
+      }
+    },
+    required: ["name"]
+  }
+}
+const undoLast = {
+  name: "undo",
+  description: "",
+  inputSchema: { type: "object", properties: {} }
+}
+const callsIn = (chunks: Awaited<ReturnType<typeof run>>) =>
+  chunks
+    .filter((c) => c.type === "TOOL_CALL_END")
+    .map((c) => [c.toolCallName, c.input])
+
+test("repeated calls alike but for their keys' order are one call; a list in another order is another", async () => {
+  native.replies = [
+    [
+      repeated([
+        [
+          "addCard",
+          '{"name":"Opt","quantity":1,"printing":{"set":"dom","foil":true}}'
+        ],
+        [
+          "addCard",
+          '{"quantity":1,"printing":{"foil":true,"set":"dom"},"name":"Opt"}'
+        ],
+        ["addCard", '{"name":"Opt","boards":["main","side"]}'],
+        ["addCard", '{"boards":["side","main"],"name":"Opt"}']
+      ])
+    ]
+  ]
+  const chunks = await run(afmText({ native }), { tools: [addCard, undoLast] })
+  assert.deepEqual(callsIn(chunks), [
+    [
+      "addCard",
+      { name: "Opt", quantity: 1, printing: { set: "dom", foil: true } }
+    ],
+    ["addCard", { name: "Opt", boards: ["main", "side"] }],
+    ["addCard", { name: "Opt", boards: ["side", "main"] }]
+  ])
+})
+
+test("before iOS/macOS 27, repeated calls to a tool without arguments are one call, whatever the model wrote in them", async () => {
+  native.answer = { ...native.answer, toolCallingModes: false }
+  native.replies = [
+    [
+      repeated([
+        ["undo", "{}"],
+        ["undo", '{"name":"last change"}']
+      ])
+    ]
+  ]
+  const chunks = await run(afmText({ native }), { tools: [addCard, undoLast] })
+  assert.deepEqual(callsIn(chunks), [["undo", {}]])
+})
+
+test("repeated calls with one its tool doesn't accept are none of them made: the step is asked again once", async () => {
+  for (const bad of [
+    ["addCard", '{"name":"","quantity":1}'],
+    ["addCard", '{"name":"Opt"'],
+    ["addCard", '["Opt"]'],
+    ["removeCard", "{}"]
+  ] as Array<[string, string]>) {
+    const batch = repeated([bad, ["undo", "{}"]])
+    native = new FakeNative()
+    native.replies = [[batch], REPLY]
+    const again = await run(afmText({ native }), { tools: [addCard, undoLast] })
+    assert.deepEqual(callsIn(again), [], bad.join(" "))
+    assert.equal(textIn(again), "Hello there")
+    assert.equal(native.named("respond").length, 2)
+
+    native = new FakeNative()
+    native.replies = [[batch], [batch], REPLY]
+    const twice = await run(afmText({ native }), { tools: [addCard, undoLast] })
+    assert.deepEqual(typesOf(twice), ["RUN_STARTED", "RUN_ERROR"])
+    assert.equal(
+      (twice.at(-1)?.error as { code: string }).code,
+      "repeatedCalls"
+    )
+    assert.equal(native.named("respond").length, 2, "asked again once")
+    assert.equal(native.named("deleteSession").length, 2, "no session left")
+
+    native = new FakeNative()
+    native.replies = [[{ type: "delta", text: "On it." }, batch], REPLY]
+    const after = await run(afmText({ native }), { tools: [addCard, undoLast] })
+    assert.deepEqual(callsIn(after), [])
+    assert.equal(textIn(after), "On it.")
+    assert.equal(after.at(-1)?.type, "RUN_ERROR")
+    assert.equal(native.named("respond").length, 1, "text was sent")
+  }
+})
+
+test("an error of another kind that holds calls makes none of them", async () => {
+  for (const code of ["cancelled", "guardrailViolation"]) {
+    native = new FakeNative()
+    native.replies = [[repeated([["undo", "{}"]], code)], REPLY]
+    const chunks = await run(afmText({ native }), { tools: [undoLast] })
+    assert.deepEqual(typesOf(chunks), ["RUN_STARTED", "RUN_ERROR"])
+    assert.equal((chunks.at(-1)?.error as { code: string }).code, code)
+  }
+})
+
 test("a response that fills the context twice ends the step with its code and an error that says so", async () => {
   for (const ranOn of [contextFull]) {
     native = new FakeNative()

@@ -72,7 +72,11 @@ import { answerIn, jsonAsk, underLabel } from "./repair.js"
 import { toNativeSchema } from "./schema.js"
 import * as SystemLanguageModel from "./system-language-model.js"
 import { TURN_HEADER, turnBoundary } from "./turn-boundary.js"
-import { NO_ARGUMENTS_KEY, WrittenCallStream } from "./written-calls.js"
+import {
+  distinctCalls,
+  NO_ARGUMENTS_KEY,
+  WrittenCallStream
+} from "./written-calls.js"
 import type { WrittenCall } from "./written-calls.js"
 
 export type AfmConfig = {
@@ -453,7 +457,8 @@ const FORCED_CALL_RETRIES = 2
  * never ends is silent: AFM 3 Core (an iPhone, iOS 27), asked by an app with ten tools, nine of them without
  * parameters, to "put in a lightning bolt and then take it back out", at times wrote `editCards {}` and then `undo {}`
  * until the context was full, 695 calls in 153 seconds. At that rate this many take about 5. A batch that ends with
- * more is made as it is: this is checked while it's written.
+ * more is made as it is: this is checked while it's written. When one of the different calls isn't one its tool takes,
+ * none is made: with no text sent, the step asks once more, as for a full context.
  */
 const REPEATED_CALLS = 24
 
@@ -1786,14 +1791,29 @@ export class AfmTextAdapter extends BaseTextAdapter<
           return { ...call, arguments: args }
         })
       }
+      /**
+       * What a response ended for repeating its calls (see `REPEATED_CALLS`) comes to: the text before them and each
+       * different call once, compared as chat() gets them. Undefined when one isn't a call its tool takes: the
+       * framework holds arguments to the schema it's given, which leaves out what it can't (`minLength`), and none
+       * of the batch is made. After a turn header, they're the made-up turn's, and none is made either.
+       */
+      const recovered = (made: MadeCalls = []) => {
+        const shown = read(true)
+        if (shown.ended) return { text: shown.text, calls: [] }
+        const calls = distinctCalls(asMade(made), writing)
+        return calls?.length ? { text: shown.text, calls } : undefined
+      }
       let queue = thread.queue as EventQueue
       // Forced calls (see `callSchema`) asked again after the framework failed to decode one.
       let reasked = 0
-      // Whether a response that filled the context (see `CONTEXT_FULL`) was asked again.
+      // Whether a response that filled the context (see `CONTEXT_FULL`), or repeated calls that can't be made, was
+      // asked again.
       let refilled = false
       for (;;) {
         const event: NativeEvent = first ?? (await queue.next(signal))
         first = undefined
+        const repeats = event.type === "error" && event.code === "repeatedCalls"
+        const recovery = repeats ? recovered(event.calls) : undefined
         if (event.type === "delta") {
           thread.native += event.text
           const shown = read(false)
@@ -1832,24 +1852,15 @@ export class AfmTextAdapter extends BaseTextAdapter<
             ...(usage && { usage })
           }
           return
-        } else if (event.type === "error" && event.calls?.length) {
+        } else if (recovery && event.type === "error") {
           // The model made the same calls over and over (see `REPEATED_CALLS`): each different one is the step's, once.
           // The session holds none of them: it ends, and the step with their results starts a new one, which does.
           // Asked again instead, AFM 3 Core did it again in about half of the runs that did it once.
-          const shown = read(true)
           options.logger.warn("afm response repeated its calls", {
             message: event.message,
             source: "afm.chatStream"
           })
-          const calls = shown.ended ? [] : asMade(event.calls)
-          yield* endsHere(
-            calls.map((call) => ({
-              name: call.name,
-              arguments: JSON.parse(call.arguments) as WrittenCall["arguments"]
-            })),
-            event.usage,
-            shown.text
-          )
+          yield* endsHere(recovery.calls, event.usage, recovery.text)
           return
         } else if (event.type === "done" && thread.forced) {
           // A call the step had to make, as the schema's answer: the step's call. The session holds it as a
@@ -1965,7 +1976,11 @@ export class AfmTextAdapter extends BaseTextAdapter<
             thread.tokens,
             "required"
           )
-        } else if (CONTEXT_FULL.has(event.code) && !text && !refilled) {
+        } else if (
+          (repeats || CONTEXT_FULL.has(event.code)) &&
+          !text &&
+          !refilled
+        ) {
           // Nothing of this step was sent: it's asked again of a new session that holds the conversation as chat()
           // has it (its notes left out, as for a forced call). A step that resumed a response after its tools'
           // results too: those calls are in the conversation with their results, and aren't made again. Text held
@@ -1973,11 +1988,16 @@ export class AfmTextAdapter extends BaseTextAdapter<
           refilled = true
           // The new session doesn't hold the notes: its calls aren't checked against them.
           notes = ""
-          options.logger.warn("afm response filled the context, asked again", {
-            code: event.code,
-            message: event.message,
-            source: "afm.chatStream"
-          })
+          options.logger.warn(
+            repeats
+              ? "afm response repeated calls that can't be made, asked again"
+              : "afm response filled the context, asked again",
+            {
+              code: event.code,
+              message: event.message,
+              source: "afm.chatStream"
+            }
+          )
           thread.thought = undefined
           thread.handed.clear()
           const forced = thread.forced
@@ -1990,8 +2010,9 @@ export class AfmTextAdapter extends BaseTextAdapter<
           passed = 0
           stream = reader()
         } else {
-          const message =
-            CONTEXT_FULL.has(event.code) && !text && refilled
+          const message = repeats
+            ? `${event.message}. None was made: not all are calls their tools take.`
+            : CONTEXT_FULL.has(event.code) && !text && refilled
               ? `The model sent no text and no tool call, asked twice. ${event.message}`
               : event.message
           throw Object.assign(new Error(message), { code: event.code })

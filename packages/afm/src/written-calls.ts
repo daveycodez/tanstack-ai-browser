@@ -186,6 +186,37 @@ function readValue(
   return read && { ...read, tokens }
 }
 
+/**
+ * Each different call of `calls` once, in order, or undefined when one isn't a call to a tool in `tools` with input it
+ * takes: a batch is made whole or not at all, since a call can be about the one before it (an undo after an add).
+ * Calls are alike with their arguments' keys in any order; a list in another order is another call.
+ */
+export function distinctCalls(
+  calls: ReadonlyArray<{ name: string; arguments: string }>,
+  tools: ReadonlyArray<Tool>
+): Array<WrittenCall> | undefined {
+  const offered = new Map(tools.map((tool) => [tool.name, tool]))
+  const distinct = new Map<string, WrittenCall>()
+  for (const { name, arguments: json } of calls) {
+    const args = parseJson(json)?.value
+    if (!isRecord(args)) return undefined
+    const call = { name, arguments: args }
+    if (!fits(call, offered)) return undefined
+    const key = JSON.stringify([name, sorted(args)])
+    if (!distinct.has(key)) distinct.set(key, call)
+  }
+  return [...distinct.values()]
+}
+
+/** A JSON value to compare: an object as its entries, sorted by key. */
+function sorted(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map(sorted)
+  if (!isRecord(value)) return value
+  const keys = Object.keys(value).sort()
+  // In an object, so it isn't taken for a list of the same entries.
+  return { entries: keys.map((key) => [key, sorted(value[key])]) }
+}
+
 /** Whether a call names one of `tools` and its arguments pass that tool's input schema, as `chat()` checks them. */
 function fits(call: WrittenCall, tools: ReadonlyMap<string, Tool>): boolean {
   const tool = tools.get(call.name)

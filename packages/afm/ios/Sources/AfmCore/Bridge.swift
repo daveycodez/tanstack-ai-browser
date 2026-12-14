@@ -430,7 +430,7 @@ final class BridgeSession: @unchecked Sendable {
     private func endRepeating(after limit: Int) async {
         while !Task.isCancelled {
             if case .toolCalls(let batch) = session.transcript.last, batch.count > limit {
-                let calls = batch.map { "\($0.toolName) \($0.arguments.jsonString)" }
+                let calls = batch.map { RepeatedCalls.key($0.toolName, $0.arguments.jsonString) }
                 if RepeatedCalls.count(calls) >= limit {
                     // Under the lock: a response that has just ended cancelled this first, and the next one isn't ended for it.
                     let response = lock.withLock { () -> Task<Void, Never>? in

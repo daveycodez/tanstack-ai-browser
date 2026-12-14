@@ -1,3 +1,5 @@
+import Foundation
+
 /// The calls a batch has gone on to repeat, for a response that never ends.
 ///
 /// Asked to "put in a lightning bolt and then take it back out" by an app with ten tools, nine of them without
@@ -11,5 +13,14 @@ enum RepeatedCalls {
         var repeats = 0
         for call in calls { repeats = seen.insert(call).inserted ? 0 : repeats + 1 }
         return repeats
+    }
+
+    /// A call as compared with the others: its name, and its arguments (JSON) with every object's keys sorted, since
+    /// the model can write the same arguments in another order. A list keeps its order.
+    static func key(_ name: String, _ arguments: String) -> String {
+        guard let value = try? JSONSerialization.jsonObject(with: Data(arguments.utf8), options: .fragmentsAllowed),
+              let sorted = try? JSONSerialization.data(withJSONObject: value, options: [.sortedKeys, .fragmentsAllowed])
+        else { return "\(name) \(arguments)" }
+        return "\(name) \(String(decoding: sorted, as: UTF8.self))"
     }
 }
