@@ -17,20 +17,20 @@ const swiftc = (() => {
   }
 })()
 
-// The native bridge ends a response that goes on using tokens with nothing added to it, and only that: a long answer
-// or a large tool input grows as it's written.
+// The native bridge ends a response that makes the same calls over and over in one batch, and only that: many calls
+// with inputs of their own, or a large input, aren't repeats.
 test(
-  "a response counts as stalled by its tokens without a change, not by its length or its wait for results",
+  "a batch's repeated calls are those since its last new one",
   { skip: swiftc ? false : "needs swiftc (a Mac with Xcode)" },
   () => {
-    const out = mkdtempSync(path.join(tmpdir(), "afm-stall-count-"))
+    const out = mkdtempSync(path.join(tmpdir(), "afm-repeated-calls-"))
     try {
       const binary = path.join(out, "check")
       // Through xcrun, which gives swiftc the SDK.
       execFileSync("xcrun", [
         "swiftc",
-        path.join(root, "ios/Sources/AfmCore/StallCount.swift"),
-        path.join(root, "ios/Tests/StallCountCheck/main.swift"),
+        path.join(root, "ios/Sources/AfmCore/RepeatedCalls.swift"),
+        path.join(root, "ios/Tests/RepeatedCallsCheck/main.swift"),
         "-o",
         binary
       ])
