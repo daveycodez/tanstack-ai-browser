@@ -2641,6 +2641,7 @@ test("a response that made the same calls over and over makes each different one
     description: "",
     inputSchema: { type: "object", properties: {} }
   }
+  const edit = { ...undo, name: "editCards" }
   for (const before of ["", "On it."]) {
     native = new EditingNative()
     native.replies = [
@@ -2651,7 +2652,7 @@ test("a response that made the same calls over and over makes each different one
           code: "repeatedCalls",
           message: "30 calls, 2 of them different",
           calls: [
-            { id: "a", name: "get_weather", arguments: '{"city":"Paris"}' },
+            { id: "a", name: "editCards", arguments: "{}" },
             { id: "b", name: "undo", arguments: "{}" }
           ],
           usage: { inputTokens: 1178, outputTokens: 310 }
@@ -2660,14 +2661,14 @@ test("a response that made the same calls over and over makes each different one
       REPLY
     ]
     const adapter = afmText({ native })
-    const chunks = await run(adapter, { tools: [weather, undo] })
+    const chunks = await run(adapter, { tools: [edit, undo] })
     assert.ok(!chunks.some((c) => c.type === "RUN_ERROR"))
     assert.equal(textIn(chunks), before)
     const ends = chunks.filter((c) => c.type === "TOOL_CALL_END")
     assert.deepEqual(
       ends.map((c) => [c.toolCallName, c.input]),
       [
-        ["get_weather", { city: "Paris" }],
+        ["editCards", {}],
         ["undo", {}]
       ]
     )
@@ -2680,7 +2681,7 @@ test("a response that made the same calls over and over makes each different one
     assert.equal(native.named("deleteSession").length, 1)
 
     const second = await run(adapter, {
-      tools: [weather, undo],
+      tools: [edit, undo],
       messages: [
         user("Weather in Paris?"),
         {
@@ -2754,7 +2755,7 @@ const callsIn = (chunks: Awaited<ReturnType<typeof run>>) =>
     .filter((c) => c.type === "TOOL_CALL_END")
     .map((c) => [c.toolCallName, c.input])
 
-test("repeated calls alike but for their keys' order are one call; a list in another order is another", async () => {
+test("repeated calls alike but for their keys' order, at any depth, are one call", async () => {
   native.replies = [
     [
       repeated([
@@ -2765,9 +2766,7 @@ test("repeated calls alike but for their keys' order are one call; a list in ano
         [
           "addCard",
           '{"quantity":1,"printing":{"foil":true,"set":"dom"},"name":"Opt"}'
-        ],
-        ["addCard", '{"name":"Opt","boards":["main","side"]}'],
-        ["addCard", '{"boards":["side","main"],"name":"Opt"}']
+        ]
       ])
     ]
   ]
@@ -2776,9 +2775,7 @@ test("repeated calls alike but for their keys' order are one call; a list in ano
     [
       "addCard",
       { name: "Opt", quantity: 1, printing: { set: "dom", foil: true } }
-    ],
-    ["addCard", { name: "Opt", boards: ["main", "side"] }],
-    ["addCard", { name: "Opt", boards: ["side", "main"] }]
+    ]
   ])
 })
 
@@ -2830,6 +2827,76 @@ test("repeated calls with one its tool doesn't accept are none of them made: the
     assert.equal(after.at(-1)?.type, "RUN_ERROR")
     assert.equal(native.named("respond").length, 1, "text was sent")
   }
+})
+
+test("repeated calls with one that only chat() can check, by a Standard Schema's own rule, run none or one, never the rest without it", async () => {
+  // As zod's `z.object({ name: z.string().refine((n) => n.trim().length > 0) })`: the rule isn't in the JSON Schema
+  // chat() converts it to, which is all the adapter gets.
+  const json = {
+    type: "object",
+    properties: { name: { type: "string" } },
+    required: ["name"]
+  }
+  const named = {
+    "~standard": {
+      version: 1,
+      vendor: "test",
+      validate: (value: { name: string }) =>
+        value.name.trim() ? { value } : { issues: [{ message: "No name" }] },
+      jsonSchema: { input: () => json, output: () => json }
+    }
+  }
+  for (const toolExecution of ["sequential", "parallel"])
+    for (const [name, calls, expected] of [
+      [" ", ["addCard", "undo"], []],
+      [" ", ["undo", "addCard"], []],
+      ["Opt", ["addCard", "undo"], []],
+      // Alone, it's chat()'s to check: there's no other call to run without it.
+      [" ", ["addCard"], []],
+      ["Opt", ["addCard"], ["addCard"]],
+      // With no arguments there's nothing to turn away.
+      ["", ["shuffle", "undo"], ["shuffle", "undo"]]
+    ] as Array<[string, Array<string>, Array<string>]>) {
+      native = new EditingNative()
+      native.replies = [
+        [
+          repeated(
+            calls.map((tool) => [
+              tool,
+              tool === "addCard" ? JSON.stringify({ name }) : "{}"
+            ])
+          )
+        ],
+        REPLY
+      ]
+      const ran: Array<string> = []
+      const chunks: Array<Chunk> = []
+      const tool = (toolName: string, inputSchema: unknown) => ({
+        name: toolName,
+        description: "",
+        inputSchema,
+        execute: async () => {
+          ran.push(toolName)
+          return { ok: true }
+        }
+      })
+      for await (const chunk of chat({
+        adapter: afmText({ native }),
+        threadId: "standard",
+        messages: [{ role: "user", content: "add a card then undo it" }],
+        tools: [
+          tool("addCard", named),
+          tool("undo", { type: "object", properties: {} }),
+          tool("shuffle", { type: "object", properties: {} })
+        ],
+        toolExecution,
+        stream: true
+      } as never) as unknown as AsyncIterable<Chunk>)
+        chunks.push(chunk)
+      const label = `${toolExecution} ${calls.join(" ")} "${name}"`
+      assert.deepEqual(ran, expected, label)
+      assert.equal(textIn(chunks), "Hello there", label)
+    }
 })
 
 test("an error of another kind that holds calls makes none of them", async () => {

@@ -457,8 +457,8 @@ const FORCED_CALL_RETRIES = 2
  * never ends is silent: AFM 3 Core (an iPhone, iOS 27), asked by an app with ten tools, nine of them without
  * parameters, to "put in a lightning bolt and then take it back out", at times wrote `editCards {}` and then `undo {}`
  * until the context was full, 695 calls in 153 seconds. At that rate this many take about 5. A batch that ends with
- * more is made as it is: this is checked while it's written. When one of the different calls isn't one its tool takes,
- * none is made: with no text sent, the step asks once more, as for a full context.
+ * more is made as it is: this is checked while it's written. When the different calls can't be made all or none (see
+ * `recovered`), none is: with no text sent, the step asks once more, as for a full context.
  */
 const REPEATED_CALLS = 24
 
@@ -1793,15 +1793,24 @@ export class AfmTextAdapter extends BaseTextAdapter<
       }
       /**
        * What a response ended for repeating its calls (see `REPEATED_CALLS`) comes to: the text before them and each
-       * different call once, compared as chat() gets them. Undefined when one isn't a call its tool takes: the
-       * framework holds arguments to the schema it's given, which leaves out what it can't (`minLength`), and none
-       * of the batch is made. After a turn header, they're the made-up turn's, and none is made either.
+       * different call once, compared as chat() gets them. Undefined when they can't be made all or none: one isn't a
+       * call its tool takes (the framework leaves out of the schema what it can't hold arguments to, as `minLength`),
+       * or there are several and one has arguments. chat() can turn that one away and run the rest, an undo of
+       * something else say, by a rule of the tool's own schema (zod's `refine`) that the JSON Schema it hands the
+       * adapter doesn't have. After a turn header, they're the made-up turn's, and none is made either.
        */
       const recovered = (made: MadeCalls = []) => {
         const shown = read(true)
         if (shown.ended) return { text: shown.text, calls: [] }
         const calls = distinctCalls(asMade(made), writing)
-        return calls?.length ? { text: shown.text, calls } : undefined
+        if (!calls?.length) return undefined
+        const bare = (call: WrittenCall) =>
+          writing.some(
+            (tool) => tool.name === call.name && takesNoArguments(tool)
+          )
+        return calls.length === 1 || calls.every(bare)
+          ? { text: shown.text, calls }
+          : undefined
       }
       let queue = thread.queue as EventQueue
       // Forced calls (see `callSchema`) asked again after the framework failed to decode one.
@@ -2011,7 +2020,7 @@ export class AfmTextAdapter extends BaseTextAdapter<
           stream = reader()
         } else {
           const message = repeats
-            ? `${event.message}. None was made: not all are calls their tools take.`
+            ? `${event.message}. None was made: they couldn't be checked as a whole.`
             : CONTEXT_FULL.has(event.code) && !text && refilled
               ? `The model sent no text and no tool call, asked twice. ${event.message}`
               : event.message
