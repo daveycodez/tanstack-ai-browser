@@ -24,7 +24,8 @@ import FoundationModels
 ///   the transcript: by the model from 26.4, else estimated, with `estimated: true`
 ///   (see `countedPass`).
 /// - `{ type: "error", code, message }`. Code "length": a structured answer cut off by
-///   `maximumResponseTokens` (see `run`).
+///   `maximumResponseTokens` (see `run`). Code "stalled": a response that went on using
+///   tokens with nothing added to it (`maximumStalledTokens`, see `endStalled`).
 @available(iOS 26.0, macOS 26.0, *)
 public final class AfmBridge: @unchecked Sendable {
     public typealias Emit = @Sendable ([String: Any]) -> Void
@@ -156,6 +157,8 @@ public final class AfmBridge: @unchecked Sendable {
     /// With a `schema` (as tools' parameters take it), the answer is held to it, and
     /// `done` has it in JSON; `includeSchemaInPrompt` false leaves the schema out of the
     /// model's prompt (the framework still holds the answer to it).
+    /// `maximumStalledTokens` (iOS/macOS 27): the most tokens the model may use with nothing
+    /// added to the response, before it ends with code "stalled". Left out, it isn't ended.
     public func respond(_ options: [String: Any]) throws {
         let state = try session(options)
         let settings = options["options"] as? [String: Any] ?? [:]
@@ -172,7 +175,8 @@ public final class AfmBridge: @unchecked Sendable {
         state.setToolCallingMode(settings["toolCallingMode"] as? String)
         let schema = try options["schema"].map(Schema.generationSchema)
         let include = settings["includeSchemaInPrompt"] as? Bool ?? true
-        try state.respond(prompt: options["prompt"] as? String ?? "", turn: options["turn"] as? Int ?? 0, options: generation, schema: schema, includeSchemaInPrompt: include)
+        let stall = (settings["maximumStalledTokens"] as? NSNumber)?.intValue
+        try state.respond(prompt: options["prompt"] as? String ?? "", turn: options["turn"] as? Int ?? 0, options: generation, schema: schema, includeSchemaInPrompt: include, maximumStalledTokens: stall)
     }
 
     /// Takes a session's last `entries` entries back out of its transcript (`sessionId`,
@@ -268,6 +272,9 @@ final class BridgeSession: @unchecked Sendable {
     private var answered: Set<String> = []
     /// The session's tokens when the current pass of the model began (see `usage()`).
     private var passStart: (input: Int, cached: Int, output: Int)?
+    /// What the response under way was writing when last looked at, and whether it was ended there (see `endStalled`).
+    private var writing: String?
+    private var stalled = false
 
     /// Whether the session's own transcript can be changed: iOS/macOS 27, unless it's `fixed`.
     private var inPlace: Bool {
@@ -314,12 +321,14 @@ final class BridgeSession: @unchecked Sendable {
         }
     }
 
-    func respond(prompt: String, turn: Int, options: GenerationOptions, schema: GenerationSchema?, includeSchemaInPrompt: Bool = true) throws {
+    func respond(prompt: String, turn: Int, options: GenerationOptions, schema: GenerationSchema?, includeSchemaInPrompt: Bool = true, maximumStalledTokens: Int? = nil) throws {
         try lock.withLock {
             guard task == nil else { throw Schema.Unsupported(description: "Session \(id) is responding") }
             self.turn = turn
             answered = []
-            task = Task { [self] in await run(prompt, options, schema, includeSchemaInPrompt) }
+            writing = nil
+            stalled = false
+            task = Task { [self] in await run(prompt, options, schema, includeSchemaInPrompt, maximumStalledTokens) }
         }
     }
 
@@ -334,11 +343,12 @@ final class BridgeSession: @unchecked Sendable {
         return nil
     }
 
-    private func run(_ prompt: String, _ options: GenerationOptions, _ schema: GenerationSchema?, _ includeSchemaInPrompt: Bool) async {
+    private func run(_ prompt: String, _ options: GenerationOptions, _ schema: GenerationSchema?, _ includeSchemaInPrompt: Bool, _ maximumStalledTokens: Int?) async {
         let before = usage()
         lock.withLock { passStart = before }
+        let watch = maximumStalledTokens.map { limit in Task { [self] in await endStalled(after: limit) } }
         var text = ""
-        let end: [String: Any]
+        var end: [String: Any]
         do {
             if let schema {
                 do {
@@ -407,10 +417,61 @@ final class BridgeSession: @unchecked Sendable {
         } catch {
             end = ["type": "error", "code": Self.code(error), "message": String(describing: error)]
         }
+        // What the model was writing when it stalled, or filled the context, says what went wrong: the response is gone.
+        watch?.cancel()
+        let (wrote, ended) = lock.withLock { (writing ?? "nothing yet", stalled) }
+        if ended {
+            end = ["type": "error", "code": "stalled", "message": "The model went on using tokens with nothing added to its response (it was writing \(wrote))"]
+        } else if watch != nil, end["code"] as? String == "contextSizeExceeded", let message = end["message"] as? String {
+            end["message"] = "\(message) (The model was writing \(wrote).)"
+        }
         // The response is over before its last event says so: what that event sets off
         // (the next prompt, a change to the transcript) finds the session free.
         lock.withLock { task = nil }
         send(end)
+    }
+
+    /// Ends the response under way once it has used `limit` tokens with nothing added to the transcript (see
+    /// `StallCount`). Runs beside it until it's over (iOS/macOS 27: before, a session reports no tokens).
+    private func endStalled(after limit: Int) async {
+        guard let start = usage() else { return }
+        var count = StallCount(limit: limit, tokens: start.output)
+        var entries = 0
+        var last: Transcript.Entry?
+        while !Task.isCancelled {
+            let transcript = session.transcript
+            let changed = transcript.count != entries || transcript.last != last
+            if changed {
+                entries = transcript.count
+                last = transcript.last
+                let now = Self.writing(last)
+                lock.withLock { writing = now }
+            }
+            if let now = usage(), count.stalled(tokens: now.output, changed: changed) {
+                // Under the lock: a response that has just ended cancelled this first, and the next one isn't ended for it.
+                let response = lock.withLock { () -> Task<Void, Never>? in
+                    guard !Task.isCancelled else { return nil }
+                    stalled = true
+                    return task
+                }
+                response?.cancel()
+                if response != nil { failWaiting(CancellationError()) }
+                return
+            }
+            try? await Task.sleep(for: .milliseconds(500))
+        }
+    }
+
+    /// An entry the model is writing, for an error's message: what it is and how long, not what it says.
+    private static func writing(_ entry: Transcript.Entry?) -> String {
+        switch entry {
+        case .toolCalls(let calls):
+            guard let call = calls.last else { return "a tool call" }
+            return "tool call \(calls.count), \(call.toolName), with \(call.arguments.jsonString.count) characters of input"
+        case .response(let response):
+            return "a reply, \(TokenEstimate.text(of: .response(response)).count) characters long"
+        default: return "nothing yet"
+        }
     }
 
     /// A tool call: waits for its result, reporting the model's batch once it's whole.

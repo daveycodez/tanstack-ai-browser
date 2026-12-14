@@ -213,8 +213,8 @@ type Thread = {
    * is still the call.
    */
   forced?: boolean
-  /** The `maximumResponseTokens` of the forced response under way: one asked again (see `FORCED_CALL_RETRIES`) gets the same. */
-  forcedTokens?: number
+  /** The `maximumResponseTokens` of the response under way: one asked again (see `FORCED_CALL_RETRIES`, `RAN_ON`) gets the same. */
+  tokens?: number
 }
 
 /** A native side that changes no session's conversation (see `AfmTextAdapter.able`). */
@@ -446,6 +446,26 @@ function callSchema(
  * comes as "length" (see the bridge's `run`).
  */
 const FORCED_CALL_RETRIES = 2
+
+/**
+ * The most tokens a step's response may use with nothing added to it, before the native side ends it as "stalled"
+ * (iOS/macOS 27). What the model writes shows in the session's transcript as it goes, a tool call's input too: on a
+ * Mac (AFM 3 Core Advanced) it changed with every 10 tokens counted, over some 250 responses, the longest 1,250
+ * tokens of one call's nested input. At the iPhone's 30 or so tokens a second this many take 8 or 9 seconds.
+ */
+const STALLED_TOKENS = 256
+
+/**
+ * The codes of a response that ran on: ended as stalled, or the context full (iOS/macOS 27's code, and 26's). With
+ * nothing sent by then, the step asks once more, of a new session. AFM 3 Core (an iPhone, iOS 27) did it in 1 of 4 to
+ * 1 of 8 runs of one app's "put in a lightning bolt and then take it back out": no text and no call for 190 seconds,
+ * then `contextSizeExceeded` at 8,195 tokens, where the same step took 1 to 4 seconds on other runs.
+ */
+const RAN_ON: ReadonlySet<string> = new Set([
+  "stalled",
+  "contextSizeExceeded",
+  "exceededContextWindowSize"
+])
 
 /** A step under way in a thread, from before its RUN_STARTED (see the adapter's `active`). */
 type Active = { released: boolean; thread?: Thread }
@@ -1285,7 +1305,7 @@ export class AfmTextAdapter extends BaseTextAdapter<
         // A request stopped while its session was set up (a forced call asked again opens a new one) starts no response.
         signal?.throwIfAborted()
         thread.forced = !!call
-        thread.forcedTokens = call ? tokens : undefined
+        thread.tokens = tokens
         schema ??= call
         this.alive(since)
         const queue = new EventQueue()
@@ -1305,6 +1325,10 @@ export class AfmTextAdapter extends BaseTextAdapter<
               sampling: this.samplingOf(options)
             }),
             ...(toolCallingMode && { toolCallingMode }),
+            // The notes have a cap of their own.
+            ...(toolCallingMode !== "disallowed" && {
+              maximumStalledTokens: STALLED_TOKENS
+            }),
             // The notes' schema stays out of the prompt (see `thinkingSchema`), and a call's: the session's
             // instructions hold the tools.
             ...(schema && { includeSchemaInPrompt: false })
@@ -1665,8 +1689,8 @@ export class AfmTextAdapter extends BaseTextAdapter<
       // after tool results doesn't show the text before them again, and its first character starts a line, so a
       // call it writes straight after the results stands alone.
       const writing = offeredTools(options)
-      const start = thread.native.length
-      const stream =
+      let start = thread.native.length
+      const reader = () =>
         writing.length > 0
           ? new WrittenCallStream(
               writing,
@@ -1675,6 +1699,7 @@ export class AfmTextAdapter extends BaseTextAdapter<
               new Set(writing.filter(takesNoArguments).map((tool) => tool.name))
             )
           : undefined
+      let stream = reader()
       const own = () => thread.native.slice(start)
       // A turn header the reply writes ends it there (turn-boundary.ts): the turn the model makes up after it,
       // a result no tool gave and an answer to it, is never shown, nor read for written calls. It's looked for
@@ -1737,6 +1762,8 @@ export class AfmTextAdapter extends BaseTextAdapter<
       let queue = thread.queue as EventQueue
       // Forced calls (see `callSchema`) asked again after the framework failed to decode one.
       let reasked = 0
+      // Whether a response that ran on (see `RAN_ON`) was asked again.
+      let ranOn = false
       for (;;) {
         const event: NativeEvent = first ?? (await queue.next(signal))
         first = undefined
@@ -1913,11 +1940,39 @@ export class AfmTextAdapter extends BaseTextAdapter<
           thread.handed.clear()
           queue = await respond(
             await this.renew(thread, options),
-            thread.forcedTokens,
+            thread.tokens,
             "required"
           )
+        } else if (RAN_ON.has(event.code) && !text && !ranOn) {
+          // Nothing of this step was sent: it's asked again of a new session that holds the conversation as chat()
+          // has it (its notes left out, as for a forced call). A step that resumed a response after its tools'
+          // results too: those calls are in the conversation with their results, and aren't made again. Text held
+          // back as a possible written call goes with the response.
+          ranOn = true
+          // The new session doesn't hold the notes: its calls aren't checked against them.
+          notes = ""
+          options.logger.warn("afm response ran on, asked again", {
+            code: event.code,
+            message: event.message,
+            source: "afm.chatStream"
+          })
+          thread.thought = undefined
+          thread.handed.clear()
+          const forced = thread.forced
+          queue = await respond(
+            await this.renew(thread, options),
+            thread.tokens,
+            forced ? "required" : toolCallingModeOf(options)
+          )
+          start = 0
+          passed = 0
+          stream = reader()
         } else {
-          throw Object.assign(new Error(event.message), { code: event.code })
+          const message =
+            RAN_ON.has(event.code) && !text && ranOn
+              ? `The model sent no text and no tool call, asked twice. ${event.message}`
+              : event.message
+          throw Object.assign(new Error(message), { code: event.code })
         }
       }
     } catch (error) {

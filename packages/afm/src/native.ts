@@ -180,6 +180,12 @@ export interface AfmNative {
       sampling?: AfmSampling
       /** False: the schema stays out of the model's prompt (the framework still holds the answer to it). */
       includeSchemaInPrompt?: boolean
+      /**
+       * The most tokens the model may use with nothing added to the response, before it ends with the error code
+       * "stalled" (iOS/macOS 27: before, a session reports no tokens). Left out, it goes on until the context is
+       * full. Not in every host's native side.
+       */
+      maximumStalledTokens?: number
     }
     schema?: NativeGenerationSchema
   }): Promise<void>

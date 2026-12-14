@@ -238,7 +238,10 @@ test("a reply streams as text from a new session holding the instructions and to
   ])
   const [respond] = native.named("respond")
   assert.equal(respond.prompt, "Weather in Paris?")
-  assert.deepEqual(respond.options, { temperature: 0.2 })
+  assert.deepEqual(respond.options, {
+    temperature: 0.2,
+    maximumStalledTokens: 256
+  })
   assert.equal(
     native.named("deleteSession").length,
     0,
@@ -2569,6 +2572,235 @@ test("before iOS/macOS 27, a resumed forced call the framework fails to decode i
   )
 })
 
+/** A response that ran until the context was full, as iOS 27 (an iPhone, AFM 3 Core) ended one after 190 seconds. */
+const contextFull: Event = {
+  type: "error",
+  code: "contextSizeExceeded",
+  message:
+    "Content contains 8195 tokens, which exceeds the maximum allowed context size of 8192."
+}
+/** The same, ended early by the native side. */
+const stalled: Event = {
+  type: "error",
+  code: "stalled",
+  message:
+    "The model went on using tokens with nothing added to its response (it was writing nothing yet)"
+}
+const weatherCall: Event = {
+  type: "toolCalls",
+  calls: [{ id: "call-1", name: "get_weather", arguments: '{"city":"Paris"}' }]
+}
+
+test("a response that ran on with nothing sent is asked again once, of a new session holding the conversation", async () => {
+  const messages = [
+    user("hey!"),
+    { role: "assistant", content: "Hello." },
+    user("Weather in Paris?")
+  ]
+  for (const ranOn of [
+    stalled,
+    contextFull,
+    // iOS/macOS 26's code.
+    { ...contextFull, code: "exceededContextWindowSize" } as Event
+  ]) {
+    native = new FakeNative()
+    native.replies = [[ranOn], [weatherCall]]
+    const chunks = await run(afmText({ native }), {
+      tools: [weather],
+      messages,
+      modelOptions: { maximumResponseTokens: 4000 }
+    })
+    // The caller sees the second response alone.
+    assert.deepEqual(typesOf(chunks), [
+      "RUN_STARTED",
+      "TOOL_CALL_START",
+      "TOOL_CALL_ARGS",
+      "TOOL_CALL_END",
+      "RUN_FINISHED"
+    ])
+    const [first, second] = native.named("respond") as Array<Respond>
+    assert.equal(native.named("respond").length, 2)
+    assert.notEqual(second.sessionId, first.sessionId)
+    assert.equal(second.prompt, "Weather in Paris?")
+    // The same options: no sampling of the adapter's own, and the caller's cap.
+    assert.deepEqual(second.options, first.options)
+    assert.deepEqual(second.options, {
+      maximumResponseTokens: 4000,
+      maximumStalledTokens: 256
+    })
+    const fresh = native
+      .named("createSession")
+      .find((s) => s.sessionId === second.sessionId)
+    assert.deepEqual(fresh?.messages, [
+      { role: "user", text: "hey!" },
+      { role: "assistant", text: "Hello." }
+    ])
+    assert.deepEqual(
+      native.named("deleteSession").map((o) => o.sessionId),
+      [first.sessionId],
+      "the first session is gone, and the second waits for the result"
+    )
+  }
+})
+
+test("a response that runs on twice ends the step with its code and an error that says so", async () => {
+  for (const ranOn of [stalled, contextFull]) {
+    native = new FakeNative()
+    native.replies = [[ranOn], [ranOn], [weatherCall]]
+    const chunks = await run(afmText({ native }), { tools: [weather] })
+    assert.deepEqual(typesOf(chunks), ["RUN_STARTED", "RUN_ERROR"])
+    const { code, message } = ranOn as { code: string; message: string }
+    assert.deepEqual(chunks.at(-1)?.error, {
+      code,
+      message: `The model sent no text and no tool call, asked twice. ${message}`
+    })
+    assert.equal(native.named("respond").length, 2, "asked again once")
+    assert.equal(native.named("deleteSession").length, 2, "no session left")
+  }
+})
+
+test("a long answer and a large tool input are asked for once and arrive whole", async () => {
+  const pieces = Array.from({ length: 4000 }, (_, i) => `word${i} `)
+  native.replies = [
+    [
+      ...pieces.map((text): Event => ({ type: "delta", text })),
+      { type: "done", text: pieces.join("") }
+    ]
+  ]
+  const chunks = await run(afmText({ native }), { tools: [weather] })
+  assert.equal(textIn(chunks), pieces.join(""))
+  assert.equal(chunks.at(-1)?.finishReason, "stop")
+  assert.equal(native.named("respond").length, 1)
+
+  // A tool's input comes whole, after as long a silence as it takes to write: no clock of the adapter's ends it.
+  native = new FakeNative()
+  const city = pieces.join("")
+  native.replies = [
+    [
+      {
+        type: "toolCalls",
+        calls: [
+          {
+            id: "call-1",
+            name: "get_weather",
+            arguments: JSON.stringify({ city })
+          }
+        ]
+      }
+    ]
+  ]
+  const called = await run(afmText({ native }), { tools: [weather] })
+  assert.deepEqual(called.find((c) => c.type === "TOOL_CALL_END")?.input, {
+    city
+  })
+  assert.equal(native.named("respond").length, 1)
+  assert.equal(native.named("cancel").length, 0)
+})
+
+test("a response that ran on after text was sent isn't asked again, and its error is as it was", async () => {
+  for (const ranOn of [stalled, contextFull]) {
+    native = new FakeNative()
+    native.replies = [[{ type: "delta", text: "Let me look." }, ranOn]]
+    const chunks = await run(afmText({ native }), { tools: [weather] })
+    assert.equal(textIn(chunks), "Let me look.")
+    const { code, message } = ranOn as { code: string; message: string }
+    assert.deepEqual(chunks.at(-1)?.error, { code, message })
+    assert.equal(native.named("respond").length, 1)
+  }
+})
+
+test("text held back as a possible written call goes with the response that ran on: the second's text shows whole", async () => {
+  native.replies = [
+    [{ type: "delta", text: '{"name": "get_weather", "argu' }, stalled],
+    [
+      { type: "delta", text: "Sunny" },
+      { type: "delta", text: " in Paris." },
+      { type: "done", text: "Sunny in Paris." }
+    ]
+  ]
+  const chunks = await run(afmText({ native }), { tools: [weather] })
+  assert.equal(textIn(chunks), "Sunny in Paris.")
+  assert.equal(chunks.at(-1)?.finishReason, "stop")
+})
+
+test("a response that ran on after its tool's result is asked again with the call and result in the conversation, and the call isn't made again", async () => {
+  native = new EditingNative()
+  native.replies = [
+    [weatherCall],
+    [
+      { type: "delta", text: "Sunny." },
+      { type: "done", text: "Sunny." }
+    ]
+  ]
+  native.resumes = [[stalled]]
+  const adapter = afmText({ native })
+  await run(adapter, { tools: [weather] })
+  const chunks = await run(adapter, {
+    tools: [weather],
+    messages: [
+      user("Weather in Paris?"),
+      {
+        role: "assistant",
+        content: null,
+        toolCalls: [
+          {
+            id: "call-1",
+            type: "function",
+            function: { name: "get_weather", arguments: '{"city":"Paris"}' }
+          }
+        ]
+      },
+      { role: "tool", toolCallId: "call-1", content: "Sunny" }
+    ]
+  })
+  assert.equal(textIn(chunks), "Sunny.")
+  assert.ok(!chunks.some((c) => c.type.startsWith("TOOL_CALL")))
+  const [, second] = native.named("respond") as Array<Respond>
+  assert.equal(second.prompt, resultsReplyPrompt(true))
+  const fresh = native
+    .named("createSession")
+    .find((s) => s.sessionId === second.sessionId)
+  assert.deepEqual(
+    (fresh?.messages as Array<{ role: string }>).map((m) => m.role),
+    ["user", "assistant", "tool"]
+  )
+})
+
+test("a reply that ran on after notes is asked for again without them; the notes' own response isn't watched for a stall", async () => {
+  native = new EditingNative()
+  native.replies = [NOTES, [stalled], REPLY]
+  const chunks = await run(afmText({ native }), { ...high, tools: [weather] })
+  assert.equal(textIn(chunks), "Hello there")
+  const [notes, reply, again] = native.named("respond") as Array<Respond>
+  assert.equal(notes.options.maximumStalledTokens, undefined)
+  assert.equal(reply.options.maximumStalledTokens, 256)
+  assert.notEqual(again.sessionId, reply.sessionId)
+  assert.equal(again.prompt, "Weather in Paris?")
+})
+
+test("before iOS/macOS 27, a forced call that filled the context is asked again under its schema", async () => {
+  native.replies = [
+    [{ ...contextFull, code: "exceededContextWindowSize" } as Event],
+    [
+      {
+        type: "done",
+        text: '{"name": "get_weather", "arguments": {"city": "Paris"}}'
+      }
+    ]
+  ]
+  const chunks = await run(afmText({ native }), {
+    tools: [weather],
+    toolChoice: "required"
+  })
+  assert.equal(
+    chunks.find((c) => c.type === "TOOL_CALL_END")?.toolCallName,
+    "get_weather"
+  )
+  const [first, second] = native.named("respond")
+  assert.ok(first.schema)
+  assert.deepEqual(second.schema, first.schema)
+})
+
 test("a forced call's schema keeps each tool's own types, nested ones too: two tools' types of one name stay apart", async () => {
   // Both tools define Item, each with a nested `details` object: the read tool's needs `id`, the write tool's `text`.
   const withItem = (name: string, field: string) => ({
@@ -3064,7 +3296,10 @@ test("reasoning high: the thread's session drafts working notes with tool callin
   })
   // The notes stay in the session (this native side can't take them out), and the user's message asks for the reply.
   assert.equal(reply.prompt, "Weather in Paris?")
-  assert.deepEqual(reply.options, { temperature: 0.2 })
+  assert.deepEqual(reply.options, {
+    temperature: 0.2,
+    maximumStalledTokens: 256
+  })
   // The step's tokens are both responses', the notes' as reasoning tokens.
   const usage = chunks.at(-1)?.usage as Record<string, unknown>
   assert.equal(usage.promptTokens, 210)
