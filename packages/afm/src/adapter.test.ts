@@ -238,7 +238,10 @@ test("a reply streams as text from a new session holding the instructions and to
   ])
   const [respond] = native.named("respond")
   assert.equal(respond.prompt, "Weather in Paris?")
-  assert.deepEqual(respond.options, { temperature: 0.2 })
+  assert.deepEqual(respond.options, {
+    temperature: 0.2,
+    maximumRepeatedCalls: 24
+  })
   assert.equal(
     native.named("deleteSession").length,
     0,
@@ -2569,6 +2572,501 @@ test("before iOS/macOS 27, a resumed forced call the framework fails to decode i
   )
 })
 
+/** A response that ran until the context was full, as iOS 27 (an iPhone, AFM 3 Core) ended one after 190 seconds. */
+const contextFull: Event = {
+  type: "error",
+  code: "contextSizeExceeded",
+  message:
+    "Content contains 8195 tokens, which exceeds the maximum allowed context size of 8192."
+}
+const weatherCall: Event = {
+  type: "toolCalls",
+  calls: [{ id: "call-1", name: "get_weather", arguments: '{"city":"Paris"}' }]
+}
+
+test("a response that filled the context with nothing sent is asked again once, of a new session holding the conversation", async () => {
+  const messages = [
+    user("hey!"),
+    { role: "assistant", content: "Hello." },
+    user("Weather in Paris?")
+  ]
+  for (const ranOn of [
+    contextFull,
+    // iOS/macOS 26's code.
+    { ...contextFull, code: "exceededContextWindowSize" } as Event
+  ]) {
+    native = new FakeNative()
+    native.replies = [[ranOn], [weatherCall]]
+    const chunks = await run(afmText({ native }), {
+      tools: [weather],
+      messages,
+      modelOptions: { maximumResponseTokens: 4000 }
+    })
+    // The caller sees the second response alone.
+    assert.deepEqual(typesOf(chunks), [
+      "RUN_STARTED",
+      "TOOL_CALL_START",
+      "TOOL_CALL_ARGS",
+      "TOOL_CALL_END",
+      "RUN_FINISHED"
+    ])
+    const [first, second] = native.named("respond") as Array<Respond>
+    assert.equal(native.named("respond").length, 2)
+    assert.notEqual(second.sessionId, first.sessionId)
+    assert.equal(second.prompt, "Weather in Paris?")
+    // The same options: no sampling of the adapter's own, and the caller's cap.
+    assert.deepEqual(second.options, first.options)
+    assert.deepEqual(second.options, {
+      maximumResponseTokens: 4000,
+      maximumRepeatedCalls: 24
+    })
+    const fresh = native
+      .named("createSession")
+      .find((s) => s.sessionId === second.sessionId)
+    assert.deepEqual(fresh?.messages, [
+      { role: "user", text: "hey!" },
+      { role: "assistant", text: "Hello." }
+    ])
+    assert.deepEqual(
+      native.named("deleteSession").map((o) => o.sessionId),
+      [first.sessionId],
+      "the first session is gone, and the second waits for the result"
+    )
+  }
+})
+
+test("a response that made the same calls over and over makes each different one once, in order, and the next step's new session holds them", async () => {
+  const undo = {
+    name: "undo",
+    description: "",
+    inputSchema: { type: "object", properties: {} }
+  }
+  const edit = { ...undo, name: "editCards" }
+  for (const before of ["", "On it."]) {
+    native = new EditingNative()
+    native.replies = [
+      [
+        ...(before ? [{ type: "delta", text: before } as Event] : []),
+        {
+          type: "error",
+          code: "repeatedCalls",
+          message: "30 calls, 2 of them different",
+          calls: [
+            { id: "a", name: "editCards", arguments: "{}" },
+            { id: "b", name: "undo", arguments: "{}" }
+          ],
+          usage: { inputTokens: 1178, outputTokens: 310 }
+        }
+      ],
+      REPLY
+    ]
+    const adapter = afmText({ native })
+    const chunks = await run(adapter, { tools: [edit, undo] })
+    assert.ok(!chunks.some((c) => c.type === "RUN_ERROR"))
+    assert.equal(textIn(chunks), before)
+    const ends = chunks.filter((c) => c.type === "TOOL_CALL_END")
+    assert.deepEqual(
+      ends.map((c) => [c.toolCallName, c.input]),
+      [
+        ["editCards", {}],
+        ["undo", {}]
+      ]
+    )
+    assert.equal(chunks.at(-1)?.finishReason, "tool_calls")
+    assert.equal(
+      (chunks.at(-1)?.usage as Record<string, unknown>).completionTokens,
+      310
+    )
+    assert.equal(native.named("respond").length, 1, "not asked again")
+    assert.equal(native.named("deleteSession").length, 1)
+
+    const second = await run(adapter, {
+      tools: [edit, undo],
+      messages: [
+        user("Weather in Paris?"),
+        {
+          role: "assistant",
+          content: before || null,
+          toolCalls: ends.map((c) => ({
+            id: c.toolCallId,
+            type: "function",
+            function: {
+              name: c.toolCallName,
+              arguments: JSON.stringify(c.input)
+            }
+          }))
+        },
+        ...ends.map((c) => ({
+          role: "tool",
+          toolCallId: c.toolCallId,
+          content: "Done"
+        }))
+      ]
+    })
+    assert.equal(textIn(second), "Hello there")
+    assert.equal(native.named("submitToolResult").length, 0)
+    const [, fresh] = native.named("createSession")
+    assert.deepEqual(
+      (fresh.messages as Array<{ role: string }>).map((m) => m.role),
+      ["user", "assistant", "tool", "tool"]
+    )
+  }
+})
+
+/** A response ended for repeating its calls, with the different ones. */
+const repeated = (
+  calls: Array<[name: string, args: string]>,
+  code = "repeatedCalls"
+): Event => ({
+  type: "error",
+  code,
+  message: "30 calls over and over",
+  calls: calls.map(([name, args], i) => ({
+    id: `r${i}`,
+    name,
+    arguments: args
+  })),
+  usage: { inputTokens: 1178, outputTokens: 310 }
+})
+const addCard = {
+  name: "addCard",
+  description: "",
+  inputSchema: {
+    type: "object",
+    properties: {
+      name: { type: "string", minLength: 1 },
+      quantity: { type: "integer" },
+      boards: { type: "array", items: { type: "string" } },
+      printing: {
+        type: "object",
+        properties: { set: { type: "string" }, foil: { type: "boolean" } }
+      }
+    },
+    required: ["name"]
+  }
+}
+const undoLast = {
+  name: "undo",
+  description: "",
+  inputSchema: { type: "object", properties: {} }
+}
+const callsIn = (chunks: Awaited<ReturnType<typeof run>>) =>
+  chunks
+    .filter((c) => c.type === "TOOL_CALL_END")
+    .map((c) => [c.toolCallName, c.input])
+
+test("repeated calls alike but for their keys' order, at any depth, are one call", async () => {
+  native.replies = [
+    [
+      repeated([
+        [
+          "addCard",
+          '{"name":"Opt","quantity":1,"printing":{"set":"dom","foil":true}}'
+        ],
+        [
+          "addCard",
+          '{"quantity":1,"printing":{"foil":true,"set":"dom"},"name":"Opt"}'
+        ]
+      ])
+    ]
+  ]
+  const chunks = await run(afmText({ native }), { tools: [addCard, undoLast] })
+  assert.deepEqual(callsIn(chunks), [
+    [
+      "addCard",
+      { name: "Opt", quantity: 1, printing: { set: "dom", foil: true } }
+    ]
+  ])
+})
+
+test("before iOS/macOS 27, repeated calls to a tool without arguments are one call, whatever the model wrote in them", async () => {
+  native.answer = { ...native.answer, toolCallingModes: false }
+  native.replies = [
+    [
+      repeated([
+        ["undo", "{}"],
+        ["undo", '{"name":"last change"}']
+      ])
+    ]
+  ]
+  const chunks = await run(afmText({ native }), { tools: [addCard, undoLast] })
+  assert.deepEqual(callsIn(chunks), [["undo", {}]])
+})
+
+test("repeated calls with one its tool doesn't accept are none of them made: the step is asked again once", async () => {
+  for (const bad of [
+    ["addCard", '{"name":"","quantity":1}'],
+    ["addCard", '{"name":"Opt"'],
+    ["addCard", '["Opt"]'],
+    ["removeCard", "{}"]
+  ] as Array<[string, string]>) {
+    const batch = repeated([bad, ["undo", "{}"]])
+    native = new FakeNative()
+    native.replies = [[batch], REPLY]
+    const again = await run(afmText({ native }), { tools: [addCard, undoLast] })
+    assert.deepEqual(callsIn(again), [], bad.join(" "))
+    assert.equal(textIn(again), "Hello there")
+    assert.equal(native.named("respond").length, 2)
+
+    native = new FakeNative()
+    native.replies = [[batch], [batch], REPLY]
+    const twice = await run(afmText({ native }), { tools: [addCard, undoLast] })
+    assert.deepEqual(typesOf(twice), ["RUN_STARTED", "RUN_ERROR"])
+    assert.equal(
+      (twice.at(-1)?.error as { code: string }).code,
+      "repeatedCalls"
+    )
+    assert.equal(native.named("respond").length, 2, "asked again once")
+    assert.equal(native.named("deleteSession").length, 2, "no session left")
+
+    native = new FakeNative()
+    native.replies = [[{ type: "delta", text: "On it." }, batch], REPLY]
+    const after = await run(afmText({ native }), { tools: [addCard, undoLast] })
+    assert.deepEqual(callsIn(after), [])
+    assert.equal(textIn(after), "On it.")
+    assert.equal(after.at(-1)?.type, "RUN_ERROR")
+    assert.equal(native.named("respond").length, 1, "text was sent")
+  }
+})
+
+test("repeated calls with one that only chat() can check, by a Standard Schema's own rule, run none or one, never the rest without it", async () => {
+  // As zod's `z.object({ name: z.string().refine((n) => n.trim().length > 0) })`: the rule isn't in the JSON Schema
+  // chat() converts it to, which is all the adapter gets.
+  const json = {
+    type: "object",
+    properties: { name: { type: "string" } },
+    required: ["name"]
+  }
+  const named = {
+    "~standard": {
+      version: 1,
+      vendor: "test",
+      validate: (value: { name: string }) =>
+        value.name.trim() ? { value } : { issues: [{ message: "No name" }] },
+      jsonSchema: { input: () => json, output: () => json }
+    }
+  }
+  for (const toolExecution of ["sequential", "parallel"])
+    for (const [name, calls, expected] of [
+      [" ", ["addCard", "undo"], []],
+      [" ", ["undo", "addCard"], []],
+      ["Opt", ["addCard", "undo"], []],
+      // Alone, it's chat()'s to check: there's no other call to run without it.
+      [" ", ["addCard"], []],
+      ["Opt", ["addCard"], ["addCard"]],
+      // With no arguments there's nothing to turn away.
+      ["", ["shuffle", "undo"], ["shuffle", "undo"]]
+    ] as Array<[string, Array<string>, Array<string>]>) {
+      native = new EditingNative()
+      native.replies = [
+        [
+          repeated(
+            calls.map((tool) => [
+              tool,
+              tool === "addCard" ? JSON.stringify({ name }) : "{}"
+            ])
+          )
+        ],
+        REPLY
+      ]
+      const ran: Array<string> = []
+      const chunks: Array<Chunk> = []
+      const tool = (toolName: string, inputSchema: unknown) => ({
+        name: toolName,
+        description: "",
+        inputSchema,
+        execute: async () => {
+          ran.push(toolName)
+          return { ok: true }
+        }
+      })
+      for await (const chunk of chat({
+        adapter: afmText({ native }),
+        threadId: "standard",
+        messages: [{ role: "user", content: "add a card then undo it" }],
+        tools: [
+          tool("addCard", named),
+          tool("undo", { type: "object", properties: {} }),
+          tool("shuffle", { type: "object", properties: {} })
+        ],
+        toolExecution,
+        stream: true
+      } as never) as unknown as AsyncIterable<Chunk>)
+        chunks.push(chunk)
+      const label = `${toolExecution} ${calls.join(" ")} "${name}"`
+      assert.deepEqual(ran, expected, label)
+      assert.equal(textIn(chunks), "Hello there", label)
+    }
+})
+
+test("an error of another kind that holds calls makes none of them", async () => {
+  for (const code of ["cancelled", "guardrailViolation"]) {
+    native = new FakeNative()
+    native.replies = [[repeated([["undo", "{}"]], code)], REPLY]
+    const chunks = await run(afmText({ native }), { tools: [undoLast] })
+    assert.deepEqual(typesOf(chunks), ["RUN_STARTED", "RUN_ERROR"])
+    assert.equal((chunks.at(-1)?.error as { code: string }).code, code)
+  }
+})
+
+test("a response that fills the context twice ends the step with its code and an error that says so", async () => {
+  for (const ranOn of [contextFull]) {
+    native = new FakeNative()
+    native.replies = [[ranOn], [ranOn], [weatherCall]]
+    const chunks = await run(afmText({ native }), { tools: [weather] })
+    assert.deepEqual(typesOf(chunks), ["RUN_STARTED", "RUN_ERROR"])
+    const { code, message } = ranOn as { code: string; message: string }
+    assert.deepEqual(chunks.at(-1)?.error, {
+      code,
+      message: `The model sent no text and no tool call, asked twice. ${message}`
+    })
+    assert.equal(native.named("respond").length, 2, "asked again once")
+    assert.equal(native.named("deleteSession").length, 2, "no session left")
+  }
+})
+
+test("a long answer and a large tool input are asked for once and arrive whole", async () => {
+  const pieces = Array.from({ length: 4000 }, (_, i) => `word${i} `)
+  native.replies = [
+    [
+      ...pieces.map((text): Event => ({ type: "delta", text })),
+      { type: "done", text: pieces.join("") }
+    ]
+  ]
+  const chunks = await run(afmText({ native }), { tools: [weather] })
+  assert.equal(textIn(chunks), pieces.join(""))
+  assert.equal(chunks.at(-1)?.finishReason, "stop")
+  assert.equal(native.named("respond").length, 1)
+
+  // A tool's input comes whole, after as long a silence as it takes to write: no clock of the adapter's ends it.
+  native = new FakeNative()
+  const city = pieces.join("")
+  native.replies = [
+    [
+      {
+        type: "toolCalls",
+        calls: [
+          {
+            id: "call-1",
+            name: "get_weather",
+            arguments: JSON.stringify({ city })
+          }
+        ]
+      }
+    ]
+  ]
+  const called = await run(afmText({ native }), { tools: [weather] })
+  assert.deepEqual(called.find((c) => c.type === "TOOL_CALL_END")?.input, {
+    city
+  })
+  assert.equal(native.named("respond").length, 1)
+  assert.equal(native.named("cancel").length, 0)
+})
+
+test("a response that filled the context after text was sent isn't asked again, and its error is as it was", async () => {
+  for (const ranOn of [contextFull]) {
+    native = new FakeNative()
+    native.replies = [[{ type: "delta", text: "Let me look." }, ranOn]]
+    const chunks = await run(afmText({ native }), { tools: [weather] })
+    assert.equal(textIn(chunks), "Let me look.")
+    const { code, message } = ranOn as { code: string; message: string }
+    assert.deepEqual(chunks.at(-1)?.error, { code, message })
+    assert.equal(native.named("respond").length, 1)
+  }
+})
+
+test("text held back as a possible written call goes with the response that filled the context: the second's text shows whole", async () => {
+  native.replies = [
+    [{ type: "delta", text: '{"name": "get_weather", "argu' }, contextFull],
+    [
+      { type: "delta", text: "Sunny" },
+      { type: "delta", text: " in Paris." },
+      { type: "done", text: "Sunny in Paris." }
+    ]
+  ]
+  const chunks = await run(afmText({ native }), { tools: [weather] })
+  assert.equal(textIn(chunks), "Sunny in Paris.")
+  assert.equal(chunks.at(-1)?.finishReason, "stop")
+})
+
+test("a response that filled the context after its tool's result is asked again with the call and result in the conversation, and the call isn't made again", async () => {
+  native = new EditingNative()
+  native.replies = [
+    [weatherCall],
+    [
+      { type: "delta", text: "Sunny." },
+      { type: "done", text: "Sunny." }
+    ]
+  ]
+  native.resumes = [[contextFull]]
+  const adapter = afmText({ native })
+  await run(adapter, { tools: [weather] })
+  const chunks = await run(adapter, {
+    tools: [weather],
+    messages: [
+      user("Weather in Paris?"),
+      {
+        role: "assistant",
+        content: null,
+        toolCalls: [
+          {
+            id: "call-1",
+            type: "function",
+            function: { name: "get_weather", arguments: '{"city":"Paris"}' }
+          }
+        ]
+      },
+      { role: "tool", toolCallId: "call-1", content: "Sunny" }
+    ]
+  })
+  assert.equal(textIn(chunks), "Sunny.")
+  assert.ok(!chunks.some((c) => c.type.startsWith("TOOL_CALL")))
+  const [, second] = native.named("respond") as Array<Respond>
+  assert.equal(second.prompt, resultsReplyPrompt(true))
+  const fresh = native
+    .named("createSession")
+    .find((s) => s.sessionId === second.sessionId)
+  assert.deepEqual(
+    (fresh?.messages as Array<{ role: string }>).map((m) => m.role),
+    ["user", "assistant", "tool"]
+  )
+})
+
+test("a reply that filled the context after notes is asked for again without them; the notes' own response, which calls no tools, isn't watched", async () => {
+  native = new EditingNative()
+  native.replies = [NOTES, [contextFull], REPLY]
+  const chunks = await run(afmText({ native }), { ...high, tools: [weather] })
+  assert.equal(textIn(chunks), "Hello there")
+  const [notes, reply, again] = native.named("respond") as Array<Respond>
+  assert.equal(notes.options.maximumRepeatedCalls, undefined)
+  assert.equal(reply.options.maximumRepeatedCalls, 24)
+  assert.notEqual(again.sessionId, reply.sessionId)
+  assert.equal(again.prompt, "Weather in Paris?")
+})
+
+test("before iOS/macOS 27, a forced call that filled the context is asked again under its schema", async () => {
+  native.replies = [
+    [{ ...contextFull, code: "exceededContextWindowSize" } as Event],
+    [
+      {
+        type: "done",
+        text: '{"name": "get_weather", "arguments": {"city": "Paris"}}'
+      }
+    ]
+  ]
+  const chunks = await run(afmText({ native }), {
+    tools: [weather],
+    toolChoice: "required"
+  })
+  assert.equal(
+    chunks.find((c) => c.type === "TOOL_CALL_END")?.toolCallName,
+    "get_weather"
+  )
+  const [first, second] = native.named("respond")
+  assert.ok(first.schema)
+  assert.deepEqual(second.schema, first.schema)
+})
+
 test("a forced call's schema keeps each tool's own types, nested ones too: two tools' types of one name stay apart", async () => {
   // Both tools define Item, each with a nested `details` object: the read tool's needs `id`, the write tool's `text`.
   const withItem = (name: string, field: string) => ({
@@ -3064,7 +3562,10 @@ test("reasoning high: the thread's session drafts working notes with tool callin
   })
   // The notes stay in the session (this native side can't take them out), and the user's message asks for the reply.
   assert.equal(reply.prompt, "Weather in Paris?")
-  assert.deepEqual(reply.options, { temperature: 0.2 })
+  assert.deepEqual(reply.options, {
+    temperature: 0.2,
+    maximumRepeatedCalls: 24
+  })
   // The step's tokens are both responses', the notes' as reasoning tokens.
   const usage = chunks.at(-1)?.usage as Record<string, unknown>
   assert.equal(usage.promptTokens, 210)

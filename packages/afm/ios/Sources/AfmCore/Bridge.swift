@@ -24,7 +24,9 @@ import FoundationModels
 ///   the transcript: by the model from 26.4, else estimated, with `estimated: true`
 ///   (see `countedPass`).
 /// - `{ type: "error", code, message }`. Code "length": a structured answer cut off by
-///   `maximumResponseTokens` (see `run`).
+///   `maximumResponseTokens` (see `run`). Code "repeatedCalls": a response that made
+///   the same calls over and over (`maximumRepeatedCalls`, see `endRepeating`), with `calls`,
+///   each different one once, and the `usage` up to there.
 @available(iOS 26.0, macOS 26.0, *)
 public final class AfmBridge: @unchecked Sendable {
     public typealias Emit = @Sendable ([String: Any]) -> Void
@@ -156,6 +158,8 @@ public final class AfmBridge: @unchecked Sendable {
     /// With a `schema` (as tools' parameters take it), the answer is held to it, and
     /// `done` has it in JSON; `includeSchemaInPrompt` false leaves the schema out of the
     /// model's prompt (the framework still holds the answer to it).
+    /// `maximumRepeatedCalls`: how many calls in a row may repeat earlier ones of their batch,
+    /// before the response ends with code "repeatedCalls". Left out, it isn't ended.
     public func respond(_ options: [String: Any]) throws {
         let state = try session(options)
         let settings = options["options"] as? [String: Any] ?? [:]
@@ -172,7 +176,8 @@ public final class AfmBridge: @unchecked Sendable {
         state.setToolCallingMode(settings["toolCallingMode"] as? String)
         let schema = try options["schema"].map(Schema.generationSchema)
         let include = settings["includeSchemaInPrompt"] as? Bool ?? true
-        try state.respond(prompt: options["prompt"] as? String ?? "", turn: options["turn"] as? Int ?? 0, options: generation, schema: schema, includeSchemaInPrompt: include)
+        let repeats = (settings["maximumRepeatedCalls"] as? NSNumber)?.intValue
+        try state.respond(prompt: options["prompt"] as? String ?? "", turn: options["turn"] as? Int ?? 0, options: generation, schema: schema, includeSchemaInPrompt: include, maximumRepeatedCalls: repeats)
     }
 
     /// Takes a session's last `entries` entries back out of its transcript (`sessionId`,
@@ -268,6 +273,8 @@ final class BridgeSession: @unchecked Sendable {
     private var answered: Set<String> = []
     /// The session's tokens when the current pass of the model began (see `usage()`).
     private var passStart: (input: Int, cached: Int, output: Int)?
+    /// The error the response under way was ended with, for repeating its calls (see `endRepeating`).
+    private var repeating: [String: Any]?
 
     /// Whether the session's own transcript can be changed: iOS/macOS 27, unless it's `fixed`.
     private var inPlace: Bool {
@@ -314,12 +321,13 @@ final class BridgeSession: @unchecked Sendable {
         }
     }
 
-    func respond(prompt: String, turn: Int, options: GenerationOptions, schema: GenerationSchema?, includeSchemaInPrompt: Bool = true) throws {
+    func respond(prompt: String, turn: Int, options: GenerationOptions, schema: GenerationSchema?, includeSchemaInPrompt: Bool = true, maximumRepeatedCalls: Int? = nil) throws {
         try lock.withLock {
             guard task == nil else { throw Schema.Unsupported(description: "Session \(id) is responding") }
             self.turn = turn
             answered = []
-            task = Task { [self] in await run(prompt, options, schema, includeSchemaInPrompt) }
+            repeating = nil
+            task = Task { [self] in await run(prompt, options, schema, includeSchemaInPrompt, maximumRepeatedCalls) }
         }
     }
 
@@ -334,11 +342,12 @@ final class BridgeSession: @unchecked Sendable {
         return nil
     }
 
-    private func run(_ prompt: String, _ options: GenerationOptions, _ schema: GenerationSchema?, _ includeSchemaInPrompt: Bool) async {
+    private func run(_ prompt: String, _ options: GenerationOptions, _ schema: GenerationSchema?, _ includeSchemaInPrompt: Bool, _ maximumRepeatedCalls: Int?) async {
         let before = usage()
         lock.withLock { passStart = before }
+        let watch = maximumRepeatedCalls.map { limit in Task { [self] in await endRepeating(after: limit) } }
         var text = ""
-        let end: [String: Any]
+        var end: [String: Any]
         do {
             if let schema {
                 do {
@@ -407,10 +416,49 @@ final class BridgeSession: @unchecked Sendable {
         } catch {
             end = ["type": "error", "code": Self.code(error), "message": String(describing: error)]
         }
+        watch?.cancel()
+        if let error = lock.withLock({ repeating }) { end = error }
         // The response is over before its last event says so: what that event sets off
         // (the next prompt, a change to the transcript) finds the session free.
         lock.withLock { task = nil }
         send(end)
+    }
+
+    /// Ends the response under way once `limit` calls in a row repeat earlier ones of the batch the model is writing
+    /// (see `RepeatedCalls`). Runs beside it until it's over: the session's transcript holds the batch as it's written,
+    /// where the tools themselves are called once it's whole (iOS/macOS 27; not checked on 26).
+    private func endRepeating(after limit: Int) async {
+        while !Task.isCancelled {
+            if case .toolCalls(let batch) = session.transcript.last, batch.count > limit {
+                let calls = batch.map { RepeatedCalls.key($0.toolName, $0.arguments.jsonString) }
+                if RepeatedCalls.count(calls) >= limit {
+                    // Under the lock: a response that has just ended cancelled this first, and the next one isn't ended for it.
+                    let response = lock.withLock { () -> Task<Void, Never>? in
+                        // A batch whose tools have been called is whole: its calls are the response's, however many.
+                        let started = Set(waiting.map(\.id)).union(answered)
+                        guard !Task.isCancelled, !batch.contains(where: { started.contains($0.id) }) else { return nil }
+                        // Each call once, in the order first made. The last call, which may be half written, is a repeat.
+                        var seen: Set<String> = []
+                        let made = zip(batch, calls).filter { seen.insert($1).inserted }.map(\.0)
+                        var error: [String: Any] = [
+                            "type": "error", "code": "repeatedCalls",
+                            "message": "The model made the same tool calls over and over in one response: \(calls.count) calls, \(made.count) of them different",
+                            "calls": made.map { ["id": $0.id, "name": $0.toolName, "arguments": $0.arguments.jsonString] }
+                        ]
+                        // The framework counts too few here: 59 tokens for 30 calls, where 695 took some 7,000 of the context.
+                        if let pass = passUsage() { error["usage"] = pass.usage.merging(["estimated": true]) { _, new in new } }
+                        repeating = error
+                        return task
+                    }
+                    if let response {
+                        response.cancel()
+                        failWaiting(CancellationError())
+                        return
+                    }
+                }
+            }
+            try? await Task.sleep(for: .milliseconds(500))
+        }
     }
 
     /// A tool call: waits for its result, reporting the model's batch once it's whole.

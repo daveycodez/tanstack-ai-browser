@@ -134,7 +134,14 @@ export type NativeEvent = { sessionId: string; turn: number } & (
       usage?: NativeUsage
     }
   | { type: "done"; text: string; usage?: NativeUsage }
-  | { type: "error"; code: string; message: string }
+  | {
+      type: "error"
+      code: string
+      message: string
+      /** With the code "repeatedCalls": each different call of the batch once, in the order first made, and its tokens. */
+      calls?: Array<{ id: string; name: string; arguments: string }>
+      usage?: NativeUsage
+    }
 )
 
 /**
@@ -180,6 +187,12 @@ export interface AfmNative {
       sampling?: AfmSampling
       /** False: the schema stays out of the model's prompt (the framework still holds the answer to it). */
       includeSchemaInPrompt?: boolean
+      /**
+       * How many calls in a row may repeat earlier ones of the same batch (name and arguments) while the model
+       * writes it, before the response ends with the error code "repeatedCalls" and its different `calls`. Left out,
+       * it goes on until the context is full. Not in every host's native side.
+       */
+      maximumRepeatedCalls?: number
     }
     schema?: NativeGenerationSchema
   }): Promise<void>

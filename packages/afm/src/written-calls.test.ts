@@ -3,7 +3,11 @@ import { test } from "node:test"
 
 import type { Tool } from "@tanstack/ai"
 
-import { WrittenCallStream, writtenCalls } from "./written-calls.js"
+import {
+  distinctCalls,
+  WrittenCallStream,
+  writtenCalls
+} from "./written-calls.js"
 
 const card = (board: Array<string>) => ({
   type: "object",
@@ -773,4 +777,36 @@ test("a reply with no calls in it shows byte for byte, and makes none", () => {
     assert.deepEqual(calls, [])
     assert.equal(shown, reply)
   }
+})
+
+test("distinctCalls compares arguments whatever their keys' order, a list by its order, and gives none when one doesn't fit", () => {
+  const add: Tool = {
+    name: "add",
+    description: "",
+    inputSchema: {
+      type: "object",
+      properties: {
+        name: { type: "string", minLength: 1 },
+        boards: { type: "array", items: { type: "string" } }
+      },
+      required: ["name"]
+    }
+  }
+  const of = (...calls: Array<string>) =>
+    distinctCalls(
+      calls.map((args) => ({ name: "add", arguments: args })),
+      [add]
+    )?.map((call) => call.arguments)
+  assert.deepEqual(
+    of(
+      '{"name":"Opt","boards":["main","side"]}',
+      '{"boards":["main","side"],"name":"Opt"}',
+      '{"boards":["side","main"],"name":"Opt"}'
+    ),
+    [
+      { name: "Opt", boards: ["main", "side"] },
+      { name: "Opt", boards: ["side", "main"] }
+    ]
+  )
+  assert.equal(of('{"name":"Opt"}', '{"name":""}'), undefined)
 })

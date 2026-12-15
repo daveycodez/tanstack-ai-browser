@@ -72,7 +72,11 @@ import { answerIn, jsonAsk, underLabel } from "./repair.js"
 import { toNativeSchema } from "./schema.js"
 import * as SystemLanguageModel from "./system-language-model.js"
 import { TURN_HEADER, turnBoundary } from "./turn-boundary.js"
-import { NO_ARGUMENTS_KEY, WrittenCallStream } from "./written-calls.js"
+import {
+  distinctCalls,
+  NO_ARGUMENTS_KEY,
+  WrittenCallStream
+} from "./written-calls.js"
 import type { WrittenCall } from "./written-calls.js"
 
 export type AfmConfig = {
@@ -213,8 +217,8 @@ type Thread = {
    * is still the call.
    */
   forced?: boolean
-  /** The `maximumResponseTokens` of the forced response under way: one asked again (see `FORCED_CALL_RETRIES`) gets the same. */
-  forcedTokens?: number
+  /** The `maximumResponseTokens` of the response under way: one asked again (see `FORCED_CALL_RETRIES`, `CONTEXT_FULL`) gets the same. */
+  tokens?: number
 }
 
 /** A native side that changes no session's conversation (see `AfmTextAdapter.able`). */
@@ -446,6 +450,27 @@ function callSchema(
  * comes as "length" (see the bridge's `run`).
  */
 const FORCED_CALL_RETRIES = 2
+
+/**
+ * How many calls in a row may repeat earlier ones of their batch, name and arguments, before the native side ends the
+ * response as "repeatedCalls" and the step makes each different call once. A batch comes once it's whole, so one that
+ * never ends is silent: AFM 3 Core (an iPhone, iOS 27), asked by an app with ten tools, nine of them without
+ * parameters, to "put in a lightning bolt and then take it back out", at times wrote `editCards {}` and then `undo {}`
+ * until the context was full, 695 calls in 153 seconds. At that rate this many take about 5. A batch that ends with
+ * more is made as it is: this is checked while it's written. When the adapter can tell chat() may run some of the
+ * different calls without the others (see `recovered`), none is made: with no text sent, the step asks once more, as
+ * for a full context.
+ */
+const REPEATED_CALLS = 24
+
+/**
+ * The codes of a response that filled the context: iOS/macOS 27's, and 26's. With nothing sent by then, the step asks
+ * once more, of a new session: a native side without `maximumRepeatedCalls` ends a batch that never ends this way.
+ */
+const CONTEXT_FULL: ReadonlySet<string> = new Set([
+  "contextSizeExceeded",
+  "exceededContextWindowSize"
+])
 
 /** A step under way in a thread, from before its RUN_STARTED (see the adapter's `active`). */
 type Active = { released: boolean; thread?: Thread }
@@ -1285,7 +1310,7 @@ export class AfmTextAdapter extends BaseTextAdapter<
         // A request stopped while its session was set up (a forced call asked again opens a new one) starts no response.
         signal?.throwIfAborted()
         thread.forced = !!call
-        thread.forcedTokens = call ? tokens : undefined
+        thread.tokens = tokens
         schema ??= call
         this.alive(since)
         const queue = new EventQueue()
@@ -1305,6 +1330,10 @@ export class AfmTextAdapter extends BaseTextAdapter<
               sampling: this.samplingOf(options)
             }),
             ...(toolCallingMode && { toolCallingMode }),
+            // The notes call no tools.
+            ...(toolCallingMode !== "disallowed" && {
+              maximumRepeatedCalls: REPEATED_CALLS
+            }),
             // The notes' schema stays out of the prompt (see `thinkingSchema`), and a call's: the session's
             // instructions hold the tools.
             ...(schema && { includeSchemaInPrompt: false })
@@ -1665,8 +1694,8 @@ export class AfmTextAdapter extends BaseTextAdapter<
       // after tool results doesn't show the text before them again, and its first character starts a line, so a
       // call it writes straight after the results stands alone.
       const writing = offeredTools(options)
-      const start = thread.native.length
-      const stream =
+      let start = thread.native.length
+      const reader = () =>
         writing.length > 0
           ? new WrittenCallStream(
               writing,
@@ -1675,6 +1704,7 @@ export class AfmTextAdapter extends BaseTextAdapter<
               new Set(writing.filter(takesNoArguments).map((tool) => tool.name))
             )
           : undefined
+      let stream = reader()
       const own = () => thread.native.slice(start)
       // A turn header the reply writes ends it there (turn-boundary.ts): the turn the model makes up after it,
       // a result no tool gave and an answer to it, is never shown, nor read for written calls. It's looked for
@@ -1734,12 +1764,68 @@ export class AfmTextAdapter extends BaseTextAdapter<
           ...(usage && { usage })
         }
       }.bind(this)
+      type MadeCalls = Extract<NativeEvent, { type: "toolCalls" }>["calls"]
+      /** The model's calls, with the arguments chat() gets. */
+      const asMade = (made: MadeCalls): MadeCalls => {
+        // In a turn with notes, the calls' arguments without the control tokens the notes leaked (control-tokens.ts):
+        // tokens the conversation doesn't hold, and wrappers the notes draft as a call's delimiters around the
+        // same value. Values the conversation holds as they are (the user's, a tool's result) stay.
+        // Only this step's notes: a call is checked against the draft it followed, not an earlier step's.
+        const held =
+          notes && made.some((call) => call.arguments.includes("ctrl"))
+            ? heldBy(options)
+            : undefined
+        // Each drafted call is the evidence for at most one call of the batch.
+        const repairs =
+          held &&
+          callsWithoutControlTokens(made, held.values, {
+            tokens: held.tokens,
+            notes: [notes]
+          })
+        return made.map((call, index) => {
+          // A tool that takes no arguments, given a key: its call gets none. The session holds the call as
+          // the model wrote it, and is resumed (the key isn't an argument the tool reads).
+          if (thread.keyed?.has(call.name)) return { ...call, arguments: "{}" }
+          const args = repairs?.[index] ?? call.arguments
+          if (args === call.arguments) return call
+          thread.repaired.set(call.id, args)
+          return { ...call, arguments: args }
+        })
+      }
+      /**
+       * What a response ended for repeating its calls (see `REPEATED_CALLS`) comes to: the text before them and each
+       * different call once, compared as chat() gets them. chat() runs the rest of a batch when it turns one call
+       * away, an undo after a failed edit say, so undefined when the adapter can tell that may happen: one isn't a
+       * call its tool takes (the framework leaves out of the schema what it can't hold arguments to, as `minLength`),
+       * or there are several and one has arguments, which a rule of the tool's own schema (zod's `refine`) that isn't
+       * in the JSON Schema the adapter gets can turn away. Such a rule on a tool without parameters can still turn its
+       * call away: those are made as a batch the model made itself would be. After a turn header, they're the made-up
+       * turn's, and none is made either.
+       */
+      const recovered = (made: MadeCalls = []) => {
+        const shown = read(true)
+        if (shown.ended) return { text: shown.text, calls: [] }
+        const calls = distinctCalls(asMade(made), writing)
+        if (!calls?.length) return undefined
+        const bare = (call: WrittenCall) =>
+          writing.some(
+            (tool) => tool.name === call.name && takesNoArguments(tool)
+          )
+        return calls.length === 1 || calls.every(bare)
+          ? { text: shown.text, calls }
+          : undefined
+      }
       let queue = thread.queue as EventQueue
       // Forced calls (see `callSchema`) asked again after the framework failed to decode one.
       let reasked = 0
+      // Whether a response that filled the context (see `CONTEXT_FULL`), or repeated calls that can't be made, was
+      // asked again.
+      let refilled = false
       for (;;) {
         const event: NativeEvent = first ?? (await queue.next(signal))
         first = undefined
+        const repeats = event.type === "error" && event.code === "repeatedCalls"
+        const recovery = repeats ? recovered(event.calls) : undefined
         if (event.type === "delta") {
           thread.native += event.text
           const shown = read(false)
@@ -1759,31 +1845,7 @@ export class AfmTextAdapter extends BaseTextAdapter<
           yield* textEvents(shown.text)
           yield* endText()
           for (const call of event.calls) thread.waiting.add(call.id)
-          // In a turn with notes, the calls' arguments without the control tokens the notes leaked (control-tokens.ts):
-          // tokens the conversation doesn't hold, and wrappers the notes draft as a call's delimiters around the
-          // same value. Values the conversation holds as they are (the user's, a tool's result) stay.
-          // Only this step's notes: a call is checked against the draft it followed, not an earlier step's.
-          const held =
-            notes && event.calls.some((call) => call.arguments.includes("ctrl"))
-              ? heldBy(options)
-              : undefined
-          // Each drafted call is the evidence for at most one call of the batch.
-          const repairs =
-            held &&
-            callsWithoutControlTokens(event.calls, held.values, {
-              tokens: held.tokens,
-              notes: [notes]
-            })
-          const calls = event.calls.map((call, index) => {
-            // A tool that takes no arguments, given a key: its call gets none. The session holds the call as
-            // the model wrote it, and is resumed (the key isn't an argument the tool reads).
-            if (thread.keyed?.has(call.name))
-              return { ...call, arguments: "{}" }
-            const args = repairs?.[index] ?? call.arguments
-            if (args === call.arguments) return call
-            thread.repaired.set(call.id, args)
-            return { ...call, arguments: args }
-          })
+          const calls = asMade(event.calls)
           yield* toolCallChunks(calls, messageId, model)
           // The response waits for the results, which the next step sends.
           thread.seen = keys
@@ -1801,6 +1863,16 @@ export class AfmTextAdapter extends BaseTextAdapter<
             finishReason: "tool_calls",
             ...(usage && { usage })
           }
+          return
+        } else if (recovery && event.type === "error") {
+          // The model made the same calls over and over (see `REPEATED_CALLS`): each different one is the step's, once.
+          // The session holds none of them: it ends, and the step with their results starts a new one, which does.
+          // Asked again instead, AFM 3 Core did it again in about half of the runs that did it once.
+          options.logger.warn("afm response repeated its calls", {
+            message: event.message,
+            source: "afm.chatStream"
+          })
+          yield* endsHere(recovery.calls, event.usage, recovery.text)
           return
         } else if (event.type === "done" && thread.forced) {
           // A call the step had to make, as the schema's answer: the step's call. The session holds it as a
@@ -1913,11 +1985,49 @@ export class AfmTextAdapter extends BaseTextAdapter<
           thread.handed.clear()
           queue = await respond(
             await this.renew(thread, options),
-            thread.forcedTokens,
+            thread.tokens,
             "required"
           )
+        } else if (
+          (repeats || CONTEXT_FULL.has(event.code)) &&
+          !text &&
+          !refilled
+        ) {
+          // Nothing of this step was sent: it's asked again of a new session that holds the conversation as chat()
+          // has it (its notes left out, as for a forced call). A step that resumed a response after its tools'
+          // results too: those calls are in the conversation with their results, and aren't made again. Text held
+          // back as a possible written call goes with the response.
+          refilled = true
+          // The new session doesn't hold the notes: its calls aren't checked against them.
+          notes = ""
+          options.logger.warn(
+            repeats
+              ? "afm response repeated calls that can't be made, asked again"
+              : "afm response filled the context, asked again",
+            {
+              code: event.code,
+              message: event.message,
+              source: "afm.chatStream"
+            }
+          )
+          thread.thought = undefined
+          thread.handed.clear()
+          const forced = thread.forced
+          queue = await respond(
+            await this.renew(thread, options),
+            thread.tokens,
+            forced ? "required" : toolCallingModeOf(options)
+          )
+          start = 0
+          passed = 0
+          stream = reader()
         } else {
-          throw Object.assign(new Error(event.message), { code: event.code })
+          const message = repeats
+            ? `${event.message}. None was made: they couldn't be checked as a whole.`
+            : CONTEXT_FULL.has(event.code) && !text && refilled
+              ? `The model sent no text and no tool call, asked twice. ${event.message}`
+              : event.message
+          throw Object.assign(new Error(message), { code: event.code })
         }
       }
     } catch (error) {
