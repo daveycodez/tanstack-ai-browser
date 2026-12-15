@@ -1,3 +1,16 @@
+## 0.3.35 (2026-12-15)
+
+### 🩹 Fixes
+
+- **afm:** several repeated calls are made only when none of them takes arguments ([2186f88](https://github.com/daveycodez/tanstack-ai-browser/commit/2186f88))
+- **afm:** repeated calls are made once whatever their keys' order, and all of them or none ([5d32473](https://github.com/daveycodez/tanstack-ai-browser/commit/5d32473))
+- **afm:** a response that makes the same tool calls over and over is ended early, and makes each different call once ([9b43bd6](https://github.com/daveycodez/tanstack-ai-browser/commit/9b43bd6))
+- **afm:** a response that runs on with nothing to show for it is ended early, and asked again once ([4d8889c](https://github.com/daveycodez/tanstack-ai-browser/commit/4d8889c))
+
+### ❤️ Thank You
+
+- daveycodez
+
 ## 0.3.34 (2026-12-13)
 
 ### 🩹 Fixes
