@@ -857,13 +857,17 @@ export class AfmTextAdapter extends BaseTextAdapter<
     const trims = typeof this.native.trimTranscript === "function"
     const rewrites = typeof this.native.rewriteTurn === "function"
     const retexts = typeof this.native.rewriteResponse === "function"
-    return (this.abilities ??=
+    if (this.abilities) return this.abilities
+    const abilities: NonNullable<AfmTextAdapter["abilities"]> =
       trims || rewrites || retexts
         ? this.asked(
             this.native.availability(
               this.guardrails ? { guardrails: this.guardrails } : undefined
             ),
-            () => (this.abilities = undefined)
+            () => {
+              // Only this answer: `destroy()` and a later request may have asked again since.
+              if (this.abilities === abilities) this.abilities = undefined
+            }
           ).then(
             (answer) => {
               const sets =
@@ -882,16 +886,21 @@ export class AfmTextAdapter extends BaseTextAdapter<
               return NONE
             }
           )
-        : Promise.resolve(NONE))
+        : Promise.resolve(NONE)
+    this.abilities = abilities
+    return abilities
   }
 
   /** The framework's tool-calling modes here, asked once (a step that sets none needs neither answer). */
   private toolCallingModes() {
-    return (this.modes ??= this.asked(
+    if (this.modes) return this.modes
+    const modes: NonNullable<AfmTextAdapter["modes"]> = this.asked(
       this.native.availability(
         this.guardrails ? { guardrails: this.guardrails } : undefined
       ),
-      () => (this.modes = undefined)
+      () => {
+        if (this.modes === modes) this.modes = undefined
+      }
     ).then(
       (answer) => ({
         // A native side older than `toolCallingModes` sets the mode from iOS/macOS 27, which `editsTranscript` says.
@@ -903,7 +912,9 @@ export class AfmTextAdapter extends BaseTextAdapter<
         if (stalled(error)) throw error
         return { forces: false, switches: false }
       }
-    ))
+    )
+    this.modes = modes
+    return modes
   }
 
   /** Whether the framework holds the model to calling a tool ("required"): iOS/macOS 27. */
@@ -1081,9 +1092,10 @@ export class AfmTextAdapter extends BaseTextAdapter<
         const thread = this.queues.get(event.sessionId)
         if (thread && event.turn === thread.turn) thread.queue?.push(event)
       })
-      this.listening = this.asked(registering, () => {
+      this.listening = this.asked(registering, (kept) => {
         live = false
-        this.listening = undefined
+        // Only this registration: `destroy()` and a later request may have registered another since.
+        if (this.listening === kept) this.listening = undefined
         void registering.then(
           (handle) => handle.remove(),
           () => undefined
@@ -1098,11 +1110,17 @@ export class AfmTextAdapter extends BaseTextAdapter<
    * `stallTimeout`, after which it fails as "stalled" and `forget` drops it, so the next request asks again rather
    * than wait on one that never comes.
    */
-  private asked<T>(promise: Promise<T>, forget: () => void): Promise<T> {
-    return this.within(promise, undefined).catch((error: unknown) => {
-      if (stalled(error)) forget()
-      throw error
-    })
+  private asked<T>(
+    promise: Promise<T>,
+    forget: (kept: Promise<T>) => void
+  ): Promise<T> {
+    const kept: Promise<T> = this.within(promise, undefined).catch(
+      (error: unknown) => {
+        if (stalled(error)) forget(kept)
+        throw error
+      }
+    )
+    return kept
   }
 
   /** Ends a session. A response still streaming from it ends with an error. */

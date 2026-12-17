@@ -7843,3 +7843,39 @@ test("a listener the native side takes after its wait gave up is removed, and fo
   await adapter.destroy()
   assert.equal(late.listeners, 0)
 })
+
+test("a listener that times out while destroy() runs and the adapter is used again leaves the new listener in place: events come once", async () => {
+  /** Holds the first listener's registration until it's released. */
+  const late = new (class extends EditingNative {
+    release = () => undefined as void
+    private hold: Promise<void> | undefined = new Promise<void>(
+      (go) => (this.release = go)
+    )
+    override async addListener(
+      name: "event",
+      listener: (event: NativeEvent) => void
+    ) {
+      const hold = this.hold
+      this.hold = undefined
+      await hold
+      return super.addListener(name, listener)
+    }
+  })()
+  const adapter = afmText({ native: late, stallTimeout: 30 })
+  late.replies = [REPLY, REPLY]
+  const first = run(adapter)
+  await new Promise((resolve) => setTimeout(resolve, 5))
+  // Destroyed while the first registration is held, and used again before that ends.
+  const destroyed = adapter.destroy()
+  const second = await run(adapter)
+  await destroyed
+  await first
+  const third = await run(adapter)
+  assert.equal(textIn(second), "Hello there")
+  assert.equal(textIn(third), "Hello there")
+  late.release()
+  await new Promise((resolve) => setTimeout(resolve, 20))
+  assert.equal(late.listeners, 1)
+  await adapter.destroy()
+  assert.equal(late.listeners, 0)
+})
