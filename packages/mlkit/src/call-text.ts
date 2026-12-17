@@ -347,8 +347,9 @@ export function writtenCalls(
 ): Array<WrittenCall> {
   const names = new Set(tools.map((tool) => tool.name))
   const bare = new Set(tools.filter(takesNothing).map((tool) => tool.name))
-  // A call to a tool that takes no parameters is made by its name alone where its block is whole (see
-  // `bareCall`), by either reading: what's written after the name isn't its input, read or not.
+  // A call to a tool that takes no parameters is made by its name alone where its block is whole, or the
+  // reply ends inside its arguments (see `bareCall`), by either reading: what's written after the name
+  // isn't its input, read or not.
   const calls =
     strictRead(text, names, bare) ?? lenientRead(text, names, bare) ?? []
   return calls.every(
@@ -369,10 +370,12 @@ function indented(text: string, after: number, i: number): boolean {
  * tool by its name alone, whatever follows the name (it runs with nothing, so
  * that isn't read), where its block is whole: opened with `<ctrl42>`, ending
  * at its first `<ctrl43>`, with no other call opening before it, with its
- * mark or a quote (`"call:`), in a string or not. Undefined where the text at
- * `at` isn't such a call: its arguments are read then, as any call's are, and
- * its schema takes none, so a call written as `{}` alone is made. A call to
- * one of them opened with a quote isn't such a call either.
+ * mark or a quote (`"call:`), in a string or not. Or where the reply ends
+ * inside its arguments (see `endsInArguments`), with no `<ctrl43>` after it:
+ * the block is the reply's last, and nothing follows it. Undefined where the
+ * text at `at` isn't such a call: its arguments are read then, as any call's
+ * are, and its schema takes none, so a call written as `{}` alone is made. A
+ * call to one of them opened with a quote isn't such a call either.
  */
 function bareCall(
   text: string,
@@ -384,10 +387,79 @@ function bareCall(
   const own = named.exec(text)
   if (!own || !bare.has(own[1] as string)) return undefined
   const end = text.indexOf(CLOSING, named.lastIndex)
-  if (end === -1) return undefined
-  const block = text.slice(named.lastIndex, end)
+  const block = text.slice(named.lastIndex, end === -1 ? undefined : end)
   if (block.includes(OPENING) || /"\s*call:/.test(block)) return undefined
-  return { name: own[1] as string, end: end + CLOSING.length }
+  if (end !== -1) return { name: own[1] as string, end: end + CLOSING.length }
+  // A reply can stop inside a call's block, its `<ctrl43>` never written: Gemini Nano 4 on a Pixel
+  // (DeckGen, December 16, 2026), for "what does Thoughtseize do? and what are some similar cards to
+  // it?", wrote only `<ctrl42>call:lookupCards{lookupCardsByName:{names:[<ctrl46>Thoughtseize<ctrl46>"]}`
+  // to lookupCards, which takes nothing, one `}` and the closing mark missing and a stray quote in it.
+  // Which tool it calls is known, and what it runs with too: nothing. A call to a tool that takes
+  // parameters stays no call, since what it runs with is cut off.
+  return endsInArguments(text, named.lastIndex)
+    ? { name: own[1] as string, end: text.length }
+    : undefined
+}
+
+/**
+ * Whether the reply ends inside the arguments that open at `at`, just after a
+ * call's name: their `{` follows, and the reply ends before it closes, or just
+ * after (where the block's `<ctrl43>` would be). Where it closes and anything
+ * follows, the block ended there with text after it: no call.
+ *
+ * Strings are read as units, opened by a quote or a mark only where a key or
+ * value can start (after `{`, `[`, `,` or `:`): elsewhere it's stray, as the
+ * Pixel's quote just after a closed string was. A malformed one may end two
+ * ways, at its matching mark (`<ctrl46>…<ctrl46>`, `"…"`) or at the first
+ * mark or quote (`<ctrl46>…"`), and the reply must end inside the arguments
+ * by both: where one reading closes them before more text, that text may be
+ * the reply's own.
+ */
+function endsInArguments(text: string, at: number): boolean {
+  while (at < text.length && /\s/.test(text[at] as string)) at++
+  if (text[at] !== "{") return false
+  const tokenAt = (i: number) =>
+    text[i] === "<" ? /^<ctrl\d+>/.exec(text.slice(i, i + 16))?.[0] : undefined
+  return [true, false].every((matching) => {
+    let depth = 0
+    /** The last character read outside a string, other than whitespace. */
+    let last = ""
+    for (let i = at; i < text.length;) {
+      const char = text[i] as string
+      const mark = char === '"' ? '"' : tokenAt(i)
+      if (mark && !/[{[,:]/.test(last)) {
+        // Stray: no key or value starts here.
+        i += mark.length
+        last = '"'
+        continue
+      }
+      if (mark) {
+        // A string: it runs to its close, or to the reply's end.
+        let k = i + mark.length
+        for (;;) {
+          if (k >= text.length) return true
+          if (mark === '"' && text[k] === "\\") {
+            k += 2
+            continue
+          }
+          const close = text[k] === '"' ? '"' : tokenAt(k)
+          if (close && (close === mark || !matching)) {
+            i = k + close.length
+            break
+          }
+          k += close?.length ?? 1
+        }
+        last = '"'
+        continue
+      }
+      if (char === "{" || char === "[") depth++
+      else if (char === "}" || char === "]") depth--
+      if (!/\s/.test(char)) last = char
+      i++
+      if (depth === 0) return text.slice(i).trim() === ""
+    }
+    return true
+  })
 }
 
 /** The reply's calls, each string between matching delimiters: undefined where it isn't only such calls. */
