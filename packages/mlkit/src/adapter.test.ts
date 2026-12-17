@@ -1190,6 +1190,10 @@ test("through chat(), a reply that ends inside a call to a tool with no paramete
     assert.equal(await send(reply, size, [lookupCards], "length"), reply)
     assert.equal(await send(reply, size, [withNames]), reply)
     assert.equal(await send(prose, size, [lookupCards]), prose)
+    // A refusal after a block it opened: the reply's own text, not arguments.
+    const refusal =
+      "<ctrl42>call:lookupCards{\nI won't clear your deck without confirmation."
+    assert.equal(await send(refusal, size, [lookupCards]), refusal)
   }
   assert.equal(ran.length, 2)
 })

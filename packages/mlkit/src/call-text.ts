@@ -414,6 +414,14 @@ function bareCall(
  * mark or quote (`<ctrl46>…"`), and the reply must end inside the arguments
  * by both: where one reading closes them before more text, that text may be
  * the reply's own.
+ *
+ * Outside strings, read with each string closed by its own mark, what's
+ * read must be the start of arguments: brackets,
+ * commas, colons, and words that are keys (a colon follows) or literal values
+ * (a number, true, false or null, before a comma or a closing bracket), the
+ * last one maybe still being written. Anything else, such as a sentence
+ * (`<ctrl42>call:clearDeck{\nI won't clear your deck.`), is the reply's own
+ * text, and the call isn't made.
  */
 function endsInArguments(text: string, at: number): boolean {
   while (at < text.length && /\s/.test(text[at] as string)) at++
@@ -450,6 +458,33 @@ function endsInArguments(text: string, at: number): boolean {
           k += close?.length ?? 1
         }
         last = '"'
+        continue
+      }
+      const word = /[\w$.+-]+/y
+      word.lastIndex = i
+      const read = word.exec(text)?.[0]
+      if (read) {
+        let next = i + read.length
+        while (next < text.length && /\s/.test(text[next] as string)) next++
+        const value = /^(?:-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?|true|false|null)$/
+        // A key, a value before what can follow one, or a word still being written at the reply's end.
+        const fits =
+          next === text.length
+            ? i + read.length === text.length ||
+              value.test(read) ||
+              /^[A-Za-z_$][\w$]*$/.test(read)
+            : text[next] === ":"
+              ? /^[A-Za-z_$][\w$-]*$/.test(read)
+              : /[,}\]]/.test(text[next] as string) && value.test(read)
+        if (!fits && matching) return false
+        last = read.at(-1) as string
+        i += read.length
+        continue
+      }
+      if (!/[\s{}[\],:]/.test(char)) {
+        if (matching) return false
+        last = char
+        i++
         continue
       }
       if (char === "{" || char === "[") depth++
