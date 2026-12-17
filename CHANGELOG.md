@@ -1,3 +1,13 @@
+## 0.3.38 (2026-12-17)
+
+### 🩹 Fixes
+
+- **mlkit:** a written call the response ends inside of, to a tool that takes no parameters, is made ([8ae383f7](https://github.com/daveycodez/tanstack-ai-browser/commit/8ae383f7))
+
+### ❤️ Thank You
+
+- daveycodez
+
 ## 0.3.37 (2026-12-17)
 
 ### 🩹 Fixes

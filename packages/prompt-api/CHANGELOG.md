@@ -1,3 +1,7 @@
+## 0.3.38 (2026-12-17)
+
+This was a version bump only for prompt-api to align it with other projects, there were no code changes.
+
 ## 0.3.37 (2026-12-17)
 
 This was a version bump only for prompt-api to align it with other projects, there were no code changes.
