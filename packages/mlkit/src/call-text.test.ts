@@ -675,7 +675,12 @@ test("a reply that ends inside a call to a tool with no parameters makes it, by 
     "<ctrl42>call:lookupCards{names:[<ctrl46>Thoughtseize<ctrl46>] and more",
     "<ctrl42>call:lookupCards{n:1 2",
     "<ctrl42>call:lookupCards{n:yes,",
-    `${SEEN}\n<ctrl42>call:lookupCards{\nI won't do that.`
+    `${SEEN}\n<ctrl42>call:lookupCards{\nI won't do that.`,
+    // A string that may end at the other kind of mark, prose after it: either way round, in a list, after a call.
+    "<ctrl42>call:lookupCards{board:<ctrl46>sideboard\"\nI won't clear your deck without confirmation.",
+    "<ctrl42>call:lookupCards{board:\"sideboard<ctrl46>\nI won't clear your deck without confirmation.",
+    "<ctrl42>call:lookupCards{names:[<ctrl46>Opt\" I won't do that.",
+    `${SEEN}\n<ctrl42>call:lookupCards{board:<ctrl46>sideboard"\nI won't do that.`
   ])
     assert.deepEqual(writtenCalls(text, [...tools, lookupCards]), [], text)
   // A tool that takes parameters: what it would run with is cut off.

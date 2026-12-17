@@ -429,6 +429,10 @@ function endsInArguments(text: string, at: number): boolean {
   const tokenAt = (i: number) =>
     text[i] === "<" ? /^<ctrl\d+>/.exec(text.slice(i, i + 16))?.[0] : undefined
   return [true, false].every((matching) => {
+    // What's read outside strings. Read with a string ending at the other kind of mark, words with spaces between
+    // them are prose: the reply's own text, which a string ending at its own mark took in.
+    let outside = ""
+    const done = () => matching || !/[\w'’]\s+[\w'’]/.test(outside)
     let depth = 0
     /** The last character read outside a string, other than whitespace. */
     let last = ""
@@ -445,7 +449,7 @@ function endsInArguments(text: string, at: number): boolean {
         // A string: it runs to its close, or to the reply's end.
         let k = i + mark.length
         for (;;) {
-          if (k >= text.length) return true
+          if (k >= text.length) return done()
           if (mark === '"' && text[k] === "\\") {
             k += 2
             continue
@@ -477,12 +481,14 @@ function endsInArguments(text: string, at: number): boolean {
               ? /^[A-Za-z_$][\w$-]*$/.test(read)
               : /[,}\]]/.test(text[next] as string) && value.test(read)
         if (!fits && matching) return false
+        outside += read
         last = read.at(-1) as string
         i += read.length
         continue
       }
       if (!/[\s{}[\],:]/.test(char)) {
         if (matching) return false
+        outside += char
         last = char
         i++
         continue
@@ -490,10 +496,11 @@ function endsInArguments(text: string, at: number): boolean {
       if (char === "{" || char === "[") depth++
       else if (char === "}" || char === "]") depth--
       if (!/\s/.test(char)) last = char
+      outside += char
       i++
-      if (depth === 0) return text.slice(i).trim() === ""
+      if (depth === 0) return text.slice(i).trim() === "" && done()
     }
-    return true
+    return done()
   })
 }
 
