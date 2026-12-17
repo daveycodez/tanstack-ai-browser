@@ -4267,6 +4267,132 @@ test("without a stallTimeout, a response is waited for a minute: one that sends 
   } as NativeEvent)
   assert.equal(textIn(await step), "Late")
 })
+/** The iPhone's failure (iOS 27, AFM 3 Core): Apple's generic -1, over another, over the model service's 1041. */
+const SYSTEM_MESSAGE =
+  'Error Domain=FoundationModels.LanguageModelError Code=-1 "The operation couldn\'t be completed. (FoundationModels.LanguageModelError error -1.)" UserInfo={NSMultipleUnderlyingErrorsKey=( "Error Domain=FoundationModels.LanguageModelError Code=-1 \\"(null)\\" UserInfo={NSMultipleUnderlyingErrorsKey=(\\n \\"Error Domain=ModelManagerServices.ModelManagerError Code=1041 \\\\\\"(null)\\\\\\"\\"\\n)}" )}'
+const systemFailed: Event = {
+  type: "error",
+  code: "systemError",
+  message: SYSTEM_MESSAGE,
+  domain: "FoundationModels.LanguageModelError",
+  errorCode: -1,
+  underlying: [
+    { domain: "FoundationModels.LanguageModelError", code: -1 },
+    { domain: "ModelManagerServices.ModelManagerError", code: 1041 }
+  ]
+}
+
+test("a reply that fails in the system with nothing sent is asked again once, of a new session, while the model can run", async () => {
+  native = new FakeNative()
+  native.replies = [[systemFailed], REPLY]
+  const { warned, logger } = warnings()
+  const chunks = await run(afmText({ native }), {
+    tools: [weather],
+    logger
+  })
+  assert.ok(!chunks.some((c) => c.type === "RUN_ERROR"))
+  assert.equal(textIn(chunks), "Hello there")
+  const [first, second] = native.named("respond") as Array<Respond>
+  assert.equal(native.named("respond").length, 2)
+  assert.notEqual(second.sessionId, first.sessionId)
+  assert.equal(second.prompt, "Weather in Paris?")
+  assert.deepEqual(second.options, first.options)
+  assert.ok(
+    native.named("deleteSession").some((o) => o.sessionId === first.sessionId)
+  )
+  // The model was asked whether it can still run.
+  assert.equal(native.named("availability").length > 0, true)
+  const [warning] = warned
+  assert.equal(warning?.[0], "afm response failed in the system, asked again")
+  assert.equal(warning?.[1].message, SYSTEM_MESSAGE)
+  assert.deepEqual(warning?.[1].underlying, [
+    { domain: "FoundationModels.LanguageModelError", code: -1 },
+    { domain: "ModelManagerServices.ModelManagerError", code: 1041 }
+  ])
+})
+
+test("a reply that fails in the system twice fails with the system's error as it came", async () => {
+  native.replies = [[systemFailed], [systemFailed]]
+  const chunks = await run(afmText({ native }), { tools: [weather] })
+  const failed = chunks.find((c) => c.type === "RUN_ERROR") as
+    { code?: string; message?: string } | undefined
+  assert.equal(failed?.code, "systemError")
+  assert.equal(failed?.message, SYSTEM_MESSAGE)
+  assert.equal(native.named("respond").length, 2)
+})
+
+test("errors the framework names, an error named only by its message, a system failure after text, and one while the model can't run aren't asked again", async () => {
+  const cases: Array<[string, Array<Event>, NativeAvailability?]> = [
+    ...[
+      "guardrailViolation",
+      "refusal",
+      "rateLimited",
+      "timeout",
+      "assetsUnavailable",
+      "concurrentRequests",
+      "unsupportedLanguageOrLocale",
+      "decodingFailure"
+    ].map(
+      (code) =>
+        [code, [{ type: "error", code, message: "No" } as Event]] as [
+          string,
+          Array<Event>
+        ]
+    ),
+    // Only the native side's code counts, not the message: the same failure from a bridge before "systemError"
+    // (0.3.36), named by its description's first word, isn't asked again.
+    ["Error", [{ type: "error", code: "Error", message: SYSTEM_MESSAGE }]],
+    ["systemError", [{ type: "delta", text: "Sure, " }, systemFailed]],
+    [
+      "systemError",
+      [systemFailed],
+      { available: false, reason: "modelNotReady", contextSize: 4096 }
+    ]
+  ]
+  for (const [code, events, answer] of cases) {
+    native = new FakeNative()
+    if (answer) native.answer = answer
+    native.replies = [events, REPLY]
+    const chunks = await run(afmText({ native }), { tools: [weather] })
+    assert.equal(
+      (chunks.find((c) => c.type === "RUN_ERROR") as { code?: string })?.code,
+      code,
+      code
+    )
+    assert.equal(native.named("respond").length, 1, code)
+  }
+})
+
+test("notes that fail in the system are gone without: the step replies in a new session", async () => {
+  native = new EditingNative()
+  native.replies = [[systemFailed], REPLY]
+  const chunks = await run(afmText({ native }), { ...high, tools: [weather] })
+  assert.ok(!chunks.some((c) => c.type === "RUN_ERROR"))
+  assert.equal(textIn(chunks), "Hello there")
+  const [notes, reply] = native.named("respond") as Array<Respond>
+  assert.notEqual(reply.sessionId, notes.sessionId)
+})
+
+test("a structured answer that fails in the system is asked once more, in a session of its own; twice, it fails as it came", async () => {
+  native = new EditingNative()
+  native.replies = [[systemFailed], ANSWER]
+  const chunks = await structured(afmText({ native }))
+  assert.deepEqual(answerIn(chunks), { city: "Paris" })
+  const [first, second] = native.named("respond") as Array<
+    Respond & { schema?: unknown }
+  >
+  assert.notEqual(second.sessionId, first.sessionId)
+  assert.deepEqual(second.schema, first.schema)
+
+  native = new EditingNative()
+  native.replies = [[systemFailed], [systemFailed]]
+  const failed = await structured(afmText({ native }))
+  assert.equal(
+    (failed.find((c) => c.type === "RUN_ERROR") as { code?: string }).code,
+    "systemError"
+  )
+  assert.equal(native.named("respond").length, 2)
+})
 const WEATHER_CALL = {
   id: "c1",
   name: "get_weather",

@@ -147,6 +147,14 @@ export type NativeEvent = { sessionId: string; turn: number } & (
        * start of its arguments and their whole length so far (iOS/macOS 27). Not in every host's native side.
        */
       writing?: Array<{ name: string; arguments: string; length: number }>
+      /**
+       * The framework's error as an NSError: its domain and code, and the errors under it, outermost first. With the
+       * code "systemError", an error that is none of the framework's own cases (a failure of the system's model
+       * service, as Apple's generic "LanguageModelError error -1"). Not in every host's native side.
+       */
+      domain?: string
+      errorCode?: number
+      underlying?: Array<{ domain: string; code: number }>
     }
 )
 

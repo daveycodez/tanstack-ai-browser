@@ -29,6 +29,9 @@ import FoundationModels
 ///   each different one once, and the `usage` up to there. Code "cancelled": a response
 ///   stopped by `cancel` or its session's end, with the `usage` of its pass so far (iOS/macOS
 ///   27) and `writing`, the calls it was writing then, if any (see `BridgeSession.cancel`).
+///   Code "systemError": an error that is none of the framework's own cases (see `code`).
+///   Any error from the framework has its `domain` and `errorCode` as an NSError, and
+///   `underlying`, the errors under it (see `underlying`).
 @available(iOS 26.0, macOS 26.0, *)
 public final class AfmBridge: @unchecked Sendable {
     public typealias Emit = @Sendable ([String: Any]) -> Void
@@ -428,7 +431,11 @@ final class BridgeSession: @unchecked Sendable {
         } catch let cut as CutOff {
             end = ["type": "error", "code": "length", "message": "The answer passed maximumResponseTokens (\(cut.cap)) before it was complete"]
         } catch {
-            end = ["type": "error", "code": Self.code(error), "message": String(describing: error)]
+            let failure = error as NSError
+            end = [
+                "type": "error", "code": Self.code(error), "message": String(describing: error),
+                "domain": failure.domain, "errorCode": failure.code, "underlying": Self.underlying(failure)
+            ]
         }
         watch?.cancel()
         if let error = lock.withLock({ repeating }) { end = error }
@@ -726,11 +733,27 @@ final class BridgeSession: @unchecked Sendable {
         return (usage.input.totalTokenCount, usage.input.cachedTokenCount, usage.output.totalTokenCount)
     }
 
-    /// An error's case name (`exceededContextWindowSize`, `guardrailViolation`, …).
+    /// The errors under an error, outermost first, as `{ domain, code }`: its `underlyingErrors` (`NSUnderlyingErrorKey`
+    /// and `NSMultipleUnderlyingErrorsKey`), theirs, and so on, a few levels down.
+    static func underlying(_ error: NSError, depth: Int = 0) -> [[String: Any]] {
+        guard depth < 6 else { return [] }
+        return error.underlyingErrors.flatMap { inner -> [[String: Any]] in
+            let inner = inner as NSError
+            return [["domain": inner.domain, "code": inner.code]] + underlying(inner, depth: depth + 1)
+        }
+    }
+
+    /// An error's case name (`exceededContextWindowSize`, `guardrailViolation`, …), or "systemError".
     static func code(_ error: Error) -> String {
         // An enum error's case: LanguageModelError (iOS/macOS 27) describes itself with its
         // message ("Response may contain sensitive or unsafe content"), not its case.
         if let label = Mirror(reflecting: error).children.first?.label { return label }
+        // An NSError, not one of the framework's cases: a failure of the system underneath it, which the framework
+        // passes on as it is. On an iPhone (iOS 27, December 2026), Apple's generic "LanguageModelError error -1",
+        // over another -1, over ModelManagerServices' ModelManagerError 1041, failed one reply of a test that then
+        // passed 8 times in 8. (Its description begins "Error Domain=", so its code was "Error".) The framework's
+        // own cases bridge to the same domain with their index as the code (`timeout` is LanguageModelError 8).
+        if type(of: error) is NSError.Type { return "systemError" }
         let text = String(describing: error)
         return String(text.prefix { $0 != "(" && $0 != ":" && $0 != " " })
     }
