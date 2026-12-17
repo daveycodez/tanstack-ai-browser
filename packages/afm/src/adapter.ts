@@ -528,6 +528,21 @@ const CONTEXT_FULL: ReadonlySet<string> = new Set([
 const STALL_TIMEOUT = 60_000
 
 /**
+ * Whether a response failed for the system underneath the framework: an error that is none of the framework's own
+ * cases (the bridge's "systemError"), not one it names (a guardrail, the context, the language, a rate limit, a
+ * timeout, its assets). A chat step that has sent nothing yet is then asked once more, of a new session, as for a
+ * full context, while the model still says it can run (see `canRun`), and a structured answer is asked again too.
+ *
+ * In December 2026 DeckGen's reply after its agent had emptied a deck failed on AFM 3 Core (an iPhone, iOS 27), 11
+ * seconds in, with Apple's generic "FoundationModels.LanguageModelError error -1", over another -1, over
+ * ModelManagerServices' ModelManagerError 1041 (undocumented; Apple's forums show others, 1026 and 1019, under the same
+ * -1). The same test then passed 8 times in 8. The codes under it aren't read: Apple documents none of them, and
+ * those that mean the model can't run (1026, "no underlying assets") show in its availability.
+ */
+const systemFailure = (error: { code?: unknown }) =>
+  error.code === "systemError"
+
+/**
  * How long a stalled response's native side is given to say what it was doing once it's stopped, at most the stall's
  * own timeout (see `stopStalled`). The Mac's stopped at once.
  */
@@ -1070,6 +1085,21 @@ export class AfmTextAdapter extends BaseTextAdapter<
     void this.native
       .deleteSession({ sessionId: thread.sessionId })
       .catch(() => undefined)
+  }
+
+  /**
+   * Whether the model still says it can run, under the request's guardrails: a response that failed in the system
+   * (see `systemFailure`) is asked again only then. One whose assets are going, or that isn't ready, fails as it did.
+   */
+  private async canRun(options: TextOptions<AfmTextModelOptions>) {
+    const guardrails = this.guardrailsOf(options)
+    try {
+      return (
+        await this.native.availability(guardrails ? { guardrails } : undefined)
+      ).available
+    } catch {
+      return false
+    }
   }
 
   /**
@@ -1629,14 +1659,15 @@ export class AfmTextAdapter extends BaseTextAdapter<
             draftUsage = ended.usage
             if (ended.type === "done") after = handed(notes)
           } catch (error) {
-            // Notes the guardrails refused, cut off, or that stopped coming (see `STALL_TIMEOUT`; their session
-            // ends below, which stops them): the waiting response gets the results alone, and replies under its own
+            // Notes the guardrails refused, cut off, that stopped coming (see `STALL_TIMEOUT`; their session
+            // ends below, which stops them) or failed in the system (`systemFailure`): the waiting response gets the results alone, and replies under its own
             // guardrails. The tool has run, and its result isn't lost with the notes.
             const code = (error as { code?: unknown }).code
             if (
               code !== "guardrailViolation" &&
               code !== "length" &&
-              !stalled(error)
+              !stalled(error) &&
+              !systemFailure(error as { code?: unknown })
             )
               throw error
           } finally {
@@ -1697,7 +1728,8 @@ export class AfmTextAdapter extends BaseTextAdapter<
                 )
         } catch (error) {
           // Notes the guardrails refused, a schema's answer cut off by the budget, or notes that stopped coming
-          // (see `STALL_TIMEOUT`; the new session ends their response): the step goes on without them, as one
+          // (see `STALL_TIMEOUT`; the new session ends their response) or failed in the system (`systemFailure`):
+          // the step goes on without them, as one
           // without thinking, in a new session that holds the conversation as chat() has it. Asked
           // in the session the notes failed in, the reply to a cut-off schema's answer wrote the schema out as
           // its text (AFM 3 Core Advanced, a Mac: 5 times in 5), and once went on until the context was full.
@@ -1708,7 +1740,8 @@ export class AfmTextAdapter extends BaseTextAdapter<
           if (
             code !== "guardrailViolation" &&
             code !== "length" &&
-            !stalled(error)
+            !stalled(error) &&
+            !systemFailure(error as { code?: unknown })
           )
             throw error
           const left =
@@ -1955,6 +1988,14 @@ export class AfmTextAdapter extends BaseTextAdapter<
         first = undefined
         const repeats = event.type === "error" && event.code === "repeatedCalls"
         const stall = event.type === "error" && event.code === "stalled"
+        // A failure of the system underneath the framework (see `systemFailure`), the first in this step and before
+        // anything was sent, while the model can still run.
+        const failed =
+          event.type === "error" &&
+          !text &&
+          !refilled &&
+          systemFailure(event) &&
+          (await this.canRun(options))
         const recovery = repeats ? recovered(event.calls) : undefined
         if (event.type === "delta") {
           thread.native += event.text
@@ -2119,7 +2160,7 @@ export class AfmTextAdapter extends BaseTextAdapter<
             "required"
           )
         } else if (
-          (repeats || stall || CONTEXT_FULL.has(event.code)) &&
+          (repeats || stall || failed || CONTEXT_FULL.has(event.code)) &&
           !text &&
           !refilled
         ) {
@@ -2135,11 +2176,18 @@ export class AfmTextAdapter extends BaseTextAdapter<
               ? "afm response repeated calls that can't be made, asked again"
               : stall
                 ? "afm response sent nothing, stopped and asked again"
-                : "afm response filled the context, asked again",
+                : failed
+                  ? "afm response failed in the system, asked again"
+                  : "afm response filled the context, asked again",
             {
               code: event.code,
               message: event.message,
               ...(stall && event.usage && { usage: event.usage }),
+              ...(event.domain !== undefined && {
+                domain: event.domain,
+                errorCode: event.errorCode,
+                underlying: event.underlying
+              }),
               source: "afm.chatStream"
             }
           )
@@ -2489,6 +2537,30 @@ export class AfmTextAdapter extends BaseTextAdapter<
         underLabel(whole) !== whole
       ) {
         whole = underLabel(whole)
+        ended = await this.reasked(
+          chatOptions,
+          earlier,
+          whole,
+          schema,
+          left,
+          signal,
+          since
+        )
+      }
+      // An answer that failed in the system (see `systemFailure`) is asked once more, in a session of its own.
+      if (
+        ended.type === "error" &&
+        systemFailure(ended) &&
+        (await this.canRun(chatOptions))
+      ) {
+        chatOptions.logger.warn(
+          "afm answer failed in the system, asked again",
+          {
+            code: ended.code,
+            message: ended.message,
+            source: "afm.structuredOutput"
+          }
+        )
         ended = await this.reasked(
           chatOptions,
           earlier,
