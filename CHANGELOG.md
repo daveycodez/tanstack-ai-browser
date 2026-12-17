@@ -1,3 +1,13 @@
+## 0.3.36 (2026-12-17)
+
+### 🩹 Fixes
+
+- **afm:** a response that sends nothing for a minute is stopped and asked once more ([7491fc8](https://github.com/daveycodez/tanstack-ai-browser/commit/7491fc8))
+
+### ❤️ Thank You
+
+- daveycodez
+
 ## 0.3.35 (2026-12-15)
 
 ### 🩹 Fixes
