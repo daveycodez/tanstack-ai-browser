@@ -113,6 +113,10 @@ class FakeNative implements AfmNative {
   named(name: string) {
     return this.calls.filter(([n]) => n === name).map(([, options]) => options)
   }
+  /** Sends an event now, as the native side would on its own. */
+  emit(event: NativeEvent) {
+    this.listener?.(event)
+  }
 }
 
 let native: FakeNative
@@ -4067,6 +4071,202 @@ class RebuildingNative extends EditingNative {
     rewritesResponses: true
   }
 }
+
+/**
+ * A native side whose responses can send nothing at all, as AFM 3 Core's (an iPhone, iOS 27) at times did for an
+ * agent step that had to call a tool: stopped, a response says what it was doing, as the bridge's `cancel` does.
+ */
+class StallingNative extends EditingNative {
+  override answer: NativeAvailability = {
+    available: true,
+    contextSize: 4096,
+    editsTranscript: true,
+    toolCallingModes: true,
+    rewritesToolOutputs: true,
+    rewritesResponses: true,
+    removesAnsweredPrompts: true
+  }
+  /** What a stopped response says it had written; none sends no "cancelled" error, as a stuck native side. */
+  account: Partial<Extract<Event, { type: "error" }>> | undefined = {
+    usage: { inputTokens: 900, outputTokens: 2140 },
+    writing: [
+      {
+        name: "get_weather",
+        arguments: '{"city": "Paris 999999',
+        length: 5012
+      }
+    ]
+  }
+  private live = new Map<string, number>()
+  override async respond(
+    options: { sessionId: string; turn: number } & Record<string, unknown>
+  ) {
+    this.live.set(options.sessionId, options.turn)
+    await super.respond(options)
+  }
+  override async cancel(options: Record<string, unknown>) {
+    await super.cancel(options)
+    const sessionId = options.sessionId as string
+    if (!this.account || !this.live.has(sessionId)) return
+    const turn = this.live.get(sessionId) as number
+    this.live.delete(sessionId)
+    const event = {
+      type: "error",
+      code: "cancelled",
+      message: "The response was stopped",
+      ...this.account
+    }
+    setTimeout(() => this.emit({ ...event, sessionId, turn } as NativeEvent), 1)
+  }
+}
+
+/** A logger that keeps its warnings. */
+const warnings = () => {
+  const warned: Array<[string, Record<string, unknown>]> = []
+  return {
+    warned,
+    logger: {
+      ...logger,
+      warn: (message: string, meta: Record<string, unknown>) =>
+        warned.push([message, meta])
+    }
+  }
+}
+
+test("a response that sends nothing for stallTimeout is stopped and asked again once, of a new session; what it was doing is in the warning", async () => {
+  const stalling = new StallingNative()
+  // The first response sends nothing at all.
+  stalling.replies = [[], [weatherCall]]
+  const { warned, logger } = warnings()
+  const chunks = await run(afmText({ native: stalling, stallTimeout: 30 }), {
+    tools: [weather],
+    toolChoice: "required",
+    logger
+  })
+  assert.deepEqual(typesOf(chunks), [
+    "RUN_STARTED",
+    "TOOL_CALL_START",
+    "TOOL_CALL_ARGS",
+    "TOOL_CALL_END",
+    "RUN_FINISHED"
+  ])
+  const [first, second] = stalling.named("respond") as Array<Respond>
+  assert.equal(stalling.named("respond").length, 2)
+  assert.notEqual(second.sessionId, first.sessionId)
+  assert.equal(second.prompt, "Weather in Paris?")
+  assert.deepEqual(second.options, first.options)
+  // The stalled response was stopped, and its session ended.
+  assert.deepEqual(
+    stalling.named("cancel").map((o) => o.sessionId),
+    [first.sessionId]
+  )
+  assert.ok(
+    stalling.named("deleteSession").some((o) => o.sessionId === first.sessionId)
+  )
+  const [warning] = warned
+  assert.equal(
+    warning?.[0],
+    "afm response sent nothing, stopped and asked again"
+  )
+  assert.equal(warning?.[1].code, "stalled")
+  assert.equal(
+    warning?.[1].message,
+    'The model sent nothing for 0.03 s, while it wrote 2140 tokens, writing get_weather (5012 characters of arguments so far: {"city": "Paris 999999…)'
+  )
+})
+
+test("a response that sends nothing twice fails as stalled; both are stopped, and a native side that says nothing once stopped doesn't hold the step", async () => {
+  for (const account of [undefined, {}]) {
+    const stalling = new StallingNative()
+    stalling.account = account
+    stalling.replies = [[], []]
+    const chunks = await run(afmText({ native: stalling, stallTimeout: 30 }), {
+      tools: [weather]
+    })
+    const failed = chunks.find((c) => c.type === "RUN_ERROR") as
+      { code?: string; message?: string } | undefined
+    assert.equal(failed?.code, "stalled")
+    assert.equal(
+      failed?.message,
+      "The model sent no text and no tool call, asked twice. The model sent nothing for 0.03 s"
+    )
+    const responds = stalling.named("respond") as Array<Respond>
+    assert.equal(responds.length, 2)
+    // Each response is stopped, and every session ends: the model is free for the next request.
+    const cancelled = stalling.named("cancel").map((o) => o.sessionId)
+    for (const { sessionId } of responds) {
+      assert.ok(cancelled.includes(sessionId))
+      assert.ok(
+        stalling.named("deleteSession").some((o) => o.sessionId === sessionId)
+      )
+    }
+  }
+})
+
+test("a response that stops sending after its first text fails as stalled, and isn't asked again", async () => {
+  const stalling = new StallingNative()
+  stalling.account = {}
+  stalling.replies = [[{ type: "delta", text: "On it." }]]
+  const chunks = await run(afmText({ native: stalling, stallTimeout: 30 }), {
+    tools: [weather]
+  })
+  assert.equal(textIn(chunks), "On it.")
+  assert.equal(
+    (chunks.find((c) => c.type === "RUN_ERROR") as { code?: string }).code,
+    "stalled"
+  )
+  assert.equal(stalling.named("respond").length, 1)
+})
+
+test("notes that stop coming are gone without: the step replies in a new session, as for notes cut off", async () => {
+  const stalling = new StallingNative()
+  stalling.replies = [[NOTES[0] as Event], REPLY]
+  const chunks = await run(afmText({ native: stalling, stallTimeout: 30 }), {
+    ...high,
+    tools: [weather]
+  })
+  assert.ok(!chunks.some((c) => c.type === "RUN_ERROR"))
+  assert.equal(textIn(chunks), "Hello there")
+  const [notes, reply] = stalling.named("respond") as Array<Respond>
+  assert.notEqual(reply.sessionId, notes.sessionId)
+  assert.ok(
+    stalling.named("deleteSession").some((o) => o.sessionId === notes.sessionId)
+  )
+})
+
+test("a structured answer that sends nothing fails as stalled, its session ended", async () => {
+  const stalling = new StallingNative()
+  stalling.replies = [[]]
+  const chunks = await structured(
+    afmText({ native: stalling, stallTimeout: 30 })
+  )
+  assert.equal(
+    (chunks.find((c) => c.type === "RUN_ERROR") as { code?: string }).code,
+    "stalled"
+  )
+  const [respond] = stalling.named("respond") as Array<Respond>
+  assert.ok(
+    stalling
+      .named("deleteSession")
+      .some((o) => o.sessionId === respond?.sessionId)
+  )
+})
+
+test("without a stallTimeout, a response is waited for a minute: one that sends its event after a while still ends", async () => {
+  native.replies = [[]]
+  const adapter = afmText({ native })
+  const step = run(adapter)
+  // Sent late, past the tests' 30 ms: still read.
+  await new Promise((resolve) => setTimeout(resolve, 80))
+  const [respond] = native.named("respond") as Array<Respond>
+  native.emit({
+    type: "done",
+    text: "Late",
+    sessionId: respond?.sessionId as string,
+    turn: respond?.turn as number
+  } as NativeEvent)
+  assert.equal(textIn(await step), "Late")
+})
 const WEATHER_CALL = {
   id: "c1",
   name: "get_weather",

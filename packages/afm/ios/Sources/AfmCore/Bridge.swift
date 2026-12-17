@@ -26,7 +26,9 @@ import FoundationModels
 /// - `{ type: "error", code, message }`. Code "length": a structured answer cut off by
 ///   `maximumResponseTokens` (see `run`). Code "repeatedCalls": a response that made
 ///   the same calls over and over (`maximumRepeatedCalls`, see `endRepeating`), with `calls`,
-///   each different one once, and the `usage` up to there.
+///   each different one once, and the `usage` up to there. Code "cancelled": a response
+///   stopped by `cancel` or its session's end, with the `usage` of its pass so far (iOS/macOS
+///   27) and `writing`, the calls it was writing then, if any (see `BridgeSession.cancel`).
 @available(iOS 26.0, macOS 26.0, *)
 public final class AfmBridge: @unchecked Sendable {
     public typealias Emit = @Sendable ([String: Any]) -> Void
@@ -275,6 +277,10 @@ final class BridgeSession: @unchecked Sendable {
     private var passStart: (input: Int, cached: Int, output: Int)?
     /// The error the response under way was ended with, for repeating its calls (see `endRepeating`).
     private var repeating: [String: Any]?
+    /// How many entries the transcript held when the response under way began: the calls it writes come after them.
+    private var startEntries = 0
+    /// The calls the response under way was writing when it was stopped (see `cancel`).
+    private var writing: [[String: Any]]?
 
     /// Whether the session's own transcript can be changed: iOS/macOS 27, unless it's `fixed`.
     private var inPlace: Bool {
@@ -327,6 +333,8 @@ final class BridgeSession: @unchecked Sendable {
             self.turn = turn
             answered = []
             repeating = nil
+            writing = nil
+            startEntries = session.transcript.count
             task = Task { [self] in await run(prompt, options, schema, includeSchemaInPrompt, maximumRepeatedCalls) }
         }
     }
@@ -411,6 +419,12 @@ final class BridgeSession: @unchecked Sendable {
             end = done
         } catch is CancellationError {
             end = ["type": "error", "code": "cancelled", "message": "The response was stopped"]
+            // What it had done by then, for a caller that stopped it for sending nothing: tokens written (the
+            // framework still counts them once the transcript has lost them), and the calls they went to.
+            lock.withLock {
+                if let pass = passUsage() { end["usage"] = pass.usage }
+                if let writing { end["writing"] = writing }
+            }
         } catch let cut as CutOff {
             end = ["type": "error", "code": "length", "message": "The answer passed maximumResponseTokens (\(cut.cap)) before it was complete"]
         } catch {
@@ -629,10 +643,28 @@ final class BridgeSession: @unchecked Sendable {
         continuation.resume(returning: output)
     }
 
+    /// Stops the response under way. The calls it was writing are kept for its `cancelled` error first: once it's
+    /// stopped, the framework takes the pass out of the transcript (macOS 27.2: back to the instructions at once,
+    /// where its tokens stay counted).
     func cancel() {
-        let task = lock.withLock { self.task }
+        let task = lock.withLock { () -> Task<Void, Never>? in
+            if self.task != nil, writing == nil { writing = callsBeingWritten() }
+            return self.task
+        }
         task?.cancel()
         failWaiting(CancellationError())
+    }
+
+    /// The tool calls of the batch the response under way is writing, from the transcript, which holds it as it's
+    /// written (iOS/macOS 27): each one's name, the start of its arguments and their length so far. Nil if it's
+    /// writing none. Called holding the lock.
+    private func callsBeingWritten() -> [[String: Any]]? {
+        let entries = Array(session.transcript)
+        guard entries.count > startEntries, case .toolCalls(let batch) = entries.last else { return nil }
+        return batch.map { call in
+            let arguments = call.arguments.jsonString
+            return ["name": call.toolName, "arguments": String(arguments.prefix(200)), "length": arguments.count]
+        }
     }
 
     private func failWaiting(_ error: Error) {
