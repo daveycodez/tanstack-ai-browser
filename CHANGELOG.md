@@ -1,3 +1,13 @@
+## 0.3.37 (2026-12-17)
+
+### 🩹 Fixes
+
+- **afm:** a response that fails with an error the framework doesn't name is asked once more ([ae23adb](https://github.com/daveycodez/tanstack-ai-browser/commit/ae23adb))
+
+### ❤️ Thank You
+
+- daveycodez
+
 ## 0.3.36 (2026-12-17)
 
 ### 🩹 Fixes
