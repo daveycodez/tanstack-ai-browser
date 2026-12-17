@@ -859,73 +859,81 @@ export class AfmTextAdapter extends BaseTextAdapter<
     const retexts = typeof this.native.rewriteResponse === "function"
     return (this.abilities ??=
       trims || rewrites || retexts
-        ? this.native
-            .availability(
+        ? this.asked(
+            this.native.availability(
               this.guardrails ? { guardrails: this.guardrails } : undefined
-            )
-            .then(
-              (answer) => {
-                const sets =
-                  retexts &&
-                  answer.editsTranscript === true &&
-                  answer.rewritesResponses === true
-                return {
-                  edits: trims && answer.editsTranscript === true,
-                  restores: rewrites && answer.rewritesToolOutputs === true,
-                  retexts: sets,
-                  removes: sets && answer.removesAnsweredPrompts === true
-                }
-              },
-              () => NONE
-            )
+            ),
+            () => (this.abilities = undefined)
+          ).then(
+            (answer) => {
+              const sets =
+                retexts &&
+                answer.editsTranscript === true &&
+                answer.rewritesResponses === true
+              return {
+                edits: trims && answer.editsTranscript === true,
+                restores: rewrites && answer.rewritesToolOutputs === true,
+                retexts: sets,
+                removes: sets && answer.removesAnsweredPrompts === true
+              }
+            },
+            (error: unknown) => {
+              if (stalled(error)) throw error
+              return NONE
+            }
+          )
         : Promise.resolve(NONE))
   }
 
   /** The framework's tool-calling modes here, asked once (a step that sets none needs neither answer). */
   private toolCallingModes() {
-    return (this.modes ??= this.native
-      .availability(
+    return (this.modes ??= this.asked(
+      this.native.availability(
         this.guardrails ? { guardrails: this.guardrails } : undefined
-      )
-      .then(
-        (answer) => ({
-          // A native side older than `toolCallingModes` sets the mode from iOS/macOS 27, which `editsTranscript` says.
-          forces:
-            answer.toolCallingModes === true || answer.editsTranscript === true,
-          switches: answer.toolCallingModes === true
-        }),
-        () => ({ forces: false, switches: false })
-      ))
+      ),
+      () => (this.modes = undefined)
+    ).then(
+      (answer) => ({
+        // A native side older than `toolCallingModes` sets the mode from iOS/macOS 27, which `editsTranscript` says.
+        forces:
+          answer.toolCallingModes === true || answer.editsTranscript === true,
+        switches: answer.toolCallingModes === true
+      }),
+      (error: unknown) => {
+        if (stalled(error)) throw error
+        return { forces: false, switches: false }
+      }
+    ))
   }
 
   /** Whether the framework holds the model to calling a tool ("required"): iOS/macOS 27. */
-  private async forcesCalls() {
-    return (await this.toolCallingModes()).forces
+  private async forcesCalls(signal: AbortSignal | undefined) {
+    return (await this.within(this.toolCallingModes(), signal)).forces
   }
 
   /** Whether a response waiting for tool results can go on in another tool-calling mode (`submitToolResult`). */
-  private async switchesModes() {
-    return (await this.toolCallingModes()).switches
+  private async switchesModes(signal: AbortSignal | undefined) {
+    return (await this.within(this.toolCallingModes(), signal)).switches
   }
 
   /** Whether the native side takes entries back out of a session's own conversation (iOS/macOS 27). */
-  private async editsTranscript() {
-    return (await this.able()).edits
+  private async editsTranscript(signal: AbortSignal | undefined) {
+    return (await this.within(this.able(), signal)).edits
   }
 
   /** Whether `rewriteTurn` puts a tool's output back in its result's place (`outputs`). */
-  private async restoresToolOutputs() {
-    return (await this.able()).restores
+  private async restoresToolOutputs(signal: AbortSignal | undefined) {
+    return (await this.within(this.able(), signal)).restores
   }
 
   /** Whether `rewriteResponse` sets a session's last response (iOS/macOS 27). */
-  private async rewritesResponses() {
-    return (await this.able()).retexts
+  private async rewritesResponses(signal: AbortSignal | undefined) {
+    return (await this.within(this.able(), signal)).retexts
   }
 
   /** Whether `rewriteResponse` also takes out the prompt that response answered. */
-  private async removesAnsweredPrompts() {
-    return (await this.able()).removes
+  private async removesAnsweredPrompts(signal: AbortSignal | undefined) {
+    return (await this.within(this.able(), signal)).removes
   }
   private readonly includeSchemaInPrompt: boolean | undefined
 
@@ -1063,12 +1071,27 @@ export class AfmTextAdapter extends BaseTextAdapter<
   }
 
   /** Routes the native events to their thread's response. Listens once, until `destroy()`. */
-  private listen() {
-    this.listening ??= this.native.addListener("event", (event) => {
-      const thread = this.queues.get(event.sessionId)
-      if (thread && event.turn === thread.turn) thread.queue?.push(event)
+  private listen(signal: AbortSignal | undefined) {
+    this.listening ??= this.asked(
+      this.native.addListener("event", (event) => {
+        const thread = this.queues.get(event.sessionId)
+        if (thread && event.turn === thread.turn) thread.queue?.push(event)
+      }),
+      () => (this.listening = undefined)
+    )
+    return this.within(this.listening, signal)
+  }
+
+  /**
+   * A native answer the adapter keeps for every request (what the native side can do, its listener): given
+   * `stallTimeout`, after which it fails as "stalled" and `forget` drops it, so the next request asks again rather
+   * than wait on one that never comes.
+   */
+  private asked<T>(promise: Promise<T>, forget: () => void): Promise<T> {
+    return this.within(promise, undefined).catch((error: unknown) => {
+      if (stalled(error)) forget()
+      throw error
     })
-    return this.listening
   }
 
   /** Ends a session. A response still streaming from it ends with an error. */
@@ -1233,31 +1256,42 @@ export class AfmTextAdapter extends BaseTextAdapter<
     const since = this.destroyed
     // Before iOS/macOS 27, a tool that takes no arguments gets a key (see `keyedParameters`).
     const keys =
-      tools.some(takesNoArguments) && !(await this.forcesCalls())
+      tools.some(takesNoArguments) &&
+      !(await this.forcesCalls(signalOf(options)))
         ? new Set(tools.filter(takesNoArguments).map((tool) => tool.name))
         : undefined
     if (keys) thread.keyed = keys
     // A request stopped, or an adapter destroyed, while the native side was asked what it can do makes no session.
     signalOf(options)?.throwIfAborted()
     this.alive(since)
-    await this.within(
-      this.native.createSession({
-        sessionId: thread.sessionId,
-        ...(instructions && { instructions }),
-        tools: tools.map((tool) => ({
-          name: tool.name,
-          description: tool.description ?? "",
-          parameters: keys?.has(tool.name)
-            ? keyedParameters(tool)
-            : parametersOf(tool)
-        })),
-        messages,
-        ...(this.guardrailsOf(options) && {
-          guardrails: this.guardrailsOf(options)
-        })
-      }),
-      signalOf(options)
-    )
+    const creating = this.native.createSession({
+      sessionId: thread.sessionId,
+      ...(instructions && { instructions }),
+      tools: tools.map((tool) => ({
+        name: tool.name,
+        description: tool.description ?? "",
+        parameters: keys?.has(tool.name)
+          ? keyedParameters(tool)
+          : parametersOf(tool)
+      })),
+      messages,
+      ...(this.guardrailsOf(options) && {
+        guardrails: this.guardrailsOf(options)
+      })
+    })
+    try {
+      await this.within(creating, signalOf(options))
+    } catch (error) {
+      // Given up on (`stallTimeout`, or the request stopped), a session the native side makes later is ended then.
+      void creating.then(
+        () =>
+          this.native
+            .deleteSession({ sessionId: thread.sessionId })
+            .catch(() => undefined),
+        () => undefined
+      )
+      throw error
+    }
     // A session made while `destroy()` ran isn't one it ended: it ends here.
     if (this.destroyed !== since) {
       void this.native
@@ -1290,7 +1324,7 @@ export class AfmTextAdapter extends BaseTextAdapter<
       options.messages.some(
         (m) => m.role === "tool" || (m.toolCalls?.length ?? 0) > 0
       ) &&
-      !(await this.forcesCalls())
+      !(await this.forcesCalls(signalOf(options)))
         ? withToolsAsText(options.messages)
         : options.messages
     const last = messages.at(-1)
@@ -1329,7 +1363,7 @@ export class AfmTextAdapter extends BaseTextAdapter<
     thread.sessionId = fresh.sessionId
     thread.turn = 0
     thread.native = ""
-    return askOf(options, prompt, await this.editsTranscript())
+    return askOf(options, prompt, await this.editsTranscript(signalOf(options)))
   }
 
   /**
@@ -1342,7 +1376,7 @@ export class AfmTextAdapter extends BaseTextAdapter<
     active: Active
   ) {
     const key = keyOf(options)
-    await this.listen()
+    await this.listen(signalOf(options))
     const retain = options.promptCache?.retention !== "none"
     const tools = offeredTools(options)
     const { temperature, maximumResponseTokens } = options.modelOptions ?? {}
@@ -1355,7 +1389,8 @@ export class AfmTextAdapter extends BaseTextAdapter<
       // auto: `submitToolResult`'s `toolCallingMode`). A native side that can't change it keeps the mode the
       // response started with, and a step with another mode starts a new session: resumed, a response started
       // under "required" calls a tool again after every result, and never answers.
-      toolCallingModeOf(options) && !(await this.switchesModes())
+      toolCallingModeOf(options) &&
+      !(await this.switchesModes(signalOf(options)))
         ? toolCallingModeOf(options)
         : undefined,
       // A session's guardrails are its model's: other guardrails, another session.
@@ -1498,7 +1533,7 @@ export class AfmTextAdapter extends BaseTextAdapter<
         const call =
           !schema &&
           toolCallingMode === "required" &&
-          !(await this.forcesCalls())
+          !(await this.forcesCalls(signalOf(options)))
             ? callSchema(offeredTools(options))
             : undefined
         // A request stopped while its session was set up (a forced call asked again opens a new one) starts no response.
@@ -1642,7 +1677,9 @@ export class AfmTextAdapter extends BaseTextAdapter<
       // Which OS's wording the notes get (see reasoning.ts): iOS/macOS 27's, where the session's own
       // conversation can be changed, or the one before it. On both the notes stay in the session for the reply,
       // as its own turn, and the turn's clean-up takes them out once it's done.
-      const takes = thinking ? await this.editsTranscript() : false
+      const takes = thinking
+        ? await this.editsTranscript(signalOf(options))
+        : false
       let drafted: Drafted | undefined
       let message: string | undefined
       // Notes that used the cap up leave no reply. Their session holds the draft's prompt and the notes, and no
@@ -1736,7 +1773,7 @@ export class AfmTextAdapter extends BaseTextAdapter<
             this.close(side)
           }
         }
-        const switches = await this.switchesModes()
+        const switches = await this.switchesModes(signalOf(options))
         for (const [index, result] of step.results.entries()) {
           const callId = result.toolCallId as string
           const output = contentText(result.content)
@@ -1759,7 +1796,11 @@ export class AfmTextAdapter extends BaseTextAdapter<
         }
       } else if (!thinking) {
         await respond(
-          askOf(options, step.prompt, await this.editsTranscript()),
+          askOf(
+            options,
+            step.prompt,
+            await this.editsTranscript(signalOf(options))
+          ),
           max,
           toolCallingModeOf(options)
         )
@@ -1857,7 +1898,7 @@ export class AfmTextAdapter extends BaseTextAdapter<
           takes &&
           message !== undefined &&
           this.native.rewriteResponse &&
-          (await this.rewritesResponses())
+          (await this.rewritesResponses(signalOf(options)))
         ) {
           await this.native.rewriteResponse({
             sessionId: thread.sessionId,
@@ -1865,7 +1906,10 @@ export class AfmTextAdapter extends BaseTextAdapter<
           })
           // A native side that left the notes' prompt in (older than this adapter) has the message twice, as
           // before, and both prompts are the turn's to take out.
-          if (thread.thought && (await this.removesAnsweredPrompts())) {
+          if (
+            thread.thought &&
+            (await this.removesAnsweredPrompts(signalOf(options)))
+          ) {
             thread.thought.prompts -= 1
             thread.thought.notes = 1
           }
@@ -2169,7 +2213,8 @@ export class AfmTextAdapter extends BaseTextAdapter<
           // they stay, and the turn stays cached.)
           if (this.trimThinking && step.kept && (prompts > 0 || handedSome)) {
             const rewritten =
-              (!handedSome || (await this.restoresToolOutputs())) &&
+              (!handedSome ||
+                (await this.restoresToolOutputs(signalOf(options)))) &&
               (await this.native
                 .rewriteTurn?.({
                   sessionId: thread.sessionId,
@@ -2431,7 +2476,7 @@ export class AfmTextAdapter extends BaseTextAdapter<
     const signal = signalOf(chatOptions)
     signal?.throwIfAborted()
     this.alive(since)
-    await this.listen()
+    await this.listen(signalOf(chatOptions))
     const model = this.model
     // A structured answer's session offers no tools.
     const { history: earlier, prompt: message } = await this.conversationOf(
@@ -2491,7 +2536,7 @@ export class AfmTextAdapter extends BaseTextAdapter<
       // Notes that failed in the system (see `systemFailure`): the answer is asked for without them.
       let notesFailed = false
       if (thinking && message) {
-        const takes = await this.editsTranscript()
+        const takes = await this.editsTranscript(signalOf(chatOptions))
         const reasoningId = nextId("reasoning")
         // The budget caps the notes; `maximumResponseTokens` covers the notes and the answer together.
         const draftTokens =

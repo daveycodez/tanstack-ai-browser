@@ -7713,3 +7713,92 @@ test("a structured answer's notes that fail in the system are gone without: the 
   const failed = await structured(afmText({ native }), high)
   assert.ok(failed.some((c) => c.type === "RUN_ERROR"))
 })
+
+/** A native side whose capability answer or listener never comes, or comes only once `release` is called. */
+class StartingNative extends EditingNative {
+  constructor(private readonly hangs: "availability" | "addListener") {
+    super()
+  }
+  private releases: Array<() => void> = []
+  /** Lets every held answer come: later requests' too. */
+  release() {
+    this.held = false
+    for (const go of this.releases.splice(0)) go()
+  }
+  private held = true
+  private hold<T>(answer: () => Promise<T>): Promise<T> {
+    if (!this.held) return answer()
+    return new Promise<void>((go) => this.releases.push(go)).then(answer)
+  }
+  override async availability(options?: Record<string, unknown>) {
+    if (this.hangs === "availability")
+      return this.hold(() => super.availability(options))
+    return super.availability(options)
+  }
+  override async addListener(
+    name: "event",
+    listener: (event: NativeEvent) => void
+  ) {
+    if (this.hangs === "addListener")
+      return this.hold(() => super.addListener(name, listener))
+    return super.addListener(name, listener)
+  }
+}
+
+test("a native side that never says what it can do, or never takes the listener, doesn't hold a request past stallTimeout or an abort; the next request asks again", async () => {
+  for (const hangs of ["availability", "addListener"] as const) {
+    const starting = new StartingNative(hangs)
+    starting.replies = [REPLY]
+    const adapter = afmText({ native: starting, stallTimeout: 30 })
+    let at = Date.now()
+    const first = await run(adapter, { tools: [weather] })
+    assert.ok(Date.now() - at < 1_000, hangs)
+    assert.equal(
+      (first.find((c) => c.type === "RUN_ERROR") as { code?: string })?.code,
+      "stalled",
+      hangs
+    )
+    // Aborted, with no stallTimeout to end the wait.
+    const stopped = new StartingNative(hangs)
+    const abortController = new AbortController()
+    setTimeout(() => abortController.abort(), 40)
+    at = Date.now()
+    const aborted = await run(afmText({ native: stopped, stallTimeout: 0 }), {
+      tools: [weather],
+      abortController
+    })
+    assert.ok(Date.now() - at < 1_000, `${hangs}, aborted`)
+    assert.ok(aborted.some((c) => c.type === "RUN_ERROR"))
+    // The native side answers now: the next request isn't held by the answer that never came.
+    starting.release()
+    const next = await run(adapter, { tools: [weather] })
+    assert.ok(!next.some((c) => c.type === "RUN_ERROR"), hangs)
+    assert.equal(textIn(next), "Hello there")
+  }
+})
+
+test("a session the native side makes after its wait gave up, at stallTimeout or an abort, is ended", async () => {
+  for (const stop of ["timeout", "abort"] as const) {
+    const late = new (class extends EditingNative {
+      override async createSession(options: Record<string, unknown>) {
+        await new Promise((resolve) => setTimeout(resolve, 100))
+        await super.createSession(options)
+      }
+    })()
+    const abortController = new AbortController()
+    if (stop === "abort") setTimeout(() => abortController.abort(), 10)
+    const chunks = await run(
+      afmText({ native: late, stallTimeout: stop === "timeout" ? 30 : 0 }),
+      { tools: [weather], abortController }
+    )
+    assert.ok(
+      chunks.some((c) => c.type === "RUN_ERROR"),
+      stop
+    )
+    await new Promise((resolve) => setTimeout(resolve, 150))
+    const made = late.named("createSession").map((o) => o.sessionId)
+    const ended = late.named("deleteSession").map((o) => o.sessionId)
+    assert.equal(made.length, 1, stop)
+    assert.ok(ended.includes(made[0]), stop)
+  }
+})
