@@ -7879,3 +7879,35 @@ test("a listener that times out while destroy() runs and the adapter is used aga
   await adapter.destroy()
   assert.equal(late.listeners, 0)
 })
+
+test("a listener that forwards events before its registration resolves forwards none once destroy() begins: the reused adapter's events come once", async () => {
+  /** The first listener gets events at once, its registration resolving only later. */
+  const early = new (class extends EditingNative {
+    private first = true
+    override async addListener(
+      name: "event",
+      listener: (event: NativeEvent) => void
+    ) {
+      const handle = super.addListener(name, listener)
+      if (this.first) {
+        this.first = false
+        await new Promise((resolve) => setTimeout(resolve, 60))
+      }
+      return handle
+    }
+  })()
+  const adapter = afmText({ native: early, stallTimeout: 0 })
+  early.replies = [REPLY, REPLY, REPLY]
+  const first = run(adapter)
+  await new Promise((resolve) => setTimeout(resolve, 5))
+  const destroyed = adapter.destroy()
+  const second = await run(adapter)
+  assert.equal(textIn(second), "Hello there")
+  await destroyed
+  await first
+  const third = await run(adapter)
+  assert.equal(textIn(third), "Hello there")
+  assert.equal(early.listeners, 1)
+  await adapter.destroy()
+  assert.equal(early.listeners, 0)
+})

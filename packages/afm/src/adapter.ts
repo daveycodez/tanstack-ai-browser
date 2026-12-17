@@ -1086,9 +1086,12 @@ export class AfmTextAdapter extends BaseTextAdapter<
     if (!this.listening) {
       // Given up on (`stallTimeout`), a registration forwards nothing from then on, and one the native side makes
       // later is removed then: the next request's own listener is the only one, and no event comes twice.
+      // Nor once `destroy()` begins: a native side may forward events before the registration resolves, and the
+      // adapter used again registers its own.
       let live = true
+      const since = this.destroyed
       const registering = this.native.addListener("event", (event) => {
-        if (!live) return
+        if (!live || this.destroyed !== since) return
         const thread = this.queues.get(event.sessionId)
         if (thread && event.turn === thread.turn) thread.queue?.push(event)
       })
