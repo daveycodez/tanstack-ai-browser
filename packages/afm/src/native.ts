@@ -140,7 +140,13 @@ export type NativeEvent = { sessionId: string; turn: number } & (
       message: string
       /** With the code "repeatedCalls": each different call of the batch once, in the order first made, and its tokens. */
       calls?: Array<{ id: string; name: string; arguments: string }>
+      /** With "repeatedCalls", its tokens; with "cancelled", the tokens its pass had written when it was stopped. */
       usage?: NativeUsage
+      /**
+       * With the code "cancelled": the tool calls the response was writing when it was stopped, each one's name, the
+       * start of its arguments and their whole length so far (iOS/macOS 27). Not in every host's native side.
+       */
+      writing?: Array<{ name: string; arguments: string; length: number }>
     }
 )
 

@@ -117,6 +117,13 @@ export type AfmConfig = {
    * in; a whole turn took about 4 seconds either way). False leaves them in.
    */
   trimThinking?: boolean
+  /**
+   * How long, in milliseconds, a response may go without sending anything before it's stopped (see
+   * `STALL_TIMEOUT`): 60,000 by default. A chat step that has sent nothing yet is then asked once more, in a new
+   * session; otherwise the request fails with the code "stalled". Tool calls and structured answers come once
+   * they're whole, so this should be longer than the model takes to write the longest one expected. 0 turns it off.
+   */
+  stallTimeout?: number
 }
 
 /** Per-call `modelOptions`: the response's sampling and length, and the guardrails. */
@@ -143,10 +150,22 @@ type MetadataByModality = {
   document: unknown
 }
 
+/** The error `EventQueue.next` throws when nothing came in time (see `STALL_TIMEOUT`). */
+const stallError = (timeout: number) =>
+  Object.assign(new Error(`The model sent nothing for ${timeout / 1000} s`), {
+    code: "stalled"
+  })
+
+const stalled = (error: unknown) =>
+  (error as { code?: unknown } | undefined)?.code === "stalled"
+
 /** Events of one native response, as they come. */
 class EventQueue {
   private readonly events: Array<NativeEvent> = []
   private wake: (() => void) | undefined
+
+  /** `timeout`: how long `next` waits for an event before it throws `stallError` (0: as long as it takes). */
+  constructor(private readonly timeout = 0) {}
 
   push(event: NativeEvent) {
     this.events.push(event)
@@ -154,18 +173,35 @@ class EventQueue {
     this.wake = undefined
   }
 
-  async next(signal: AbortSignal | undefined): Promise<NativeEvent> {
+  async next(
+    signal: AbortSignal | undefined,
+    timeout = this.timeout
+  ): Promise<NativeEvent> {
     // Stopped: not even an event already here (a buffered done) goes out.
     signal?.throwIfAborted()
+    const until = timeout > 0 ? Date.now() + timeout : Infinity
     while (this.events.length === 0) {
       signal?.throwIfAborted()
+      const left = until - Date.now()
+      if (left <= 0) throw stallError(timeout)
       await new Promise<void>((resolve, reject) => {
-        const abort = () =>
+        let timer: ReturnType<typeof setTimeout> | undefined
+        const abort = () => {
+          clearTimeout(timer)
           reject(signal?.reason ?? new DOMException("Aborted", "AbortError"))
+        }
         this.wake = () => {
+          clearTimeout(timer)
           signal?.removeEventListener("abort", abort)
           resolve()
         }
+        // Woken without an event: the loop finds the time up.
+        if (left !== Infinity)
+          timer = setTimeout(() => {
+            const wake = this.wake
+            this.wake = undefined
+            wake?.()
+          }, left)
         signal?.addEventListener("abort", abort, { once: true })
       })
     }
@@ -472,6 +508,31 @@ const CONTEXT_FULL: ReadonlySet<string> = new Set([
   "exceededContextWindowSize"
 ])
 
+/**
+ * How long a response may send nothing before it's stopped, by default (`AfmConfig.stallTimeout`). A chat step that
+ * has sent nothing yet is asked once more, of a new session, as for a full context; otherwise it fails as "stalled".
+ *
+ * In December 2026 an app's agent step that had to call its one tool (DeckGen's `addCardsByDescription`, for "add a
+ * red creature with 20 power that costs one mana", `toolChoice: "required"`) at times sent nothing at all, about 1
+ * run in 5 to 10 on AFM 3 Core (an iPhone, iOS 27): no text, call or error for over 300 seconds. Calls come once
+ * they're whole, so a call the model never ends is silent until the context is full, minutes later (see
+ * `REPEATED_CALLS`, `NOTES_TOKENS`), and `maximumRepeatedCalls` only ends a batch of repeated calls, not one call
+ * whose arguments run on: guided generation doesn't bound an integer's digits (AFM 3 Core Advanced on a Mac took
+ * "add 99999999999999999999999999999999999999999999999999 red creatures" as `"quantity": 1e+50`, 4 times in 6), nor a
+ * string's length. A response that stops making progress at all is silent for good.
+ *
+ * Stopped (the session ended), the Mac's response stopped writing at once, and a new session's first token came 0.37 s
+ * later. The same Mac wrote one call of 2,322 characters of arguments (521 tokens) in 11.6 s: a minute is more than
+ * a call or a structured answer takes, and much less than a full context.
+ */
+const STALL_TIMEOUT = 60_000
+
+/**
+ * How long a stalled response's native side is given to say what it was doing once it's stopped, at most the stall's
+ * own timeout (see `stopStalled`). The Mac's stopped at once.
+ */
+const STALL_ACCOUNT_WAIT = 2_000
+
 /** A step under way in a thread, from before its RUN_STARTED (see the adapter's `active`). */
 type Active = { released: boolean; thread?: Thread }
 
@@ -756,9 +817,12 @@ export class AfmTextAdapter extends BaseTextAdapter<
     this.sampling = config.sampling
     this.includeSchemaInPrompt = config.includeSchemaInPrompt
     this.trimThinking = config.trimThinking ?? true
+    this.stallTimeout = config.stallTimeout ?? STALL_TIMEOUT
   }
 
   private readonly trimThinking: boolean
+  /** See `AfmConfig.stallTimeout`. */
+  private readonly stallTimeout: number
 
   private readonly sampling: AfmSampling | undefined
   private abilities:
@@ -1006,6 +1070,50 @@ export class AfmTextAdapter extends BaseTextAdapter<
     void this.native
       .deleteSession({ sessionId: thread.sessionId })
       .catch(() => undefined)
+  }
+
+  /**
+   * Stops a thread's response that sent nothing for `stallTimeout` (see `STALL_TIMEOUT`), and reads what it was doing
+   * from its native side's "cancelled" error, given `STALL_ACCOUNT_WAIT` to come (a native side that's stuck may never
+   * send it): the tokens it wrote and the calls they went to. The error the step goes on with, as an event.
+   */
+  private async stopStalled(
+    thread: Thread,
+    queue: EventQueue,
+    signal: AbortSignal | undefined
+  ): Promise<Extract<NativeEvent, { type: "error" }>> {
+    await this.native
+      .cancel({ sessionId: thread.sessionId })
+      .catch(() => undefined)
+    let account: Extract<NativeEvent, { type: "error" }> | undefined
+    const until = Date.now() + Math.min(STALL_ACCOUNT_WAIT, this.stallTimeout)
+    try {
+      while (!account) {
+        const event = await queue.next(signal, Math.max(1, until - Date.now()))
+        if (event.type === "error") account = event
+      }
+    } catch (error) {
+      if (!stalled(error)) throw error
+    }
+    const tokens = account?.usage?.outputTokens
+    const writing = account?.writing ?? []
+    const message = [
+      stallError(this.stallTimeout).message,
+      ...(tokens ? [`while it wrote ${tokens} tokens`] : []),
+      ...writing.map(
+        (call) =>
+          `writing ${call.name} (${call.length} characters of arguments so far: ${call.arguments}${call.arguments.length < call.length ? "…" : ""})`
+      )
+    ].join(", ")
+    return {
+      type: "error",
+      code: "stalled",
+      message,
+      sessionId: thread.sessionId,
+      turn: thread.turn,
+      ...(account?.usage && { usage: account.usage }),
+      ...(account?.writing && { writing: account.writing })
+    }
   }
 
   /**
@@ -1313,7 +1421,7 @@ export class AfmTextAdapter extends BaseTextAdapter<
         thread.tokens = tokens
         schema ??= call
         this.alive(since)
-        const queue = new EventQueue()
+        const queue = new EventQueue(this.stallTimeout)
         thread.turn += 1
         thread.native = ""
         thread.queue = queue
@@ -1493,7 +1601,7 @@ export class AfmTextAdapter extends BaseTextAdapter<
           )
           try {
             this.alive(since)
-            const queue = new EventQueue()
+            const queue = new EventQueue(this.stallTimeout)
             side.turn = 1
             side.queue = queue
             this.queues.set(side.sessionId, side)
@@ -1521,10 +1629,16 @@ export class AfmTextAdapter extends BaseTextAdapter<
             draftUsage = ended.usage
             if (ended.type === "done") after = handed(notes)
           } catch (error) {
-            // Notes the guardrails refused, or cut off: the waiting response gets the results alone, and replies
-            // under its own guardrails. The tool has run, and its result isn't lost with the notes.
+            // Notes the guardrails refused, cut off, or that stopped coming (see `STALL_TIMEOUT`; their session
+            // ends below, which stops them): the waiting response gets the results alone, and replies under its own
+            // guardrails. The tool has run, and its result isn't lost with the notes.
             const code = (error as { code?: unknown }).code
-            if (code !== "guardrailViolation" && code !== "length") throw error
+            if (
+              code !== "guardrailViolation" &&
+              code !== "length" &&
+              !stalled(error)
+            )
+              throw error
           } finally {
             this.close(side)
           }
@@ -1582,15 +1696,21 @@ export class AfmTextAdapter extends BaseTextAdapter<
                   )
                 )
         } catch (error) {
-          // Notes the guardrails refused, or a schema's answer cut off by the budget: the step goes on without
-          // them, as one without thinking, in a new session that holds the conversation as chat() has it. Asked
+          // Notes the guardrails refused, a schema's answer cut off by the budget, or notes that stopped coming
+          // (see `STALL_TIMEOUT`; the new session ends their response): the step goes on without them, as one
+          // without thinking, in a new session that holds the conversation as chat() has it. Asked
           // in the session the notes failed in, the reply to a cut-off schema's answer wrote the schema out as
           // its text (AFM 3 Core Advanced, a Mac: 5 times in 5), and once went on until the context was full.
           //
           // A cut-off answer used its cap, which counts against `maximumResponseTokens` like any notes. (The
           // error carries no token counts, and a refusal's are counted as none.)
           const code = (error as { code?: unknown }).code
-          if (code !== "guardrailViolation" && code !== "length") throw error
+          if (
+            code !== "guardrailViolation" &&
+            code !== "length" &&
+            !stalled(error)
+          )
+            throw error
           const left =
             max === undefined
               ? undefined
@@ -1818,13 +1938,23 @@ export class AfmTextAdapter extends BaseTextAdapter<
       let queue = thread.queue as EventQueue
       // Forced calls (see `callSchema`) asked again after the framework failed to decode one.
       let reasked = 0
-      // Whether a response that filled the context (see `CONTEXT_FULL`), or repeated calls that can't be made, was
-      // asked again.
+      // Whether a response that filled the context (see `CONTEXT_FULL`), sent nothing (`STALL_TIMEOUT`), or repeated
+      // calls that can't be made, was asked again.
       let refilled = false
       for (;;) {
-        const event: NativeEvent = first ?? (await queue.next(signal))
+        let next: NativeEvent
+        try {
+          next = first ?? (await queue.next(signal))
+        } catch (error) {
+          // Nothing for `stallTimeout` (see `STALL_TIMEOUT`): the response is stopped, and the step goes on as for an
+          // error of its own.
+          if (!stalled(error)) throw error
+          next = await this.stopStalled(thread, queue, signal)
+        }
+        const event = next
         first = undefined
         const repeats = event.type === "error" && event.code === "repeatedCalls"
+        const stall = event.type === "error" && event.code === "stalled"
         const recovery = repeats ? recovered(event.calls) : undefined
         if (event.type === "delta") {
           thread.native += event.text
@@ -1989,7 +2119,7 @@ export class AfmTextAdapter extends BaseTextAdapter<
             "required"
           )
         } else if (
-          (repeats || CONTEXT_FULL.has(event.code)) &&
+          (repeats || stall || CONTEXT_FULL.has(event.code)) &&
           !text &&
           !refilled
         ) {
@@ -2003,10 +2133,13 @@ export class AfmTextAdapter extends BaseTextAdapter<
           options.logger.warn(
             repeats
               ? "afm response repeated calls that can't be made, asked again"
-              : "afm response filled the context, asked again",
+              : stall
+                ? "afm response sent nothing, stopped and asked again"
+                : "afm response filled the context, asked again",
             {
               code: event.code,
               message: event.message,
+              ...(stall && event.usage && { usage: event.usage }),
               source: "afm.chatStream"
             }
           )
@@ -2024,7 +2157,7 @@ export class AfmTextAdapter extends BaseTextAdapter<
         } else {
           const message = repeats
             ? `${event.message}. None was made: they couldn't be checked as a whole.`
-            : CONTEXT_FULL.has(event.code) && !text && refilled
+            : (stall || CONTEXT_FULL.has(event.code)) && !text && refilled
               ? `The model sent no text and no tool call, asked twice. ${event.message}`
               : event.message
           throw Object.assign(new Error(message), { code: event.code })
@@ -2211,7 +2344,7 @@ export class AfmTextAdapter extends BaseTextAdapter<
         // A request stopped while its session was set up starts no response.
         signal?.throwIfAborted()
         this.alive(since)
-        const queue = new EventQueue()
+        const queue = new EventQueue(this.stallTimeout)
         thread.turn += 1
         thread.queue = queue
         this.queues.set(thread.sessionId, thread)
@@ -2428,7 +2561,7 @@ export class AfmTextAdapter extends BaseTextAdapter<
     const thread = await this.open(chatOptions, [], "", earlier)
     try {
       this.alive(since)
-      const queue = new EventQueue()
+      const queue = new EventQueue(this.stallTimeout)
       thread.turn = 1
       thread.queue = queue
       this.queues.set(thread.sessionId, thread)
@@ -2481,7 +2614,7 @@ export class AfmTextAdapter extends BaseTextAdapter<
       const thread = await this.open(chatOptions, [], "", earlier)
       try {
         this.alive(since)
-        const queue = new EventQueue()
+        const queue = new EventQueue(this.stallTimeout)
         thread.turn = 1
         thread.queue = queue
         this.queues.set(thread.sessionId, thread)
