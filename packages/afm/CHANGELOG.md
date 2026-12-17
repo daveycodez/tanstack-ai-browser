@@ -1,3 +1,17 @@
+## 0.3.39 (2026-12-17)
+
+### 🩹 Fixes
+
+- **afm:** a listener forwards nothing once destroy() begins ([eb265cf6](https://github.com/daveycodez/tanstack-ai-browser/commit/eb265cf6))
+- **afm:** a registration or capability answer that times out drops only itself ([41e51e2d](https://github.com/daveycodez/tanstack-ai-browser/commit/41e51e2d))
+- **afm:** a listener registered after its wait gave up forwards nothing and is removed ([a8ce9e91](https://github.com/daveycodez/tanstack-ai-browser/commit/a8ce9e91))
+- **afm:** bound the native side's startup answers and listener, and end a session made after its wait gave up ([fd10d378](https://github.com/daveycodez/tanstack-ai-browser/commit/fd10d378))
+- **afm:** bound every native wait of a step, keep tool arguments out of stall messages, and answer without failed notes ([3a65986b](https://github.com/daveycodez/tanstack-ai-browser/commit/3a65986b))
+
+### ❤️ Thank You
+
+- daveycodez
+
 ## 0.3.38 (2026-12-17)
 
 This was a version bump only for afm to align it with other projects, there were no code changes.

@@ -1,3 +1,20 @@
+## 0.3.39 (2026-12-17)
+
+### 🩹 Fixes
+
+- **afm:** bound every native wait of a step, keep tool arguments out of stall messages, and answer without failed notes ([3a65986b](https://github.com/daveycodez/tanstack-ai-browser/commit/3a65986b))
+- **afm:** bound the native side's startup answers and listener, and end a session made after its wait gave up ([fd10d378](https://github.com/daveycodez/tanstack-ai-browser/commit/fd10d378))
+- **afm:** a listener registered after its wait gave up forwards nothing and is removed ([a8ce9e91](https://github.com/daveycodez/tanstack-ai-browser/commit/a8ce9e91))
+- **afm:** a registration or capability answer that times out drops only itself ([41e51e2d](https://github.com/daveycodez/tanstack-ai-browser/commit/41e51e2d))
+- **afm:** a listener forwards nothing once destroy() begins ([eb265cf6](https://github.com/daveycodez/tanstack-ai-browser/commit/eb265cf6))
+- **mlkit:** an unfinished call followed by text that isn't arguments is no call ([b84c4f34](https://github.com/daveycodez/tanstack-ai-browser/commit/b84c4f34))
+- **mlkit:** prose after a string that may end at the other kind of mark is no call ([e52ade30](https://github.com/daveycodez/tanstack-ai-browser/commit/e52ade30))
+- **mlkit:** an unfinished call is made only where every reading is the start of arguments ([59cbff59](https://github.com/daveycodez/tanstack-ai-browser/commit/59cbff59))
+
+### ❤️ Thank You
+
+- daveycodez
+
 ## 0.3.38 (2026-12-17)
 
 ### 🩹 Fixes

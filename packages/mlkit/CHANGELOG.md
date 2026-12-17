@@ -1,3 +1,15 @@
+## 0.3.39 (2026-12-17)
+
+### 🩹 Fixes
+
+- **mlkit:** an unfinished call is made only where every reading is the start of arguments ([59cbff59](https://github.com/daveycodez/tanstack-ai-browser/commit/59cbff59))
+- **mlkit:** prose after a string that may end at the other kind of mark is no call ([e52ade30](https://github.com/daveycodez/tanstack-ai-browser/commit/e52ade30))
+- **mlkit:** an unfinished call followed by text that isn't arguments is no call ([b84c4f34](https://github.com/daveycodez/tanstack-ai-browser/commit/b84c4f34))
+
+### ❤️ Thank You
+
+- daveycodez
+
 ## 0.3.38 (2026-12-17)
 
 ### 🩹 Fixes
