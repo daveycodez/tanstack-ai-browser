@@ -44,9 +44,15 @@ class FakeNative implements AfmNative {
   replies: Array<Array<Event>> = []
   /** Events once a response's waiting tool calls all have results, in turn. */
   resumes: Array<Array<Event>> = []
-  private listener: ((event: NativeEvent) => void) | undefined
+  /** Every listener registered now, each sent every event, as the native side does. */
+  private registered = new Set<(event: NativeEvent) => void>()
+  private listener = (event: NativeEvent) => {
+    for (const listener of [...this.registered]) listener(event)
+  }
   /** How many listeners are registered now. */
-  listeners = 0
+  get listeners() {
+    return this.registered.size
+  }
   private turns = new Map<string, number>()
   private waiting = new Map<string, Set<string>>()
 
@@ -55,12 +61,12 @@ class FakeNative implements AfmNative {
     return this.answer
   }
   async addListener(_name: "event", listener: (event: NativeEvent) => void) {
-    this.listener = listener
-    this.listeners += 1
+    // Each registration its own, as the native side's: the same function twice is two listeners.
+    const own = (event: NativeEvent) => listener(event)
+    this.registered.add(own)
     return {
       remove: async () => {
-        this.listeners -= 1
-        if (this.listener === listener) this.listener = undefined
+        this.registered.delete(own)
       }
     }
   }
@@ -4138,11 +4144,16 @@ test("a response that sends nothing for stallTimeout is stopped and asked again 
   // The first response sends nothing at all.
   stalling.replies = [[], [weatherCall]]
   const { warned, logger } = warnings()
+  const provided: Array<unknown> = []
   const chunks = await run(afmText({ native: stalling, stallTimeout: 30 }), {
     tools: [weather],
     toolChoice: "required",
-    logger
+    logger: {
+      ...logger,
+      provider: (_: string, meta: unknown) => provided.push(meta)
+    }
   })
+  assert.ok(JSON.stringify(provided).includes('"Paris 999999'))
   assert.deepEqual(typesOf(chunks), [
     "RUN_STARTED",
     "TOOL_CALL_START",
@@ -4171,8 +4182,10 @@ test("a response that sends nothing for stallTimeout is stopped and asked again 
   assert.equal(warning?.[1].code, "stalled")
   assert.equal(
     warning?.[1].message,
-    'The model sent nothing for 0.03 s, while it wrote 2140 tokens, writing get_weather (5012 characters of arguments so far: {"city": "Paris 999999…)'
+    "The model sent nothing for 0.03 s, while it wrote 2140 tokens, writing get_weather (5012 characters of arguments so far)"
   )
+  // What the arguments say is the user's: only in the provider category, off unless asked for.
+  assert.ok(!JSON.stringify(warned).includes("Paris"))
 })
 
 test("a response that sends nothing twice fails as stalled; both are stopped, and a native side that says nothing once stopped doesn't hold the step", async () => {
@@ -7607,4 +7620,294 @@ test("a call whose arguments would be dropped isn't made after any other call th
     )
     assert.deepEqual(ran, ["updateDeckMetadata {}"], before)
   }
+})
+
+/** A native side one of whose calls never answers once a response has been asked for: a bridge that's stuck. */
+class HangingNative extends StallingNative {
+  constructor(private readonly hangs: "respond" | "cancel" | "availability") {
+    super()
+  }
+  private asked = false
+  // A promise that never settles: its executor keeps neither function.
+  private readonly never = () => new Promise<never>(() => undefined)
+  override async respond(
+    options: { sessionId: string; turn: number } & Record<string, unknown>
+  ) {
+    this.asked = true
+    if (this.hangs === "respond") {
+      this.calls.push(["respond", options])
+      return this.never()
+    }
+    return super.respond(options)
+  }
+  override async cancel(options: Record<string, unknown>) {
+    if (this.hangs === "cancel") {
+      this.calls.push(["cancel", options])
+      return this.never()
+    }
+    return super.cancel(options)
+  }
+  override async availability(options?: Record<string, unknown>) {
+    if (this.hangs === "availability" && this.asked) {
+      this.calls.push(["availability", options ?? {}])
+      return this.never()
+    }
+    return super.availability(options)
+  }
+}
+
+test("a native side that never answers a response's start, its stop or the model's availability doesn't hold the step past stallTimeout, nor past an abort", async () => {
+  for (const hangs of ["respond", "cancel", "availability"] as const) {
+    const hanging = new HangingNative(hangs)
+    // Stalls, so the response is stopped; or fails in the system, so the model's availability is asked.
+    // (Asked again once, a stalled response stalls again.)
+    hanging.replies = hangs === "availability" ? [[systemFailed]] : [[], []]
+    const started = Date.now()
+    const chunks = await run(afmText({ native: hanging, stallTimeout: 20 }), {
+      tools: [weather]
+    })
+    assert.ok(Date.now() - started < 1_000, hangs)
+    assert.ok(
+      chunks.some((c) => c.type === "RUN_ERROR"),
+      `${hangs}: ${JSON.stringify(typesOf(chunks))}`
+    )
+    // Stopped by its caller, with no stallTimeout to end the wait.
+    const stopped = new HangingNative(hangs)
+    stopped.replies = hangs === "availability" ? [[systemFailed]] : [[], []]
+    const abortController = new AbortController()
+    setTimeout(() => abortController.abort(), 75)
+    const at = Date.now()
+    const ended = await run(afmText({ native: stopped, stallTimeout: 0 }), {
+      tools: [weather],
+      abortController
+    })
+    assert.ok(Date.now() - at < 1_000, `${hangs}, aborted`)
+    assert.ok(
+      ended.some((c) => c.type === "RUN_ERROR"),
+      `${hangs}, aborted`
+    )
+  }
+})
+
+test("a structured answer's notes that fail in the system are gone without: the answer is asked for in a new session, as the message", async () => {
+  native = new EditingNative()
+  native.replies = [[systemFailed], ANSWER]
+  const chunks = await structured(afmText({ native }), high)
+  assert.ok(!chunks.some((c) => c.type === "RUN_ERROR"))
+  assert.deepEqual(answerIn(chunks), { city: "Paris" })
+  const [notes, answer] = native.named("respond") as Array<
+    Respond & { schema?: unknown }
+  >
+  assert.notEqual(answer.sessionId, notes.sessionId)
+  assert.equal(answer.prompt, "Weather in Paris?")
+  assert.ok(answer.schema)
+  // Its answer failing in the system too fails as it came: it isn't asked a third time.
+  native = new EditingNative()
+  native.replies = [[systemFailed], [systemFailed], ANSWER]
+  const twice = await structured(afmText({ native }), high)
+  assert.equal(
+    (twice.find((c) => c.type === "RUN_ERROR") as { code?: string }).code,
+    "systemError"
+  )
+  assert.equal(native.named("respond").length, 2)
+  // Another error of the notes' fails as it came.
+  native = new EditingNative()
+  native.replies = [
+    [{ ...systemFailed, code: "guardrailViolation" } as Event],
+    ANSWER
+  ]
+  const failed = await structured(afmText({ native }), high)
+  assert.ok(failed.some((c) => c.type === "RUN_ERROR"))
+})
+
+/** A native side whose capability answer or listener never comes, or comes only once `release` is called. */
+class StartingNative extends EditingNative {
+  constructor(private readonly hangs: "availability" | "addListener") {
+    super()
+  }
+  private releases: Array<() => void> = []
+  /** Lets every held answer come: later requests' too. */
+  release() {
+    this.held = false
+    for (const go of this.releases.splice(0)) go()
+  }
+  private held = true
+  private hold<T>(answer: () => Promise<T>): Promise<T> {
+    if (!this.held) return answer()
+    return new Promise<void>((go) => this.releases.push(go)).then(answer)
+  }
+  override async availability(options?: Record<string, unknown>) {
+    if (this.hangs === "availability")
+      return this.hold(() => super.availability(options))
+    return super.availability(options)
+  }
+  override async addListener(
+    name: "event",
+    listener: (event: NativeEvent) => void
+  ) {
+    if (this.hangs === "addListener")
+      return this.hold(() => super.addListener(name, listener))
+    return super.addListener(name, listener)
+  }
+}
+
+test("a native side that never says what it can do, or never takes the listener, doesn't hold a request past stallTimeout or an abort; the next request asks again", async () => {
+  for (const hangs of ["availability", "addListener"] as const) {
+    const starting = new StartingNative(hangs)
+    starting.replies = [REPLY]
+    const adapter = afmText({ native: starting, stallTimeout: 30 })
+    let at = Date.now()
+    const first = await run(adapter, { tools: [weather] })
+    assert.ok(Date.now() - at < 1_000, hangs)
+    assert.equal(
+      (first.find((c) => c.type === "RUN_ERROR") as { code?: string })?.code,
+      "stalled",
+      hangs
+    )
+    // Aborted, with no stallTimeout to end the wait.
+    const stopped = new StartingNative(hangs)
+    const abortController = new AbortController()
+    setTimeout(() => abortController.abort(), 40)
+    at = Date.now()
+    const aborted = await run(afmText({ native: stopped, stallTimeout: 0 }), {
+      tools: [weather],
+      abortController
+    })
+    assert.ok(Date.now() - at < 1_000, `${hangs}, aborted`)
+    assert.ok(aborted.some((c) => c.type === "RUN_ERROR"))
+    // The native side answers now: the next request isn't held by the answer that never came.
+    starting.release()
+    const next = await run(adapter, { tools: [weather] })
+    assert.ok(!next.some((c) => c.type === "RUN_ERROR"), hangs)
+    assert.equal(textIn(next), "Hello there")
+  }
+})
+
+test("a session the native side makes after its wait gave up, at stallTimeout or an abort, is ended", async () => {
+  for (const stop of ["timeout", "abort"] as const) {
+    const late = new (class extends EditingNative {
+      override async createSession(options: Record<string, unknown>) {
+        await new Promise((resolve) => setTimeout(resolve, 100))
+        await super.createSession(options)
+      }
+    })()
+    const abortController = new AbortController()
+    if (stop === "abort") setTimeout(() => abortController.abort(), 10)
+    const chunks = await run(
+      afmText({ native: late, stallTimeout: stop === "timeout" ? 30 : 0 }),
+      { tools: [weather], abortController }
+    )
+    assert.ok(
+      chunks.some((c) => c.type === "RUN_ERROR"),
+      stop
+    )
+    await new Promise((resolve) => setTimeout(resolve, 150))
+    const made = late.named("createSession").map((o) => o.sessionId)
+    const ended = late.named("deleteSession").map((o) => o.sessionId)
+    assert.equal(made.length, 1, stop)
+    assert.ok(ended.includes(made[0]), stop)
+  }
+})
+
+test("a listener the native side takes after its wait gave up is removed, and forwards nothing meanwhile: a response's events come once", async () => {
+  /** Holds the first listener's registration until it's released. */
+  const late = new (class extends EditingNative {
+    release = () => undefined as void
+    private hold: Promise<void> | undefined = new Promise<void>(
+      (go) => (this.release = go)
+    )
+    override async addListener(
+      name: "event",
+      listener: (event: NativeEvent) => void
+    ) {
+      const hold = this.hold
+      this.hold = undefined
+      await hold
+      return super.addListener(name, listener)
+    }
+  })()
+  const adapter = afmText({ native: late, stallTimeout: 30 })
+  const first = await run(adapter)
+  assert.equal(
+    (first.find((c) => c.type === "RUN_ERROR") as { code?: string })?.code,
+    "stalled"
+  )
+  late.replies = [REPLY]
+  // The first registration comes late: before the next request's events, and while they're sent.
+  late.release()
+  await new Promise((resolve) => setTimeout(resolve, 5))
+  const next = await run(adapter)
+  assert.equal(textIn(next), "Hello there")
+  await new Promise((resolve) => setTimeout(resolve, 20))
+  assert.equal(late.listeners, 1)
+  await adapter.destroy()
+  assert.equal(late.listeners, 0)
+})
+
+test("a listener that times out while destroy() runs and the adapter is used again leaves the new listener in place: events come once", async () => {
+  /** Holds the first listener's registration until it's released. */
+  const late = new (class extends EditingNative {
+    release = () => undefined as void
+    private hold: Promise<void> | undefined = new Promise<void>(
+      (go) => (this.release = go)
+    )
+    override async addListener(
+      name: "event",
+      listener: (event: NativeEvent) => void
+    ) {
+      const hold = this.hold
+      this.hold = undefined
+      await hold
+      return super.addListener(name, listener)
+    }
+  })()
+  const adapter = afmText({ native: late, stallTimeout: 30 })
+  late.replies = [REPLY, REPLY]
+  const first = run(adapter)
+  await new Promise((resolve) => setTimeout(resolve, 5))
+  // Destroyed while the first registration is held, and used again before that ends.
+  const destroyed = adapter.destroy()
+  const second = await run(adapter)
+  await destroyed
+  await first
+  const third = await run(adapter)
+  assert.equal(textIn(second), "Hello there")
+  assert.equal(textIn(third), "Hello there")
+  late.release()
+  await new Promise((resolve) => setTimeout(resolve, 20))
+  assert.equal(late.listeners, 1)
+  await adapter.destroy()
+  assert.equal(late.listeners, 0)
+})
+
+test("a listener that forwards events before its registration resolves forwards none once destroy() begins: the reused adapter's events come once", async () => {
+  /** The first listener gets events at once, its registration resolving only later. */
+  const early = new (class extends EditingNative {
+    private first = true
+    override async addListener(
+      name: "event",
+      listener: (event: NativeEvent) => void
+    ) {
+      const handle = super.addListener(name, listener)
+      if (this.first) {
+        this.first = false
+        await new Promise((resolve) => setTimeout(resolve, 60))
+      }
+      return handle
+    }
+  })()
+  const adapter = afmText({ native: early, stallTimeout: 0 })
+  early.replies = [REPLY, REPLY, REPLY]
+  const first = run(adapter)
+  await new Promise((resolve) => setTimeout(resolve, 5))
+  const destroyed = adapter.destroy()
+  const second = await run(adapter)
+  assert.equal(textIn(second), "Hello there")
+  await destroyed
+  await first
+  const third = await run(adapter)
+  assert.equal(textIn(third), "Hello there")
+  assert.equal(early.listeners, 1)
+  await adapter.destroy()
+  assert.equal(early.listeners, 0)
 })

@@ -414,6 +414,15 @@ function bareCall(
  * mark or quote (`<ctrl46>…"`), and the reply must end inside the arguments
  * by both: where one reading closes them before more text, that text may be
  * the reply's own.
+ *
+ * By both readings, what's read must be the start of arguments, each thing
+ * where one can be: keys (a word, or a string) each followed by a colon and a
+ * value; values that are strings, literals (a number, true, false or null)
+ * or brackets; commas between them; brackets that match. Only a literal at
+ * the reply's very end may be unfinished (`tr`, `1.`), as may a key (a word
+ * whose colon hasn't come yet). Anything else, such as a sentence or a word
+ * with its full stop (`<ctrl42>call:clearDeck{\nNo.`), in any language, is
+ * the reply's own text, and the call isn't made.
  */
 function endsInArguments(text: string, at: number): boolean {
   while (at < text.length && /\s/.test(text[at] as string)) at++
@@ -421,19 +430,27 @@ function endsInArguments(text: string, at: number): boolean {
   const tokenAt = (i: number) =>
     text[i] === "<" ? /^<ctrl\d+>/.exec(text.slice(i, i + 16))?.[0] : undefined
   return [true, false].every((matching) => {
-    let depth = 0
-    /** The last character read outside a string, other than whitespace. */
-    let last = ""
+    /** The brackets open, innermost last. */
+    const open: Array<string> = []
+    /** What can come next: a key (or the object's end), the colon after one, a value, or what follows one. */
+    let wants: "key" | "colon" | "value" | "after" = "value"
+    /** Whether what was read last is a string: a mark just after one is stray. */
+    let quoted = false
     for (let i = at; i < text.length;) {
       const char = text[i] as string
-      const mark = char === '"' ? '"' : tokenAt(i)
-      if (mark && !/[{[,:]/.test(last)) {
-        // Stray: no key or value starts here.
-        i += mark.length
-        last = '"'
+      if (/\s/.test(char)) {
+        i++
         continue
       }
+      const mark = char === '"' ? '"' : tokenAt(i)
+      if (mark && quoted && wants === "after") {
+        // Stray, just after a string, as the Pixel's quote was.
+        i += mark.length
+        continue
+      }
+      quoted = false
       if (mark) {
+        if (wants !== "key" && wants !== "value") return false
         // A string: it runs to its close, or to the reply's end.
         let k = i + mark.length
         for (;;) {
@@ -449,18 +466,56 @@ function endsInArguments(text: string, at: number): boolean {
           }
           k += close?.length ?? 1
         }
-        last = '"'
+        wants = wants === "key" ? "colon" : "after"
+        quoted = true
         continue
       }
-      if (char === "{" || char === "[") depth++
-      else if (char === "}" || char === "]") depth--
-      if (!/\s/.test(char)) last = char
+      const word = /[\w$.+-]+/y
+      word.lastIndex = i
+      const read = word.exec(text)?.[0]
+      if (read) {
+        // A key, or a literal value; at the reply's end, the start of one.
+        const ends = i + read.length === text.length
+        if (wants === "key") {
+          if (!/^[A-Za-z_$][\w$-]*$/.test(read)) return false
+          wants = "colon"
+        } else if (wants === "value") {
+          const whole = LITERAL.test(read)
+          const begun =
+            /^-?(?:\d+(?:\.\d*)?(?:[eE][+-]?\d*)?)?$/.test(read) ||
+            ["true", "false", "null"].some((literal) =>
+              literal.startsWith(read)
+            )
+          if (!whole && !(ends && begun)) return false
+          wants = "after"
+        } else return false
+        i += read.length
+        continue
+      }
+      const top = open.at(-1)
+      if (char === "{" || char === "[") {
+        if (wants !== "value") return false
+        open.push(char)
+        wants = char === "{" ? "key" : "value"
+      } else if (char === "}" || char === "]") {
+        const empty = wants === (char === "}" ? "key" : "value")
+        if (top !== (char === "}" ? "{" : "[") || !(wants === "after" || empty))
+          return false
+        open.pop()
+        wants = "after"
+        if (open.length === 0) return text.slice(i + 1).trim() === ""
+      } else if (char === ":" && wants === "colon") wants = "value"
+      else if (char === "," && wants === "after")
+        wants = top === "{" ? "key" : "value"
+      else return false
       i++
-      if (depth === 0) return text.slice(i).trim() === ""
     }
     return true
   })
 }
+
+/** A literal value written whole: a number, true, false or null. */
+const LITERAL = /^(?:-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?|true|false|null)$/
 
 /** The reply's calls, each string between matching delimiters: undefined where it isn't only such calls. */
 function strictRead(

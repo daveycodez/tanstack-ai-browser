@@ -146,7 +146,7 @@ export type NativeEvent = { sessionId: string; turn: number } & (
        * With the code "cancelled": the tool calls the response was writing when it was stopped, each one's name, the
        * start of its arguments and their whole length so far (iOS/macOS 27). Not in every host's native side.
        */
-      writing?: Array<{ name: string; arguments: string; length: number }>
+      writing?: Array<{ name: string; arguments?: string; length: number }>
       /**
        * The framework's error as an NSError: its domain and code, and the errors under it, outermost first. With the
        * code "systemError", an error that is none of the framework's own cases (a failure of the system's model
