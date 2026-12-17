@@ -4138,11 +4138,16 @@ test("a response that sends nothing for stallTimeout is stopped and asked again 
   // The first response sends nothing at all.
   stalling.replies = [[], [weatherCall]]
   const { warned, logger } = warnings()
+  const provided: Array<unknown> = []
   const chunks = await run(afmText({ native: stalling, stallTimeout: 30 }), {
     tools: [weather],
     toolChoice: "required",
-    logger
+    logger: {
+      ...logger,
+      provider: (_: string, meta: unknown) => provided.push(meta)
+    }
   })
+  assert.ok(JSON.stringify(provided).includes('"Paris 999999'))
   assert.deepEqual(typesOf(chunks), [
     "RUN_STARTED",
     "TOOL_CALL_START",
@@ -4171,8 +4176,10 @@ test("a response that sends nothing for stallTimeout is stopped and asked again 
   assert.equal(warning?.[1].code, "stalled")
   assert.equal(
     warning?.[1].message,
-    'The model sent nothing for 0.03 s, while it wrote 2140 tokens, writing get_weather (5012 characters of arguments so far: {"city": "Paris 999999…)'
+    "The model sent nothing for 0.03 s, while it wrote 2140 tokens, writing get_weather (5012 characters of arguments so far)"
   )
+  // What the arguments say is the user's: only in the provider category, off unless asked for.
+  assert.ok(!JSON.stringify(warned).includes("Paris"))
 })
 
 test("a response that sends nothing twice fails as stalled; both are stopped, and a native side that says nothing once stopped doesn't hold the step", async () => {
@@ -7607,4 +7614,102 @@ test("a call whose arguments would be dropped isn't made after any other call th
     )
     assert.deepEqual(ran, ["updateDeckMetadata {}"], before)
   }
+})
+
+/** A native side one of whose calls never answers once a response has been asked for: a bridge that's stuck. */
+class HangingNative extends StallingNative {
+  constructor(private readonly hangs: "respond" | "cancel" | "availability") {
+    super()
+  }
+  private asked = false
+  // A promise that never settles: its executor keeps neither function.
+  private readonly never = () => new Promise<never>(() => undefined)
+  override async respond(
+    options: { sessionId: string; turn: number } & Record<string, unknown>
+  ) {
+    this.asked = true
+    if (this.hangs === "respond") {
+      this.calls.push(["respond", options])
+      return this.never()
+    }
+    return super.respond(options)
+  }
+  override async cancel(options: Record<string, unknown>) {
+    if (this.hangs === "cancel") {
+      this.calls.push(["cancel", options])
+      return this.never()
+    }
+    return super.cancel(options)
+  }
+  override async availability(options?: Record<string, unknown>) {
+    if (this.hangs === "availability" && this.asked) {
+      this.calls.push(["availability", options ?? {}])
+      return this.never()
+    }
+    return super.availability(options)
+  }
+}
+
+test("a native side that never answers a response's start, its stop or the model's availability doesn't hold the step past stallTimeout, nor past an abort", async () => {
+  for (const hangs of ["respond", "cancel", "availability"] as const) {
+    const hanging = new HangingNative(hangs)
+    // Stalls, so the response is stopped; or fails in the system, so the model's availability is asked.
+    // (Asked again once, a stalled response stalls again.)
+    hanging.replies = hangs === "availability" ? [[systemFailed]] : [[], []]
+    const started = Date.now()
+    const chunks = await run(afmText({ native: hanging, stallTimeout: 20 }), {
+      tools: [weather]
+    })
+    assert.ok(Date.now() - started < 1_000, hangs)
+    assert.ok(
+      chunks.some((c) => c.type === "RUN_ERROR"),
+      `${hangs}: ${JSON.stringify(typesOf(chunks))}`
+    )
+    // Stopped by its caller, with no stallTimeout to end the wait.
+    const stopped = new HangingNative(hangs)
+    stopped.replies = hangs === "availability" ? [[systemFailed]] : [[], []]
+    const abortController = new AbortController()
+    setTimeout(() => abortController.abort(), 75)
+    const at = Date.now()
+    const ended = await run(afmText({ native: stopped, stallTimeout: 0 }), {
+      tools: [weather],
+      abortController
+    })
+    assert.ok(Date.now() - at < 1_000, `${hangs}, aborted`)
+    assert.ok(
+      ended.some((c) => c.type === "RUN_ERROR"),
+      `${hangs}, aborted`
+    )
+  }
+})
+
+test("a structured answer's notes that fail in the system are gone without: the answer is asked for in a new session, as the message", async () => {
+  native = new EditingNative()
+  native.replies = [[systemFailed], ANSWER]
+  const chunks = await structured(afmText({ native }), high)
+  assert.ok(!chunks.some((c) => c.type === "RUN_ERROR"))
+  assert.deepEqual(answerIn(chunks), { city: "Paris" })
+  const [notes, answer] = native.named("respond") as Array<
+    Respond & { schema?: unknown }
+  >
+  assert.notEqual(answer.sessionId, notes.sessionId)
+  assert.equal(answer.prompt, "Weather in Paris?")
+  assert.ok(answer.schema)
+  // Its answer failing in the system too fails as it came: it isn't asked a third time.
+  native = new EditingNative()
+  native.replies = [[systemFailed], [systemFailed], ANSWER]
+  const twice = await structured(afmText({ native }), high)
+  assert.equal(
+    (twice.find((c) => c.type === "RUN_ERROR") as { code?: string }).code,
+    "systemError"
+  )
+  assert.equal(native.named("respond").length, 2)
+  // Another error of the notes' fails as it came.
+  native = new EditingNative()
+  native.replies = [
+    [{ ...systemFailed, code: "guardrailViolation" } as Event],
+    ANSWER
+  ]
+  const failed = await structured(afmText({ native }), high)
+  assert.ok(failed.some((c) => c.type === "RUN_ERROR"))
 })

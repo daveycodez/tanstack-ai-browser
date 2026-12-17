@@ -1093,13 +1093,53 @@ export class AfmTextAdapter extends BaseTextAdapter<
    */
   private async canRun(options: TextOptions<AfmTextModelOptions>) {
     const guardrails = this.guardrailsOf(options)
+    const signal = signalOf(options)
     try {
       return (
-        await this.native.availability(guardrails ? { guardrails } : undefined)
+        await this.within(
+          this.native.availability(guardrails ? { guardrails } : undefined),
+          signal
+        )
       ).available
-    } catch {
+    } catch (error) {
+      // A native side that doesn't say within `stallTimeout` can't run; a stopped request stops here.
+      if (signal?.aborted) throw error
       return false
     }
+  }
+
+  /**
+   * `promise`, a native call, given `stallTimeout` (see `STALL_TIMEOUT`) to answer, after which it fails as
+   * "stalled" (with no timeout it's waited for), and ended by an abort: a native side that's stuck never answers.
+   */
+  private within<T>(
+    promise: Promise<T>,
+    signal: AbortSignal | undefined
+  ): Promise<T> {
+    signal?.throwIfAborted()
+    const timeout = this.stallTimeout
+    return new Promise<T>((resolve, reject) => {
+      let timer: ReturnType<typeof setTimeout> | undefined
+      const settle = (then: () => void) => {
+        clearTimeout(timer)
+        signal?.removeEventListener("abort", abort)
+        then()
+      }
+      const abort = () =>
+        settle(() =>
+          reject(signal?.reason ?? new DOMException("Aborted", "AbortError"))
+        )
+      if (timeout > 0)
+        timer = setTimeout(
+          () => settle(() => reject(stallError(timeout))),
+          timeout
+        )
+      signal?.addEventListener("abort", abort, { once: true })
+      promise.then(
+        (value) => settle(() => resolve(value)),
+        (error: unknown) => settle(() => reject(error))
+      )
+    })
   }
 
   /**
@@ -1110,13 +1150,16 @@ export class AfmTextAdapter extends BaseTextAdapter<
   private async stopStalled(
     thread: Thread,
     queue: EventQueue,
-    signal: AbortSignal | undefined
+    signal: AbortSignal | undefined,
+    logger: TextOptions<AfmTextModelOptions>["logger"]
   ): Promise<Extract<NativeEvent, { type: "error" }>> {
-    await this.native
+    // The deadline starts before the stop is asked for, which isn't waited on: a native side that's stuck may
+    // never answer it.
+    const until = Date.now() + Math.min(STALL_ACCOUNT_WAIT, this.stallTimeout)
+    void this.native
       .cancel({ sessionId: thread.sessionId })
       .catch(() => undefined)
     let account: Extract<NativeEvent, { type: "error" }> | undefined
-    const until = Date.now() + Math.min(STALL_ACCOUNT_WAIT, this.stallTimeout)
     try {
       while (!account) {
         const event = await queue.next(signal, Math.max(1, until - Date.now()))
@@ -1126,13 +1169,23 @@ export class AfmTextAdapter extends BaseTextAdapter<
       if (!stalled(error)) throw error
     }
     const tokens = account?.usage?.outputTokens
-    const writing = account?.writing ?? []
+    // The calls' names and how much of their arguments was written: what the arguments say is the user's, and
+    // goes only to the logger's provider category, off unless asked for.
+    const writing = (account?.writing ?? []).map(({ name, length }) => ({
+      name,
+      length
+    }))
+    if (account?.writing?.length)
+      logger.provider("afm stalled response's calls, as written so far", {
+        writing: account.writing,
+        source: "afm.chatStream"
+      })
     const message = [
       stallError(this.stallTimeout).message,
       ...(tokens ? [`while it wrote ${tokens} tokens`] : []),
       ...writing.map(
         (call) =>
-          `writing ${call.name} (${call.length} characters of arguments so far: ${call.arguments}${call.arguments.length < call.length ? "…" : ""})`
+          `writing ${call.name} (${call.length} characters of arguments so far)`
       )
     ].join(", ")
     return {
@@ -1142,7 +1195,7 @@ export class AfmTextAdapter extends BaseTextAdapter<
       sessionId: thread.sessionId,
       turn: thread.turn,
       ...(account?.usage && { usage: account.usage }),
-      ...(account?.writing && { writing: account.writing })
+      ...(account?.writing && { writing })
     }
   }
 
@@ -1187,21 +1240,24 @@ export class AfmTextAdapter extends BaseTextAdapter<
     // A request stopped, or an adapter destroyed, while the native side was asked what it can do makes no session.
     signalOf(options)?.throwIfAborted()
     this.alive(since)
-    await this.native.createSession({
-      sessionId: thread.sessionId,
-      ...(instructions && { instructions }),
-      tools: tools.map((tool) => ({
-        name: tool.name,
-        description: tool.description ?? "",
-        parameters: keys?.has(tool.name)
-          ? keyedParameters(tool)
-          : parametersOf(tool)
-      })),
-      messages,
-      ...(this.guardrailsOf(options) && {
-        guardrails: this.guardrailsOf(options)
-      })
-    })
+    await this.within(
+      this.native.createSession({
+        sessionId: thread.sessionId,
+        ...(instructions && { instructions }),
+        tools: tools.map((tool) => ({
+          name: tool.name,
+          description: tool.description ?? "",
+          parameters: keys?.has(tool.name)
+            ? keyedParameters(tool)
+            : parametersOf(tool)
+        })),
+        messages,
+        ...(this.guardrailsOf(options) && {
+          guardrails: this.guardrailsOf(options)
+        })
+      }),
+      signalOf(options)
+    )
     // A session made while `destroy()` ran isn't one it ended: it ends here.
     if (this.destroyed !== since) {
       void this.native
@@ -1457,27 +1513,30 @@ export class AfmTextAdapter extends BaseTextAdapter<
         thread.queue = queue
         this.queues.set(thread.sessionId, thread)
         if (thread.thought) thread.thought.prompts += 1
-        await this.native.respond({
-          sessionId: thread.sessionId,
-          turn: thread.turn,
-          prompt,
-          options: {
-            ...(temperature !== undefined && { temperature }),
-            ...(tokens !== undefined && { maximumResponseTokens: tokens }),
-            ...(this.samplingOf(options) && {
-              sampling: this.samplingOf(options)
-            }),
-            ...(toolCallingMode && { toolCallingMode }),
-            // The notes call no tools.
-            ...(toolCallingMode !== "disallowed" && {
-              maximumRepeatedCalls: REPEATED_CALLS
-            }),
-            // The notes' schema stays out of the prompt (see `thinkingSchema`), and a call's: the session's
-            // instructions hold the tools.
-            ...(schema && { includeSchemaInPrompt: false })
-          },
-          ...(schema && { schema })
-        })
+        await this.within(
+          this.native.respond({
+            sessionId: thread.sessionId,
+            turn: thread.turn,
+            prompt,
+            options: {
+              ...(temperature !== undefined && { temperature }),
+              ...(tokens !== undefined && { maximumResponseTokens: tokens }),
+              ...(this.samplingOf(options) && {
+                sampling: this.samplingOf(options)
+              }),
+              ...(toolCallingMode && { toolCallingMode }),
+              // The notes call no tools.
+              ...(toolCallingMode !== "disallowed" && {
+                maximumRepeatedCalls: REPEATED_CALLS
+              }),
+              // The notes' schema stays out of the prompt (see `thinkingSchema`), and a call's: the session's
+              // instructions hold the tools.
+              ...(schema && { includeSchemaInPrompt: false })
+            },
+            ...(schema && { schema })
+          }),
+          signal
+        )
         return queue
       }
 
@@ -1635,24 +1694,27 @@ export class AfmTextAdapter extends BaseTextAdapter<
             side.turn = 1
             side.queue = queue
             this.queues.set(side.sessionId, side)
-            await this.native.respond({
-              sessionId: side.sessionId,
-              turn: 1,
-              prompt: draftPrompt(
-                undefined,
-                draftInstruction(options.messages, takes)
-              ),
-              options: {
-                ...(temperature !== undefined && { temperature }),
-                ...(draftTokens !== undefined && {
-                  maximumResponseTokens: draftTokens
-                }),
-                ...(this.samplingOf(options) && {
-                  sampling: this.samplingOf(options)
-                }),
-                toolCallingMode: "disallowed"
-              }
-            })
+            await this.within(
+              this.native.respond({
+                sessionId: side.sessionId,
+                turn: 1,
+                prompt: draftPrompt(
+                  undefined,
+                  draftInstruction(options.messages, takes)
+                ),
+                options: {
+                  ...(temperature !== undefined && { temperature }),
+                  ...(draftTokens !== undefined && {
+                    maximumResponseTokens: draftTokens
+                  }),
+                  ...(this.samplingOf(options) && {
+                    sampling: this.samplingOf(options)
+                  }),
+                  toolCallingMode: "disallowed"
+                }
+              }),
+              signal
+            )
             // A call the notes' response made all the same (before iOS/macOS 27 the framework can't be told
             // not to) is left in that session: the waiting response gets the results alone.
             const ended = yield* readNotes(queue)
@@ -1682,15 +1744,18 @@ export class AfmTextAdapter extends BaseTextAdapter<
           this.alive(since)
           thread.waiting.delete(callId)
           if (notesAfter) thread.handed.set(callId, output)
-          await this.native.submitToolResult({
-            sessionId: thread.sessionId,
-            callId,
-            output: notesAfter ? afterResults(output, after, takes) : output,
-            // The response goes on in this step's mode, not the one it started in (see `begin`).
-            ...(switches && {
-              toolCallingMode: toolCallingModeOf(options) ?? "allowed"
-            })
-          })
+          await this.within(
+            this.native.submitToolResult({
+              sessionId: thread.sessionId,
+              callId,
+              output: notesAfter ? afterResults(output, after, takes) : output,
+              // The response goes on in this step's mode, not the one it started in (see `begin`).
+              ...(switches && {
+                toolCallingMode: toolCallingModeOf(options) ?? "allowed"
+              })
+            }),
+            signal
+          )
         }
       } else if (!thinking) {
         await respond(
@@ -1982,7 +2047,7 @@ export class AfmTextAdapter extends BaseTextAdapter<
           // Nothing for `stallTimeout` (see `STALL_TIMEOUT`): the response is stopped, and the step goes on as for an
           // error of its own.
           if (!stalled(error)) throw error
-          next = await this.stopStalled(thread, queue, signal)
+          next = await this.stopStalled(thread, queue, signal, options.logger)
         }
         const event = next
         first = undefined
@@ -2396,21 +2461,24 @@ export class AfmTextAdapter extends BaseTextAdapter<
         thread.turn += 1
         thread.queue = queue
         this.queues.set(thread.sessionId, thread)
-        await this.native.respond({
-          sessionId: thread.sessionId,
-          turn: thread.turn,
-          prompt,
-          ...(schema !== undefined && { schema }),
-          options: {
-            ...(temperature !== undefined && { temperature }),
-            ...(tokens !== undefined && { maximumResponseTokens: tokens }),
-            ...(this.samplingOf(chatOptions) && {
-              sampling: this.samplingOf(chatOptions)
-            }),
-            ...(schema !== undefined &&
-              include === false && { includeSchemaInPrompt: false })
-          }
-        })
+        await this.within(
+          this.native.respond({
+            sessionId: thread.sessionId,
+            turn: thread.turn,
+            prompt,
+            ...(schema !== undefined && { schema }),
+            options: {
+              ...(temperature !== undefined && { temperature }),
+              ...(tokens !== undefined && { maximumResponseTokens: tokens }),
+              ...(this.samplingOf(chatOptions) && {
+                sampling: this.samplingOf(chatOptions)
+              }),
+              ...(schema !== undefined &&
+                include === false && { includeSchemaInPrompt: false })
+            }
+          }),
+          signal
+        )
         return queue
       }
 
@@ -2420,6 +2488,8 @@ export class AfmTextAdapter extends BaseTextAdapter<
       // What a session that holds nothing of this step would be asked for the same answer (see `repaired`).
       let whole = message
       let left = max
+      // Notes that failed in the system (see `systemFailure`): the answer is asked for without them.
+      let notesFailed = false
       if (thinking && message) {
         const takes = await this.editsTranscript()
         const reasoningId = nextId("reasoning")
@@ -2502,32 +2572,59 @@ export class AfmTextAdapter extends BaseTextAdapter<
             }
           }
         } catch (error) {
-          yield* endNotes()
-          throw error
+          if (!systemFailure(error as { code?: unknown })) {
+            yield* endNotes()
+            throw error
+          }
+          // As a chat step's notes: the tool has nothing to lose, and the answer is asked for as the message in a
+          // session of its own, which holds nothing of the failed notes.
+          chatOptions.logger.warn(
+            "afm answer's notes failed in the system, answered without them",
+            {
+              code: (error as { code?: unknown }).code,
+              message: (error as Error).message,
+              source: "afm.structuredOutput"
+            }
+          )
+          notesFailed = true
+          draft = undefined
         }
         yield* endNotes()
-        left = max === undefined ? undefined : max - (draft?.outputTokens ?? 0)
-        if (left !== undefined && left <= 0)
-          throw Object.assign(
-            new Error(
-              "The notes used up maximumResponseTokens: none are left for the answer"
-            ),
-            { code: "length" }
-          )
-        // The notes and their prompt come out where the session's conversation can be changed, and the answer is
-        // to the message with the notes; elsewhere they stay, and the answer is asked for after them.
-        if (takes)
-          await this.native.trimTranscript?.({
-            sessionId: thread.sessionId,
-            entries: 2
-          })
-        const handed = withoutControlTokens(notes, supplied)
-        prompt = takes ? thoughtsPrompt(message, handed) : REPLY_PROMPT
-        whole = thoughtsPrompt(message, handed)
+        if (!notesFailed) {
+          left =
+            max === undefined ? undefined : max - (draft?.outputTokens ?? 0)
+          if (left !== undefined && left <= 0)
+            throw Object.assign(
+              new Error(
+                "The notes used up maximumResponseTokens: none are left for the answer"
+              ),
+              { code: "length" }
+            )
+          // The notes and their prompt come out where the session's conversation can be changed, and the answer is
+          // to the message with the notes; elsewhere they stay, and the answer is asked for after them.
+          if (takes)
+            await this.native.trimTranscript?.({
+              sessionId: thread.sessionId,
+              entries: 2
+            })
+          const handed = withoutControlTokens(notes, supplied)
+          prompt = takes ? thoughtsPrompt(message, handed) : REPLY_PROMPT
+          whole = thoughtsPrompt(message, handed)
+        }
       }
 
       const schema = toNativeSchema(outputSchema, "Answer")
-      let ended = await ending(await respond(prompt, left, schema), signal)
+      let ended = notesFailed
+        ? await this.reasked(
+            chatOptions,
+            earlier,
+            whole,
+            schema,
+            left,
+            signal,
+            since
+          )
+        : await ending(await respond(prompt, left, schema), signal)
       // A prompt the framework took for an unsupported language is asked once more under a label in English,
       // in a session of its own (repair.ts).
       if (
@@ -2548,9 +2645,11 @@ export class AfmTextAdapter extends BaseTextAdapter<
         )
       }
       // An answer that failed in the system (see `systemFailure`) is asked once more, in a session of its own.
+      // (Not after notes that failed so: the answer was already asked for in a session of its own.)
       if (
         ended.type === "error" &&
         systemFailure(ended) &&
+        !notesFailed &&
         (await this.canRun(chatOptions))
       ) {
         chatOptions.logger.warn(
@@ -2641,20 +2740,23 @@ export class AfmTextAdapter extends BaseTextAdapter<
       const include =
         chatOptions.modelOptions?.includeSchemaInPrompt ??
         this.includeSchemaInPrompt
-      await this.native.respond({
-        sessionId: thread.sessionId,
-        turn: 1,
-        prompt,
-        schema,
-        options: {
-          ...(temperature !== undefined && { temperature }),
-          ...(tokens !== undefined && { maximumResponseTokens: tokens }),
-          ...(this.samplingOf(chatOptions) && {
-            sampling: this.samplingOf(chatOptions)
-          }),
-          ...(include === false && { includeSchemaInPrompt: false })
-        }
-      })
+      await this.within(
+        this.native.respond({
+          sessionId: thread.sessionId,
+          turn: 1,
+          prompt,
+          schema,
+          options: {
+            ...(temperature !== undefined && { temperature }),
+            ...(tokens !== undefined && { maximumResponseTokens: tokens }),
+            ...(this.samplingOf(chatOptions) && {
+              sampling: this.samplingOf(chatOptions)
+            }),
+            ...(include === false && { includeSchemaInPrompt: false })
+          }
+        }),
+        signal
+      )
       return await ending(queue, signal)
     } finally {
       this.close(thread)
@@ -2690,18 +2792,23 @@ export class AfmTextAdapter extends BaseTextAdapter<
         thread.turn = 1
         thread.queue = queue
         this.queues.set(thread.sessionId, thread)
-        await this.native.respond({
-          sessionId: thread.sessionId,
-          turn: 1,
-          prompt: [prompt, jsonAsk(outputSchema)].filter(Boolean).join("\n\n"),
-          options: {
-            ...(temperature !== undefined && { temperature }),
-            ...(tokens !== undefined && { maximumResponseTokens: tokens }),
-            ...(this.samplingOf(chatOptions) && {
-              sampling: this.samplingOf(chatOptions)
-            })
-          }
-        })
+        await this.within(
+          this.native.respond({
+            sessionId: thread.sessionId,
+            turn: 1,
+            prompt: [prompt, jsonAsk(outputSchema)]
+              .filter(Boolean)
+              .join("\n\n"),
+            options: {
+              ...(temperature !== undefined && { temperature }),
+              ...(tokens !== undefined && { maximumResponseTokens: tokens }),
+              ...(this.samplingOf(chatOptions) && {
+                sampling: this.samplingOf(chatOptions)
+              })
+            }
+          }),
+          signal
+        )
         for (;;) {
           const event = await queue.next(signal)
           // Text that is refused too isn't asked for again.
