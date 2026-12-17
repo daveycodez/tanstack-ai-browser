@@ -605,9 +605,11 @@ test("a call to a tool with no parameters never takes in a call written after it
 
 test("a call to a tool with no parameters is still no call where its block isn't whole, or the reply isn't only calls", () => {
   for (const text of [
-    // No closing mark, or a quote in its place.
-    "<ctrl42>call:editCards{removeCardsByName:{cards:[",
-    '<ctrl42>call:editCards{x:[}"',
+    // No closing mark, the arguments closed, and text after them, or no arguments opened.
+    "<ctrl42>call:editCards{}\nDone.",
+    '<ctrl42>call:editCards{x:[]}"',
+    "<ctrl42>call:editCards",
+    "<ctrl42>call:editCards Removing it now.",
     // A quote for its opening mark, with arguments that don't read.
     '"call:editCards{x:[}<ctrl43>',
     // A quote for its opening mark, with arguments that read: they're its input, which it takes none of.
@@ -624,6 +626,92 @@ test("a call to a tool with no parameters is still no call where its block isn't
     `<ctrl42>call:editCards{x:[}<ctrl43> done`
   ])
     assert.deepEqual(writtenCalls(text, [bare]), [], text)
+})
+
+test("a reply that ends inside a call to a tool with no parameters makes it, by its name alone", () => {
+  const lookupCards: Tool = { ...bare, name: "lookupCards" }
+  const lookup = { name: "lookupCards", arguments: {} }
+  // Seen on a Pixel (Gemini Nano 4, DeckGen, December 16, 2026): one `}` and the closing mark never came.
+  const pixel =
+    '<ctrl42>call:lookupCards{lookupCardsByName:{names:[<ctrl46>Thoughtseize<ctrl46>"]}'
+  assert.deepEqual(writtenCalls(pixel, [lookupCards]), [lookup])
+  for (const text of [
+    // Inside a string, a list or the arguments' own brace, or just after it, where <ctrl43> would be.
+    "<ctrl42>call:lookupCards{names:[<ctrl46>Thought",
+    '<ctrl42>call:lookupCards{names:["Thought',
+    "<ctrl42>call:lookupCards{names:[",
+    "<ctrl42>call:lookupCards{",
+    '<ctrl42>call:lookupCards{x:[}"',
+    "<ctrl42>call:lookupCards{}",
+    "<ctrl42>call:lookupCards {}\n  ",
+    // A string whose marks may end it two ways, the reply ending inside the arguments by both.
+    '<ctrl42>call:lookupCards{note:<ctrl46>Say "hi"<ctrl46>'
+  ])
+    assert.deepEqual(writtenCalls(text, [lookupCards]), [lookup], text)
+  // The last block, after whole ones, in order.
+  assert.deepEqual(
+    writtenCalls(`${SEEN}\n${pixel}`, [...tools, lookupCards]),
+    [removeAll, lookup]
+  )
+  for (const text of [
+    // Its arguments close before text, by either way of ending a string: that text may be the reply's own.
+    `${pixel}}\nThoughtseize makes each opponent discard.`,
+    '<ctrl42>call:lookupCards{names:[<ctrl46>Thoughtseize"]}\nThoughtseize makes each opponent discard.',
+    // Another call, opened with its mark or a quote, inside it.
+    `<ctrl42>call:lookupCards{${SEEN}`,
+    '<ctrl42>call:lookupCards{note:"call:lookupCards{',
+    // Opened with a quote, or after text.
+    '"call:lookupCards{names:[',
+    `Looking it up.\n${pixel}`,
+    // Before a whole block: it's no block of its own.
+    `${pixel}\n${SEEN}`
+  ])
+    assert.deepEqual(
+      writtenCalls(text, [...tools, lookupCards]),
+      [],
+      text
+    )
+  // A tool that takes parameters: what it would run with is cut off.
+  const withNames: Tool = {
+    name: "lookupCards",
+    description: "",
+    inputSchema: {
+      type: "object",
+      properties: { names: { type: "array", items: { type: "string" } } }
+    }
+  }
+  for (const text of [pixel, "<ctrl42>call:lookupCards{}"])
+    assert.deepEqual(writtenCalls(text, [withNames]), [], text)
+})
+
+test("a reply that ends inside a call to a tool with no parameters shows none of it, streamed or not", () => {
+  const lookupCards: Tool = { ...bare, name: "lookupCards" }
+  const pixel =
+    '<ctrl42>call:lookupCards{lookupCardsByName:{names:[<ctrl46>Thoughtseize<ctrl46>"]}'
+  for (const size of [1, 7, pixel.length]) {
+    const filter = callTextFilter({ holdLeadingSpace: true })
+    let shown = ""
+    for (let i = 0; i < pixel.length; i += size)
+      shown += filter.push(pixel.slice(i, i + size))
+    assert.equal(shown, "")
+    assert.deepEqual(filter.readCalls([lookupCards]), [
+      { name: "lookupCards", arguments: {} }
+    ])
+    assert.equal(filter.end(false), "")
+  }
+  // A tool that takes parameters: no call, and the reply is shown as written.
+  const filter = callTextFilter({ holdLeadingSpace: true })
+  assert.equal(filter.push(pixel), "")
+  assert.deepEqual(
+    filter.readCalls([
+      {
+        ...lookupCards,
+        inputSchema: { type: "object", properties: { names: {} } }
+      }
+    ]),
+    []
+  )
+  assert.equal(filter.end(false), pixel)
 })
 
 test("a tool that declares a parameter, even an optional one, isn't run by its name alone", () => {

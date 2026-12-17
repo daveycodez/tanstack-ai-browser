@@ -1128,6 +1128,72 @@ test("through chat(), the Pixel's call with a string opened by a token and close
   ])
 })
 
+test("through chat(), a reply that ends inside a call to a tool with no parameters runs it once, and shows none of it", async () => {
+  const ran: Array<string> = []
+  const tool = (inputSchema: Record<string, unknown>) => ({
+    name: "lookupCards",
+    description: "Looks cards up",
+    inputSchema,
+    execute: async (input: unknown) => {
+      ran.push(JSON.stringify(input))
+      return { ok: true }
+    }
+  })
+  const lookupCards = tool({
+    type: "object",
+    properties: {},
+    additionalProperties: false
+  })
+  // As Gemini Nano 4 wrote it on a Pixel (DeckGen, December 16, 2026): one `}` and the closing mark never came.
+  const reply =
+    '<ctrl42>call:lookupCards{lookupCardsByName:{names:[<ctrl46>Thoughtseize<ctrl46>"]}'
+  const send = async (
+    reply: string,
+    size: number,
+    tools: Array<ReturnType<typeof tool>>,
+    finishReason: "stop" | "length" = "stop"
+  ) => {
+    native.replies = [
+      [
+        ...streamed(reply, size).slice(0, -1),
+        { type: "done", text: reply, finishReason }
+      ],
+      streamed("Thoughtseize makes an opponent discard.")
+    ]
+    let text = ""
+    for await (const chunk of chat({
+      adapter: mlkitText({ native }),
+      threadId: "thread",
+      messages: [
+        user(
+          "what does Thoughtseize do? and what are some similar cards to it?"
+        )
+      ],
+      tools
+    } as never) as AsyncIterable<Chunk>)
+      if (chunk.type === "TEXT_MESSAGE_CONTENT") text += chunk.delta as string
+    return text
+  }
+  for (const size of [1, 1000])
+    assert.equal(
+      await send(reply, size, [lookupCards]),
+      "Thoughtseize makes an opponent discard."
+    )
+  assert.deepEqual(ran, ["{}", "{}"])
+  // Cut short, a tool that takes parameters, or text after the arguments: nothing runs, and the reply shows.
+  const withNames = tool({
+    type: "object",
+    properties: { names: { type: "array", items: { type: "string" } } }
+  })
+  const prose = `${reply}}\nThoughtseize makes an opponent discard.`
+  for (const size of [1, 1000]) {
+    assert.equal(await send(reply, size, [lookupCards], "length"), reply)
+    assert.equal(await send(reply, size, [withNames]), reply)
+    assert.equal(await send(prose, size, [lookupCards]), prose)
+  }
+  assert.equal(ran.length, 2)
+})
+
 test("through chat(), a written call ML Kit's history can't hold runs nothing, and the chat goes on", async () => {
   const ran: Array<unknown> = []
   const saveLabels = {
