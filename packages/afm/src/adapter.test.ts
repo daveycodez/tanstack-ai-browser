@@ -44,9 +44,15 @@ class FakeNative implements AfmNative {
   replies: Array<Array<Event>> = []
   /** Events once a response's waiting tool calls all have results, in turn. */
   resumes: Array<Array<Event>> = []
-  private listener: ((event: NativeEvent) => void) | undefined
+  /** Every listener registered now, each sent every event, as the native side does. */
+  private registered = new Set<(event: NativeEvent) => void>()
+  private listener = (event: NativeEvent) => {
+    for (const listener of [...this.registered]) listener(event)
+  }
   /** How many listeners are registered now. */
-  listeners = 0
+  get listeners() {
+    return this.registered.size
+  }
   private turns = new Map<string, number>()
   private waiting = new Map<string, Set<string>>()
 
@@ -55,12 +61,12 @@ class FakeNative implements AfmNative {
     return this.answer
   }
   async addListener(_name: "event", listener: (event: NativeEvent) => void) {
-    this.listener = listener
-    this.listeners += 1
+    // Each registration its own, as the native side's: the same function twice is two listeners.
+    const own = (event: NativeEvent) => listener(event)
+    this.registered.add(own)
     return {
       remove: async () => {
-        this.listeners -= 1
-        if (this.listener === listener) this.listener = undefined
+        this.registered.delete(own)
       }
     }
   }
@@ -7801,4 +7807,39 @@ test("a session the native side makes after its wait gave up, at stallTimeout or
     assert.equal(made.length, 1, stop)
     assert.ok(ended.includes(made[0]), stop)
   }
+})
+
+test("a listener the native side takes after its wait gave up is removed, and forwards nothing meanwhile: a response's events come once", async () => {
+  /** Holds the first listener's registration until it's released. */
+  const late = new (class extends EditingNative {
+    release = () => undefined as void
+    private hold: Promise<void> | undefined = new Promise<void>(
+      (go) => (this.release = go)
+    )
+    override async addListener(
+      name: "event",
+      listener: (event: NativeEvent) => void
+    ) {
+      const hold = this.hold
+      this.hold = undefined
+      await hold
+      return super.addListener(name, listener)
+    }
+  })()
+  const adapter = afmText({ native: late, stallTimeout: 30 })
+  const first = await run(adapter)
+  assert.equal(
+    (first.find((c) => c.type === "RUN_ERROR") as { code?: string })?.code,
+    "stalled"
+  )
+  late.replies = [REPLY]
+  // The first registration comes late: before the next request's events, and while they're sent.
+  late.release()
+  await new Promise((resolve) => setTimeout(resolve, 5))
+  const next = await run(adapter)
+  assert.equal(textIn(next), "Hello there")
+  await new Promise((resolve) => setTimeout(resolve, 20))
+  assert.equal(late.listeners, 1)
+  await adapter.destroy()
+  assert.equal(late.listeners, 0)
 })

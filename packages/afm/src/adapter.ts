@@ -1072,13 +1072,24 @@ export class AfmTextAdapter extends BaseTextAdapter<
 
   /** Routes the native events to their thread's response. Listens once, until `destroy()`. */
   private listen(signal: AbortSignal | undefined) {
-    this.listening ??= this.asked(
-      this.native.addListener("event", (event) => {
+    if (!this.listening) {
+      // Given up on (`stallTimeout`), a registration forwards nothing from then on, and one the native side makes
+      // later is removed then: the next request's own listener is the only one, and no event comes twice.
+      let live = true
+      const registering = this.native.addListener("event", (event) => {
+        if (!live) return
         const thread = this.queues.get(event.sessionId)
         if (thread && event.turn === thread.turn) thread.queue?.push(event)
-      }),
-      () => (this.listening = undefined)
-    )
+      })
+      this.listening = this.asked(registering, () => {
+        live = false
+        this.listening = undefined
+        void registering.then(
+          (handle) => handle.remove(),
+          () => undefined
+        )
+      })
+    }
     return this.within(this.listening, signal)
   }
 
