@@ -1197,6 +1197,12 @@ test("through chat(), a reply that ends inside a call to a tool with no paramete
     const quoted =
       "<ctrl42>call:lookupCards{board:<ctrl46>sideboard\"\nI won't clear your deck without confirmation."
     assert.equal(await send(quoted, size, [lookupCards]), quoted)
+    for (const short of [
+      "<ctrl42>call:lookupCards{\nNo.",
+      '<ctrl42>call:lookupCards{board:<ctrl46>sideboard"\nCancelled.',
+      '<ctrl42>call:lookupCards{board:<ctrl46>sideboard"\n確認なしには削除できません。'
+    ])
+      assert.equal(await send(short, size, [lookupCards]), short)
   }
   assert.equal(ran.length, 2)
 })

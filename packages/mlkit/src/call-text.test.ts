@@ -641,11 +641,10 @@ test("a reply that ends inside a call to a tool with no parameters makes it, by 
     '<ctrl42>call:lookupCards{names:["Thought',
     "<ctrl42>call:lookupCards{names:[",
     "<ctrl42>call:lookupCards{",
-    '<ctrl42>call:lookupCards{x:[}"',
     "<ctrl42>call:lookupCards{}",
     "<ctrl42>call:lookupCards {}\n  ",
     // A string whose marks may end it two ways, the reply ending inside the arguments by both.
-    '<ctrl42>call:lookupCards{note:<ctrl46>Say "hi"<ctrl46>',
+    '<ctrl42>call:lookupCards{note:<ctrl46>Say hi<ctrl46>,b:"x',
     // Keys and literal values, one still being written.
     "<ctrl42>call:lookupCards{n:1,ok:true,x:null,y:-2.5e3}",
     "<ctrl42>call:lookupCards{n:1,ok:tr",
@@ -680,7 +679,17 @@ test("a reply that ends inside a call to a tool with no parameters makes it, by 
     "<ctrl42>call:lookupCards{board:<ctrl46>sideboard\"\nI won't clear your deck without confirmation.",
     "<ctrl42>call:lookupCards{board:\"sideboard<ctrl46>\nI won't clear your deck without confirmation.",
     "<ctrl42>call:lookupCards{names:[<ctrl46>Opt\" I won't do that.",
-    `${SEEN}\n<ctrl42>call:lookupCards{board:<ctrl46>sideboard"\nI won't do that.`
+    `${SEEN}\n<ctrl42>call:lookupCards{board:<ctrl46>sideboard"\nI won't do that.`,
+    // Short, or in a language without spaces between words: no arguments are written so either.
+    "<ctrl42>call:lookupCards{\nNo.",
+    '<ctrl42>call:lookupCards{board:<ctrl46>sideboard"\nCancelled.',
+    '<ctrl42>call:lookupCards{board:<ctrl46>sideboard"\n確認なしには削除できません。',
+    "<ctrl42>call:lookupCards{\n確認なしには削除できません。",
+    "<ctrl42>call:lookupCards{n:1}.",
+    // Read with a string ending at the other kind of mark, text outside it: it may be the reply's own.
+    '<ctrl42>call:lookupCards{note:<ctrl46>Say "hi"<ctrl46>',
+    // Brackets that don't match.
+    '<ctrl42>call:lookupCards{x:[}"'
   ])
     assert.deepEqual(writtenCalls(text, [...tools, lookupCards]), [], text)
   // A tool that takes parameters: what it would run with is cut off.
