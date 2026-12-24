@@ -121,10 +121,15 @@ test("a dialog's field is left to the dialog", () => {
 })
 
 for (const other of ["nothing", "button"] as const) {
-  test(`the field losing focus to ${other} keeps the layout up until the keyboard goes`, () => {
+  test(`the field losing focus to ${other} keeps the layout up until the keyboard has gone`, () => {
     page.focus("field")
     page.resize(800, 500)
     page.focus(other)
+    // Its height can change a little, and the page can turn.
+    page.resize(800, 501)
+    assert.deepEqual(page.style, fitted(299, 501))
+    page.resize(400, 250)
+    assert.deepEqual(page.style, fitted(150, 250))
     page.resize(800, 500)
     assert.deepEqual(page.style, fitted(300, 500))
     page.resize(800, 800)

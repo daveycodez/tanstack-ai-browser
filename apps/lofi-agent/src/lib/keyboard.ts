@@ -7,6 +7,12 @@ import { useEffect, useRef } from "react"
  */
 const MIN_HEIGHT = 240
 
+/**
+ * The least an on-screen keyboard covers, in px. iOS 26 can leave the visible
+ * part of the page 68px short after the keyboard has gone.
+ */
+const MIN_KEYBOARD = 100
+
 /** What the keyboard opens for. */
 const FIELD = "input, textarea, [contenteditable]"
 
@@ -36,26 +42,23 @@ export function keepAboveKeyboard(layout: HTMLElement): () => void {
   const viewport = window.visualViewport
   if (!viewport) return () => undefined
   let inset = 0
-  let visible = 0
   let margin = ""
   let height = ""
 
   const update = () => {
     const focused = document.activeElement
     const pageHeight = document.documentElement.clientHeight
-    const lastVisible = visible
-    // The visible part's height, at any pinch zoom.
-    visible = Math.round(viewport.height * viewport.scale)
+    // The page's height less the visible part's, at any pinch zoom.
+    const covered = Math.round(pageHeight - viewport.height * viewport.scale)
     const isInLayout = layout.contains(focused)
     // With no field focused, a layout above the keyboard stays there until
-    // the keyboard starts to go. Not until all of the page is visible: iOS 26
-    // can leave the visible part 68px short after the keyboard has gone.
+    // the keyboard has gone.
     const isOurs =
       (isInLayout && focused?.matches(FIELD)) ||
       (inset > 0 &&
-        visible <= lastVisible &&
+        covered >= MIN_KEYBOARD &&
         (isInLayout || !focused || focused === document.body))
-    inset = isOurs ? Math.max(0, pageHeight - visible) : 0
+    inset = isOurs ? Math.max(0, covered) : 0
 
     const top = Math.min(inset, Math.max(0, pageHeight - MIN_HEIGHT))
     const nextMargin = top ? `${top}px` : ""

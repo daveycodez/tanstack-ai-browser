@@ -22,7 +22,7 @@
 @custom-variant short (@container layout (max-height: 40rem));
 /*
  * Hardly any height (a phone in landscape with its keyboard open): no starter
- * prompts, and a message box of two lines, so its buttons stay in view.
+ * prompts, so the message box's buttons stay in view.
  */
 @custom-variant tiny (@container layout (max-height: 18rem));
 
