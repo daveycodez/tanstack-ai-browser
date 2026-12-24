@@ -114,7 +114,7 @@ pnpm nx lint lofi-agent
 pnpm nx deploy lofi-agent      # build, then cf deploy to Cloudflare Workers
 ```
 
-Deploying needs a Cloudflare account (`pnpm exec cf auth login`). No environment variables or API keys are required.
+Deploying needs a Cloudflare account (`pnpm --dir apps/lofi-agent exec cf auth login`). No environment variables or API keys are required.
 
 ### Desktop (Electron), iOS and Android (Capacitor)
 
