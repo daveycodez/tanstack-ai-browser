@@ -56,6 +56,11 @@ class FakeCaches {
 }
 
 let caches: FakeCaches
+/** The model files stored, with or without a record that leads to them. */
+const files = () =>
+  [...caches.entries.keys()].filter(
+    (url) => !url.startsWith("https://litert-lm.invalid/")
+  )
 let requests: Array<{ url: string; init: RequestInit | undefined }>
 let answer: () => Response
 
@@ -179,10 +184,11 @@ test("a model whose file is gone isn't stored, whatever its record says", async 
   assert.equal(await readFile(FILE, env()), undefined)
 })
 
-test("removing a model removes its file and its record", async () => {
+test("removing a model removes its file", async () => {
   await downloadFile(MODEL, FILE, {}, env())
   assert.equal(await removeFile(MODEL, env()), true)
-  assert.equal(caches.entries.size, 0)
+  assert.deepEqual(files(), [])
+  assert.equal(await storedFile(MODEL, env()), undefined)
   assert.equal(await removeFile(MODEL, env()), false)
 })
 
@@ -201,41 +207,63 @@ test("removing a model removes the files earlier versions stored for a backend t
   store(MODEL, "?backend=3", "https://huggingface.co/a.litertlm")
   store("owner/model-2", "?backend=3", "https://huggingface.co/b.litertlm")
   assert.equal(await removeFile(MODEL, env()), true)
-  assert.deepEqual(
-    [...caches.entries.keys()],
-    [
-      "https://huggingface.co/b.litertlm",
-      "https://litert-lm.invalid/resolved/owner%2Fmodel-2?backend=3"
-    ]
-  )
+  assert.deepEqual(files(), ["https://huggingface.co/b.litertlm"])
   assert.equal(await removeFile(MODEL, env()), false)
 })
 
-test("a download that ends while its model is being removed stays whole", async () => {
-  // The removal has looked for records and found none when the download ends.
-  const racing: StorageEnvironment = {
+/** Cache Storage as a removal has it when a download of `file` ends right after the removal's `step`th step. */
+const downloadEndsAfter = (
+  step: number,
+  file: { url: string }
+): StorageEnvironment => {
+  let steps = 0
+  const then =
+    <T>(run: (...asked: Array<never>) => Promise<T>) =>
+    async (...asked: Array<never>) => {
+      const result = await run(...asked)
+      if (++steps === step) await downloadFile(MODEL, file, {}, env())
+      return result
+    }
+  return {
     ...env(),
     caches: {
       open: async (name) => {
         const cache = await caches.open(name)
-        const during =
-          <T>(look: (...asked: Array<never>) => Promise<T>) =>
-          async (...asked: Array<never>) => {
-            const found = await look(...asked)
-            await downloadFile(MODEL, FILE, {}, env())
-            return found
-          }
         return {
-          ...cache,
-          keys: during(cache.keys)
+          keys: then(cache.keys),
+          match: then(cache.match),
+          delete: then(cache.delete)
         } as unknown as Cache
       }
     }
   }
-  assert.equal(await removeFile(MODEL, racing), false)
+}
+
+test("a download that ends while its model is being removed stays whole", async () => {
+  // The removal has looked for records and found none when the download ends.
+  assert.equal(await removeFile(MODEL, downloadEndsAfter(1, FILE)), false)
   assert.equal((await storedFile(MODEL, env()))?.url, FILE.url)
   assert.equal(await removeFile(MODEL, env()), true)
-  assert.equal(caches.entries.size, 0)
+  assert.deepEqual(files(), [])
+})
+
+test("a download that ends at any step of a removal leaves no file the next removal can't find", async () => {
+  const newer = { url: FILE.url.replace("abc123", "def456") }
+  for (const file of [FILE, newer])
+    for (const step of [1, 2, 3]) {
+      // The model's record is there and its file isn't: why it's downloaded again.
+      caches = new FakeCaches()
+      await downloadFile(MODEL, FILE, {}, env())
+      caches.entries.delete(FILE.url)
+      await removeFile(MODEL, downloadEndsAfter(step, file))
+      const stored = await storedFile(MODEL, env())
+      const at = `${file.url}, step ${step}`
+      assert.deepEqual(files(), stored ? [stored.url] : [], at)
+      // Once the removal has deleted its file, the download's is a new one, and stays.
+      if (step === 3) assert.equal(stored?.url, file.url, at)
+      await removeFile(MODEL, env())
+      assert.deepEqual(files(), [], at)
+    }
 })
 
 test("without Cache Storage nothing is stored, and a download says so", async () => {

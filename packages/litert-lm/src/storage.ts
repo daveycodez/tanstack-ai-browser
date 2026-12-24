@@ -140,8 +140,10 @@ export async function downloadFile(
 }
 
 /**
- * Removes a model's stored file. Returns whether it was stored. Earlier
- * versions kept a file per backend, named in the record's query
+ * Removes a model's stored file. Returns whether it was stored. Its record
+ * stays, as nothing without the file: deleting it could delete the one a
+ * download ending meanwhile has just written, and nothing would lead to that
+ * file. Earlier versions kept a file per backend, named in the record's query
  * (`?backend=3`): nothing loads those any more, and they go too.
  */
 export async function removeFile(
@@ -150,16 +152,13 @@ export async function removeFile(
 ): Promise<boolean> {
   if (!env) return false
   const cache = await env.caches.open(MODEL_CACHE)
-  // Only the records found here go: a download may be storing another meanwhile.
   const records = await cache.keys(recordUrl(model), { ignoreSearch: true })
   const removed = await Promise.all(
     records.map(async ({ url }) => {
       const record = await cache.match(url)
       if (!record) return false
       const file = (await record.json()) as ModelFile
-      const stored = await cache.delete(file.url)
-      await cache.delete(url)
-      return stored
+      return cache.delete(file.url)
     })
   )
   return removed.includes(true)
