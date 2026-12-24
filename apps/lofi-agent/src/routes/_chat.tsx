@@ -35,7 +35,7 @@ import { McpServersModal } from "#/components/mcp/mcp-servers-modal"
 import { SettingsModal } from "#/components/settings/settings-modal"
 import { copyText, formatChatLog } from "#/lib/chat-log"
 import { openDb, threadsCollection, useDb } from "#/lib/db"
-import { useKeyboardInset } from "#/lib/keyboard"
+import { useAboveKeyboard } from "#/lib/keyboard"
 import { setting } from "#/lib/settings"
 import { threadMessages } from "#/chat/persistence"
 import { safeAreaBoundary } from "#/lib/safe-area"
@@ -94,7 +94,7 @@ function Assistant() {
   }
   const threadId = sessionId ?? draftId
 
-  const layoutRef = useKeyboardInset<HTMLDivElement>()
+  const layoutRef = useAboveKeyboard<HTMLDivElement>()
   const sidebarOpen = sidebarOpenSetting.use()
   const [drawerOpen, setDrawerOpen] = useState(false)
   const [mcpOpen, setMcpOpen] = useState(false)

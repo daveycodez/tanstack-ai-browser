@@ -11,7 +11,7 @@ const MIN_HEIGHT = 240
  * Keeps a full-height layout above the on-screen keyboard on iOS, in Safari
  * and in the app. iOS leaves the page as tall as it was and scrolls all of it
  * up, so the header leaves the screen and the keyboard can cover the bottom.
- * Returns the ref for the layout's element.
+ * Returns what stops it.
  *
  * While the keyboard is open the layout gives up its height at the top (a
  * margin takes its place) and the page stays scrolled down by as much. The
@@ -21,7 +21,7 @@ const MIN_HEIGHT = 240
  * instead makes the page jump: iOS scrolls all the same and has to be
  * scrolled back.
  *
- * Only for the layout's own fields: a dialog over it moves itself clear of the
+ * Only for focus in the layout: a dialog over it moves itself clear of the
  * keyboard (React Aria), and needs the page's scroll left alone.
  *
  * Browsers that resize the page for the keyboard have nothing to give up:
@@ -29,54 +29,69 @@ const MIN_HEIGHT = 240
  * interactive-widget=resizes-content (src/routes/__root.tsx), which iOS
  * doesn't know.
  */
-export function useKeyboardInset<T extends HTMLElement>() {
+export function keepAboveKeyboard(layout: HTMLElement): () => void {
+  const viewport = window.visualViewport
+  if (!viewport) return () => undefined
+  let inset = 0
+  let margin = ""
+  let height = ""
+
+  const update = () => {
+    const focused = document.activeElement
+    // With nothing focused, a layout above the keyboard stays there until the
+    // keyboard has gone.
+    const isOurs =
+      layout.contains(focused) ||
+      (inset > 0 && (!focused || focused === document.body))
+    const pageHeight = document.documentElement.clientHeight
+    // The page's height less the visible part's, at any pinch zoom.
+    const covered = Math.round(pageHeight - viewport.height * viewport.scale)
+    inset = isOurs ? Math.max(0, covered) : 0
+
+    const top = Math.min(inset, Math.max(0, pageHeight - MIN_HEIGHT))
+    const nextMargin = top ? `${top}px` : ""
+    // Its height itself, not padding: Safari doesn't check the layout's
+    // container queries again when only the padding changed.
+    const nextHeight = top ? `${pageHeight - top}px` : ""
+    // Both, as the page can change height under the same keyboard.
+    const isChanged = nextMargin !== margin || nextHeight !== height
+    if (isChanged) {
+      margin = layout.style.marginTop = nextMargin
+      height = layout.style.height = nextHeight
+    }
+
+    // Zoomed in, the page scrolls freely.
+    if (!inset || viewport.scale !== 1) return
+    // The transcript just changed height, and a message being edited in it
+    // may be out of view.
+    if (isChanged && layout.contains(focused)) {
+      focused?.scrollIntoView({ block: "nearest" })
+    }
+    if (Math.round(window.scrollY) !== inset) window.scrollTo(0, inset)
+  }
+
+  update()
+  viewport.addEventListener("resize", update)
+  viewport.addEventListener("scroll", update)
+  window.addEventListener("resize", update)
+  // The keyboard can stay open as focus moves to or from a dialog.
+  document.addEventListener("focusin", update)
+  return () => {
+    viewport.removeEventListener("resize", update)
+    viewport.removeEventListener("scroll", update)
+    window.removeEventListener("resize", update)
+    document.removeEventListener("focusin", update)
+    layout.style.marginTop = ""
+    layout.style.height = ""
+  }
+}
+
+/** The ref for a full-height layout to keep above the on-screen keyboard. */
+export function useAboveKeyboard<T extends HTMLElement>() {
   const ref = useRef<T>(null)
-
-  useEffect(() => {
-    const viewport = window.visualViewport
-    if (!viewport) return
-    let inset = 0
-
-    const update = () => {
-      const layout = ref.current
-      if (!layout) return
-      // The page's height less the visible part's, at any pinch zoom.
-      const height = document.documentElement.clientHeight
-      const keyboard = Math.round(height - viewport.height * viewport.scale)
-      const focused = document.activeElement
-      const next = layout.contains(focused) ? Math.max(0, keyboard) : 0
-      if (next !== inset) {
-        inset = next
-        const top = Math.min(inset, Math.max(0, height - MIN_HEIGHT))
-        // Its height itself, not padding: Safari doesn't check the layout's
-        // container queries again when only the padding changed.
-        layout.style.marginTop = top ? `${top}px` : ""
-        layout.style.height = top ? `${height - top}px` : ""
-        // The transcript just got shorter, and a message being edited in it
-        // may be out of view.
-        if (inset) focused?.scrollIntoView({ block: "nearest" })
-      }
-      // Zoomed in, the page scrolls freely.
-      if (
-        inset &&
-        viewport.scale === 1 &&
-        Math.round(window.scrollY) !== inset
-      ) {
-        window.scrollTo(0, inset)
-      }
-    }
-
-    update()
-    viewport.addEventListener("resize", update)
-    viewport.addEventListener("scroll", update)
-    // The keyboard can stay open as focus moves to or from a dialog.
-    document.addEventListener("focusin", update)
-    return () => {
-      viewport.removeEventListener("resize", update)
-      viewport.removeEventListener("scroll", update)
-      document.removeEventListener("focusin", update)
-    }
-  }, [])
-
+  useEffect(
+    () => (ref.current ? keepAboveKeyboard(ref.current) : undefined),
+    []
+  )
   return ref
 }

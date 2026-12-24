@@ -33,8 +33,7 @@ export function ConversationContent({
   className?: string
   children: ReactNode
 }) {
-  const { scrollRef, contentRef, scrollToBottom, state } =
-    useStickToBottomContext()
+  const { scrollRef, contentRef, state } = useStickToBottomContext()
 
   // Stick-to-bottom watches the content's height, not the space it has. When
   // that shrinks (the keyboard opens, the composer grows) the end of the chat
@@ -44,22 +43,22 @@ export function ConversationContent({
   useEffect(() => {
     const scroller = scrollRef.current
     if (!scroller) return
-    let timer: ReturnType<typeof setTimeout> | undefined
     const observer = new ResizeObserver(() => {
       if (!state.isAtBottom) return
-      // Set through `state`, so the scroll event to come counts as its own.
       state.scrollTop = state.calculatedTargetScrollTop
-      // The event may have come already, if something measured the page
-      // before this: it stops the following 1 ms later. Start it again.
-      clearTimeout(timer)
-      timer = setTimeout(() => void scrollToBottom("instant"), 10)
+      // How stick-to-bottom marks a resize of the content: until the next
+      // frame, a scroll event is the resize's and not the user's. Scrolling
+      // up with the wheel and stopScroll (editing a message) still count.
+      const mark = (state.resizeDifference ||= 1)
+      requestAnimationFrame(() => {
+        setTimeout(() => {
+          if (state.resizeDifference === mark) state.resizeDifference = 0
+        }, 1)
+      })
     })
     observer.observe(scroller)
-    return () => {
-      clearTimeout(timer)
-      observer.disconnect()
-    }
-  }, [scrollRef, scrollToBottom, state])
+    return () => observer.disconnect()
+  }, [scrollRef, state])
 
   return (
     <ScrollShadow
