@@ -33,7 +33,7 @@ Universal Sentence Encoder as MediaPipe publishes it for its TextEmbedder: a 6.1
 
 `mediaPipeEmbedding(model = "universal-sentence-encoder", config?)` takes the load options (`MediaPipeEmbeddingConfig`), passed to MediaPipe as they are:
 
-- `delegate`: `"CPU"` (MediaPipe's default) or `"GPU"`, MediaPipe's `baseOptions.delegate`. MediaPipe 1.2.2 runs this model on the CPU either way (TFLite's XNNPACK in WebAssembly): with `"GPU"` it still creates the CPU delegate and returns the same vectors.
+- `delegate`: `"CPU"` (MediaPipe's default) or `"GPU"`, MediaPipe's `baseOptions.delegate`. MediaPipe 1.5.0 runs this model on the CPU either way (TFLite's XNNPACK in WebAssembly): with `"GPU"` it still creates the CPU delegate and returns the same vectors.
 - `modelAssetPath`: MediaPipe's `baseOptions.modelAssetPath`, the model's TFLite file, to serve it yourself, or another MediaPipe text embedder model.
 - `wasmPath`: the folder MediaPipe's WebAssembly is served from (see below).
 
@@ -60,6 +60,8 @@ Each adapter creates its own TextEmbedder, on its first `embed()` or `create()`.
 - MediaPipe's WebAssembly (6 MB), from the installed `@mediapipe/tasks-text`'s own folder on jsDelivr: `https://cdn.jsdelivr.net/npm/@mediapipe/tasks-text@1.5.0/wasm`. It has to match MediaPipe's JavaScript, so it's the same version. To host it yourself, serve `node_modules/@mediapipe/tasks-text/wasm` and pass its URL as `wasmPath`.
 
 MediaPipe fetches them itself, so the browser's HTTP cache keeps them between loads. Both load on cross-origin isolated pages (`Cross-Origin-Embedder-Policy: require-corp`): Google's storage sends CORS (`Access-Control-Allow-Origin: *`), and jsDelivr sends CORS and `Cross-Origin-Resource-Policy: cross-origin`.
+
+**Google's usage metrics:** the text stays on the device, but MediaPipe itself sends Google metrics about how it's used and how fast it runs (to `odml.pa.googleapis.com`), and documents no option to turn that off. Its [privacy notice](https://www.npmjs.com/package/@mediapipe/tasks-text) makes the app responsible for its users' consent where the law asks for it.
 
 Embedding runs on the page's main thread, about 50 ms per short sentence once warm (measured in Chromium on an M3 Ultra).
 
