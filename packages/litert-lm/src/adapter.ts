@@ -33,6 +33,7 @@ import type {
   ConversationConfig,
   EngineConfig,
   Message,
+  ModelLoadSettings,
   SessionConfig,
   Tool as LiteRtTool
 } from "@litert-lm/core"
@@ -73,14 +74,25 @@ export type DownloadProgressCallback = (progress: number) => void
  */
 export type LiteRtLmModel = LiteRtLmChatModel | (string & {})
 
+/**
+ * LiteRT-LM's `EngineConfig` without the model and how it's loaded
+ * (`ModelLoadSettings`: its cache, progress and abort signal). The adapter
+ * loads the model itself, and callers with the same settings share the
+ * engine, so those are each caller's own: see `create`.
+ */
+type LiteRtLmEngineSettings = Omit<
+  EngineConfig,
+  "model" | keyof ModelLoadSettings
+>
+
 export type LiteRtLmConfig = {
   /**
-   * LiteRT-LM's own `EngineConfig`, as given, without the model: the
-   * context length (`maxNumTokens`), the backend, and so on.
+   * LiteRT-LM's own `EngineConfig`, as given, without the model and how it's
+   * loaded: the context length (`maxNumTokens`), the backend, and so on.
    * `benchmarkEnabled` is on unless set here: it's where a response's token
    * counts come from.
    */
-  engineSettings?: Omit<EngineConfig, "model">
+  engineSettings?: LiteRtLmEngineSettings
   /**
    * The folder LiteRT-LM's WASM files load from (its `loadLiteRtLm`), to
    * serve them yourself: the package's `wasm` folder. By default the runtime
@@ -147,6 +159,28 @@ export const modelInput = (model: string) =>
     ? `hf://${model}`
     : model
 
+/** LiteRT-LM's `Backend.GPU_ARTISAN`: the package itself is only imported once a model loads. */
+const GPU_ARTISAN = 1
+
+/**
+ * Fails for a backend the model's file doesn't run on, as `Engine.create`
+ * does for a `hf://` model. The engine gets the file's bytes or URL here, so
+ * it can't tell, and would run on another backend or fail while loading.
+ */
+function checkBackend(model: string, file: ModelFile, backend?: number) {
+  const input = modelInput(model)
+  if (backend === undefined || backend === GPU_ARTISAN) return
+  if (!input.startsWith("hf://")) return
+  const name = new URL(file.url).pathname.split("/").at(-1) ?? ""
+  if (!/-gpu\.litertlm$/i.test(name)) return
+  throw Object.assign(
+    new Error(
+      `${model}'s ${name} only runs on LiteRT-LM's Backend.GPU_ARTISAN. Leave \`backend\` unset to use it, or name a file for the backend you want: hf://owner/name/file.litertlm`
+    ),
+    { code: "unsupported-backend" }
+  )
+}
+
 function offeredTools(
   options: Pick<TextOptions, "toolChoice" | "tools">
 ): ReadonlyArray<Tool> {
@@ -210,7 +244,7 @@ export class LiteRtLmTextAdapter<
   override readonly provider = "litert-lm" as const
   override readonly api = "litert-lm" as const
   override readonly inputModalities = ["text"] as const
-  private readonly engineSettings: Omit<EngineConfig, "model">
+  private readonly engineSettings: LiteRtLmEngineSettings
   private readonly wasmPath: string | undefined
   private readonly accessToken: string | undefined
   private readonly onDownloadProgress: DownloadProgressCallback | undefined
@@ -358,6 +392,7 @@ export class LiteRtLmTextAdapter<
             ? found.url
             : new URL(found.url, document.baseURI).href
       }
+      checkBackend(this.model, file, this.engineSettings.backend)
       if (typeof caches === "undefined")
         return this.accessToken
           ? { url: file.url, accessToken: this.accessToken }
@@ -373,6 +408,7 @@ export class LiteRtLmTextAdapter<
         this.downloading--
       }
     }
+    checkBackend(this.model, file, this.engineSettings.backend)
     const bytes = await readFile(file)
     if (!bytes) throw new Error(`${this.model}'s stored file is gone`)
     return bytes

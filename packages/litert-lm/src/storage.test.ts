@@ -15,6 +15,12 @@ const FILE = {
   url: "https://huggingface.co/owner/model/resolve/abc123/model.litertlm"
 }
 
+/** Whether a stored URL answers a request, as Cache Storage's `ignoreSearch` has it. */
+const matches = (url: string, request: string, options?: CacheQueryOptions) =>
+  options?.ignoreSearch
+    ? url.split("?")[0] === request.split("?")[0]
+    : url === request
+
 /** Cache Storage in memory: an entry appears once its body has been read whole. */
 class FakeCaches {
   opened: Array<string> = []
@@ -33,8 +39,19 @@ class FakeCaches {
         const bytes = new Uint8Array(await response.arrayBuffer())
         entries.set(request, { bytes, headers: response.headers })
       },
-      async delete(request: string) {
-        return entries.delete(request)
+      async matchAll(request: string, options?: CacheQueryOptions) {
+        return [...entries]
+          .filter(([url]) => matches(url, request, options))
+          .map(
+            ([, { bytes, headers }]) => new Response(bytes.slice(), { headers })
+          )
+      },
+      async delete(request: string, options?: CacheQueryOptions) {
+        const found = [...entries.keys()].filter((url) =>
+          matches(url, request, options)
+        )
+        for (const url of found) entries.delete(url)
+        return found.length > 0
       }
     } as unknown as Cache
   }
@@ -168,6 +185,31 @@ test("removing a model removes its file and its record", async () => {
   await downloadFile(MODEL, FILE, {}, env())
   assert.equal(await removeFile(MODEL, env()), true)
   assert.equal(caches.entries.size, 0)
+  assert.equal(await removeFile(MODEL, env()), false)
+})
+
+test("removing a model removes the files earlier versions stored for a backend too", async () => {
+  // Earlier versions kept a file per backend, under a record that named it.
+  const store = (model: string, query: string, url: string) => {
+    const headers = new Headers()
+    const bytes = (value: string) => new TextEncoder().encode(value)
+    caches.entries.set(url, { bytes: bytes("weights"), headers })
+    caches.entries.set(
+      `https://litert-lm.invalid/resolved/${encodeURIComponent(model)}${query}`,
+      { bytes: bytes(JSON.stringify({ url })), headers }
+    )
+  }
+  store(MODEL, "?backend=1", "https://huggingface.co/a-gpu.litertlm")
+  store(MODEL, "?backend=3", "https://huggingface.co/a.litertlm")
+  store("owner/model-2", "?backend=3", "https://huggingface.co/b.litertlm")
+  assert.equal(await removeFile(MODEL, env()), true)
+  assert.deepEqual(
+    [...caches.entries.keys()],
+    [
+      "https://huggingface.co/b.litertlm",
+      "https://litert-lm.invalid/resolved/owner%2Fmodel-2?backend=3"
+    ]
+  )
   assert.equal(await removeFile(MODEL, env()), false)
 })
 

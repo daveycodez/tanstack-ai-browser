@@ -139,16 +139,23 @@ export async function downloadFile(
   )
 }
 
-/** Removes a model's stored file. Returns whether it was stored. */
+/**
+ * Removes a model's stored file. Returns whether it was stored. Earlier
+ * versions kept a file per backend, named in the record's query
+ * (`?backend=3`): nothing loads those any more, and they go too.
+ */
 export async function removeFile(
   model: string,
   env = environment()
 ): Promise<boolean> {
   if (!env) return false
   const cache = await env.caches.open(MODEL_CACHE)
-  const record = await cache.match(recordUrl(model))
-  if (!record) return false
-  const file = (await record.json()) as ModelFile
-  await cache.delete(recordUrl(model))
-  return cache.delete(file.url)
+  const everyBackend = { ignoreSearch: true }
+  const records = await cache.matchAll(recordUrl(model), everyBackend)
+  const files = await Promise.all(
+    records.map((record) => record.json() as Promise<ModelFile>)
+  )
+  await cache.delete(recordUrl(model), everyBackend)
+  const removed = await Promise.all(files.map(({ url }) => cache.delete(url)))
+  return removed.includes(true)
 }

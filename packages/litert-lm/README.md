@@ -61,7 +61,7 @@ Any other model LiteRT-LM's web runtime takes loads too. For one the catalog doe
 
 `litertLmText(model, config)`:
 
-- `engineSettings`: LiteRT-LM's own [`EngineConfig`](https://developers.google.com/edge/litert-lm/js), without the model, as given: the context length (`maxNumTokens`), the backend, and so on. `benchmarkEnabled` is on unless you set it: a response's token counts come from it. The `backend` doesn't change which of a repository's files loads: that's LiteRT-LM's pick, a `-gpu.litertlm` file where there is one. For another file, name it: `hf://owner/name/file.litertlm`.
+- `engineSettings`: LiteRT-LM's own [`EngineConfig`](https://developers.google.com/edge/litert-lm/js), without the model and how it's loaded (its cache, progress and `signal`, which are the adapter's: see `create`), as given: the context length (`maxNumTokens`), the backend, and so on. `benchmarkEnabled` is on unless you set it: a response's token counts come from it. The `backend` doesn't change which of a repository's files loads: that's LiteRT-LM's pick, a `-gpu.litertlm` file where there is one. A `-gpu.litertlm` file only runs on `Backend.GPU_ARTISAN`, its default, and fails with the code `unsupported-backend` for any other. For another file, name it: `hf://owner/name/file.litertlm`.
 - `wasmPath`: the folder LiteRT-LM's WASM files load from (its `loadLiteRtLm`), to serve them yourself: the `wasm` folder of `@litert-lm/core`. By default the runtime loads them from its CDN (jsDelivr).
 - `accessToken`: a Hugging Face access token for a gated or private model. It is sent when the model's name is resolved and with the download, and never stored.
 - `onDownloadProgress`: hears the model's download, 0 to 1.

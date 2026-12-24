@@ -9,8 +9,10 @@ import type {
   Message,
   MessageLike
 } from "@litert-lm/core"
+import { Backend } from "@litert-lm/core"
 
 import { litertLmText, modelInput } from "./adapter.js"
+import type { LiteRtLmConfig } from "./adapter.js"
 import type {
   LiteRtLmRuntime,
   RuntimeConversation,
@@ -88,6 +90,8 @@ class FakeRuntime implements LiteRtLmRuntime {
   hold: Promise<void> | undefined
   loaded: Array<string> = []
   failure: Error | undefined
+  /** The file a repository's name resolves to. */
+  file = "model.litertlm"
 
   Engine = {
     create: async (settings: EngineConfig): Promise<RuntimeEngine> => {
@@ -139,7 +143,7 @@ class FakeRuntime implements LiteRtLmRuntime {
     return {
       model: model.startsWith("hf://")
         ? {
-            url: `https://huggingface.co/${model.slice(5)}/resolve/abc123/model.litertlm`,
+            url: `https://huggingface.co/${model.slice(5)}/resolve/abc123/${this.file}`,
             size: 100
           }
         : model
@@ -227,6 +231,47 @@ test("a repository name loads as its hf:// URI, with LiteRT-LM's settings as giv
       model: `https://huggingface.co/${GEMMA}/resolve/abc123/model.litertlm`
     }
   ])
+})
+
+test("a backend a repository's GPU file doesn't run on fails before anything downloads", async () => {
+  runtime.file = "model-gpu.litertlm"
+  for (const backend of [Backend.GPU, Backend.CPU]) {
+    const { chunks } = await stream(
+      GEMMA,
+      { messages: [user("hi")] },
+      { engineSettings: { backend } }
+    )
+    const failed = chunks.at(-1) as Chunk
+    assert.equal(failed.type, "RUN_ERROR")
+    assert.equal(failed.code, "unsupported-backend")
+    assert.match(String(failed.message), /model-gpu\.litertlm only runs on/)
+  }
+  assert.deepEqual(runtime.created, [])
+})
+
+test("a repository's GPU file loads with its own backend or none, and other files and plain URLs with any", async () => {
+  const load = async (model: string, file: string, backend?: Backend) => {
+    runtime.file = file
+    await litertLmText(model, {
+      runtime,
+      engineSettings: { ...(backend !== undefined && { backend }) }
+    }).create()
+  }
+  await load(GEMMA, "model-gpu.litertlm")
+  await load(GEMMA, "model-gpu.litertlm", Backend.GPU_ARTISAN)
+  await load(GEMMA, "model.litertlm", Backend.GPU)
+  await load(GEMMA, "model.litertlm", Backend.CPU)
+  await load("https://example.com/m-gpu.litertlm", "", Backend.GPU)
+  assert.equal(runtime.created.length, 5)
+})
+
+test("the engine's settings leave out what's about one load, which a shared engine can't take from each caller", () => {
+  const settings: LiteRtLmConfig["engineSettings"] = {
+    maxNumTokens: 2048,
+    // @ts-expect-error: `create({ signal })` stops a caller's wait.
+    signal: new AbortController().signal
+  }
+  assert.ok(settings)
 })
 
 test("a URL and a hf:// URI go to LiteRT-LM as given", () => {
