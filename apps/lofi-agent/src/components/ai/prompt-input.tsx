@@ -45,11 +45,18 @@ export function PromptInputTextarea({
 }) {
   return (
     <InputGroup.TextArea
-      className="min-h-0 w-full flex-none resize-none px-3.5 py-0"
+      className="min-h-0 w-full flex-none resize-none px-3.5 py-0 tiny:max-h-[2lh]"
       {...props}
       // One row until the autosize has measured it: a textarea's own default is two, which shows
       // for a moment on a page that renders before it hydrates.
-      render={({ style: _style, ...textarea }) => <TextareaAutosize {...textarea} rows={1} minRows={1} maxRows={maxRows} />}
+      render={({ style: _style, ...textarea }) => (
+        <TextareaAutosize
+          {...textarea}
+          rows={1}
+          minRows={1}
+          maxRows={maxRows}
+        />
+      )}
     />
   )
 }

@@ -7,6 +7,9 @@ import { useEffect, useRef } from "react"
  */
 const MIN_HEIGHT = 240
 
+/** What the keyboard opens for. */
+const FIELD = "input, textarea, [contenteditable]"
+
 /**
  * Keeps a full-height layout above the on-screen keyboard on iOS, in Safari
  * and in the app. iOS leaves the page as tall as it was and scrolls all of it
@@ -33,20 +36,26 @@ export function keepAboveKeyboard(layout: HTMLElement): () => void {
   const viewport = window.visualViewport
   if (!viewport) return () => undefined
   let inset = 0
+  let visible = 0
   let margin = ""
   let height = ""
 
   const update = () => {
     const focused = document.activeElement
-    // With nothing focused, a layout above the keyboard stays there until the
-    // keyboard has gone.
-    const isOurs =
-      layout.contains(focused) ||
-      (inset > 0 && (!focused || focused === document.body))
     const pageHeight = document.documentElement.clientHeight
-    // The page's height less the visible part's, at any pinch zoom.
-    const covered = Math.round(pageHeight - viewport.height * viewport.scale)
-    inset = isOurs ? Math.max(0, covered) : 0
+    const lastVisible = visible
+    // The visible part's height, at any pinch zoom.
+    visible = Math.round(viewport.height * viewport.scale)
+    const isInLayout = layout.contains(focused)
+    // With no field focused, a layout above the keyboard stays there until
+    // the keyboard starts to go. Not until all of the page is visible: iOS 26
+    // can leave the visible part 68px short after the keyboard has gone.
+    const isOurs =
+      (isInLayout && focused?.matches(FIELD)) ||
+      (inset > 0 &&
+        visible <= lastVisible &&
+        (isInLayout || !focused || focused === document.body))
+    inset = isOurs ? Math.max(0, pageHeight - visible) : 0
 
     const top = Math.min(inset, Math.max(0, pageHeight - MIN_HEIGHT))
     const nextMargin = top ? `${top}px` : ""
@@ -64,7 +73,7 @@ export function keepAboveKeyboard(layout: HTMLElement): () => void {
     if (!inset || viewport.scale !== 1) return
     // The transcript just changed height, and a message being edited in it
     // may be out of view.
-    if (isChanged && layout.contains(focused)) {
+    if (isChanged && isInLayout) {
       focused?.scrollIntoView({ block: "nearest" })
     }
     if (Math.round(window.scrollY) !== inset) window.scrollTo(0, inset)

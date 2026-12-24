@@ -3,13 +3,21 @@ import { afterEach, beforeEach, test } from "node:test"
 
 import { keepAboveKeyboard } from "./keyboard.ts"
 
-/** A page with a layout, a field in it and a field in a dialog over it. */
+/** A page with a layout, a field and a button in it, and a dialog's field. */
 function fakePage() {
-  const field = { scrollIntoView: () => undefined }
-  const dialogField = { scrollIntoView: () => undefined }
+  const element = (isField: boolean) => ({
+    scrollIntoView: () => undefined,
+    matches: () => isField
+  })
+  const field = element(true)
+  const button = element(false)
+  const dialogField = element(true)
   const body = {}
   const style = { marginTop: "", height: "" }
-  const layout = { style, contains: (node: unknown) => node === field }
+  const layout = {
+    style,
+    contains: (node: unknown) => node === field || node === button
+  }
   const viewport = Object.assign(new EventTarget(), { height: 800, scale: 1 })
   const window = Object.assign(new EventTarget(), {
     visualViewport: viewport,
@@ -28,8 +36,13 @@ function fakePage() {
     document,
     style,
     layout: layout as unknown as HTMLElement,
-    focus(on: "field" | "dialog" | "nothing") {
-      document.activeElement = { field, dialog: dialogField, nothing: body }[on]
+    focus(on: "field" | "button" | "dialog" | "nothing") {
+      document.activeElement = {
+        field,
+        button,
+        dialog: dialogField,
+        nothing: body
+      }[on]
       if (on !== "nothing") document.dispatchEvent(new Event("focusin"))
     },
     resize(page: number, visible: number, scale = 1) {
@@ -107,18 +120,31 @@ test("a dialog's field is left to the dialog", () => {
   assert.deepEqual(page.style, untouched)
 })
 
-test("losing focus keeps the layout up until the keyboard has gone", () => {
-  page.focus("field")
-  page.resize(800, 500)
-  page.focus("nothing")
-  page.resize(800, 740)
-  assert.deepEqual(page.style, fitted(60, 740))
-  page.resize(800, 800)
-  assert.deepEqual(page.style, untouched)
-  // Nothing focused and no keyboard before: not a keyboard.
-  page.resize(800, 740)
-  assert.deepEqual(page.style, untouched)
-})
+for (const other of ["nothing", "button"] as const) {
+  test(`the field losing focus to ${other} keeps the layout up until the keyboard goes`, () => {
+    page.focus("field")
+    page.resize(800, 500)
+    page.focus(other)
+    page.resize(800, 500)
+    assert.deepEqual(page.style, fitted(300, 500))
+    page.resize(800, 800)
+    assert.deepEqual(page.style, untouched)
+    // No field focused and no keyboard before: not a keyboard.
+    page.resize(800, 740)
+    assert.deepEqual(page.style, untouched)
+  })
+
+  test(`a visible part left short after the keyboard, with ${other} focused`, () => {
+    page.focus("field")
+    page.resize(800, 500)
+    page.focus(other)
+    page.resize(800, 732)
+    assert.deepEqual(page.style, untouched)
+    page.focus("field")
+    page.resize(800, 500)
+    assert.deepEqual(page.style, fitted(300, 500))
+  })
+}
 
 test("pinch zoom isn't a keyboard, and scrolls freely", () => {
   page.focus("field")
