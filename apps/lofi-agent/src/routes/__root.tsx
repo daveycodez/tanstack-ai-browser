@@ -42,8 +42,11 @@ export const Route = createRootRoute({
         name: "viewport",
         // The page covers the whole screen, under the status bar and home
         // indicator; the layout pads itself clear of them (pt-safe and the like,
-        // in src/styles.css).
-        content: "width=device-width, initial-scale=1, viewport-fit=cover"
+        // in src/styles.css). Android's browsers resize the page for the
+        // on-screen keyboard; iOS doesn't know interactive-widget, and
+        // src/lib/keyboard.ts does it there.
+        content:
+          "width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content"
       },
       {
         title: "lofi-agent"
