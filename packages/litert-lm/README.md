@@ -96,7 +96,7 @@ Messages are text. An image or audio part ends the run with the code `unsupporte
 
 The adapter downloads a model once into the page's Cache Storage (the cache named `MODEL_CACHE`), reporting its progress, and loads the engine from there afterwards, offline too. The runtime gets the stored file's bytes, so its own model cache keeps no second copy. A model is stored whole or not at all, under the URL it came from; for a Hugging Face model that URL names the commit the repository was at. An interrupted download starts over.
 
-`remove()` deletes the file and leaves a small record in the cache: the model's name, and its file's URL, size and hash. For a model given as a URL, that is the whole URL, a signed one's query included; deleting the `MODEL_CACHE` cache clears it, with every stored model.
+`remove()` deletes the file and leaves a small record in the cache: the model's name, and its file's URL, with its size and hash when known. For a model given as a URL, that is the whole URL, a signed one's query included; deleting the `MODEL_CACHE` cache clears it, with every stored model.
 
 Where a page has no Cache Storage, the runtime gets the model's URL and streams it itself.
 
