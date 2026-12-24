@@ -1,3 +1,21 @@
+## 0.3.40 (2026-12-24)
+
+### 🩹 Fixes
+
+- **litert-lm:** check the backend, share loads safely and remove files stored per backend ([ffb8a4d6](https://github.com/daveycodez/tanstack-ai-browser/commit/ffb8a4d6))
+- **litert-lm:** keep one caller's load options and a running download out of others' way ([ebe192cd](https://github.com/daveycodez/tanstack-ai-browser/commit/ebe192cd))
+- **litert-lm:** keep a removed model's record, so no download is left without one ([a0220f76](https://github.com/daveycodez/tanstack-ai-browser/commit/a0220f76))
+- **lofi-agent:** keep the header and composer in view over the iOS keyboard ([73f28f8c](https://github.com/daveycodez/tanstack-ai-browser/commit/73f28f8c))
+- **lofi-agent:** fit the layout when the page resizes under the keyboard ([41d44222](https://github.com/daveycodez/tanstack-ai-browser/commit/41d44222))
+- **lofi-agent:** no gap left after the keyboard on iOS 26, and buttons in view in landscape ([0c88fff3](https://github.com/daveycodez/tanstack-ai-browser/commit/0c88fff3))
+- **lofi-agent:** keep the message box in view in every short layout ([33c116da](https://github.com/daveycodez/tanstack-ai-browser/commit/33c116da))
+- **onnx:** Tokenizers.js 0.3.0, the text tokenizer takes less memory ([dd7558a4](https://github.com/daveycodez/tanstack-ai-browser/commit/dd7558a4))
+- **webgllm:** webgllm 0.4.4, faster short prompts, tool calls and WebGPU writing, and less tokenizer memory ([3dc0d521](https://github.com/daveycodez/tanstack-ai-browser/commit/3dc0d521))
+
+### ❤️ Thank You
+
+- daveycodez
+
 ## 0.3.39 (2026-12-17)
 
 ### 🩹 Fixes

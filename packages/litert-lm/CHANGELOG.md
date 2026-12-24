@@ -1,3 +1,17 @@
+## 0.3.40 (2026-12-24)
+
+### 🩹 Fixes
+
+- **litert-lm:** keep a removed model's record, so no download is left without one ([a0220f76](https://github.com/daveycodez/tanstack-ai-browser/commit/a0220f76))
+- **litert-lm:** keep one caller's load options and a running download out of others' way ([ebe192cd](https://github.com/daveycodez/tanstack-ai-browser/commit/ebe192cd))
+- **litert-lm:** check the backend, share loads safely and remove files stored per backend ([ffb8a4d6](https://github.com/daveycodez/tanstack-ai-browser/commit/ffb8a4d6))
+- **webgllm:** webgllm 0.4.4, faster short prompts, tool calls and WebGPU writing, and less tokenizer memory ([3dc0d521](https://github.com/daveycodez/tanstack-ai-browser/commit/3dc0d521))
+- **onnx:** Tokenizers.js 0.3.0, the text tokenizer takes less memory ([dd7558a4](https://github.com/daveycodez/tanstack-ai-browser/commit/dd7558a4))
+
+### ❤️ Thank You
+
+- daveycodez
+
 ## 0.3.39 (2026-12-17)
 
 This was a version bump only for litert-lm to align it with other projects, there were no code changes.
