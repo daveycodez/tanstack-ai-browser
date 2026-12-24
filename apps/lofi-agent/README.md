@@ -95,7 +95,7 @@ Models download their repository's latest version (main). Models whose thinking 
 
 ## Getting started
 
-You need Node.js and pnpm (the repo pins `pnpm@12.6.0` in `packageManager`).
+You need Node.js and pnpm (the repo pins `pnpm@12.30.1` in `packageManager`).
 
 ```sh
 pnpm install

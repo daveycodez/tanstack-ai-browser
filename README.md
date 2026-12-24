@@ -70,7 +70,7 @@ Releases run from GitHub Actions: **Actions → Release → Run workflow**. [Nx 
 
 Publishing uses npm [trusted publishing](https://docs.npmjs.com/trusted-publishers), set up on npm for both packages with the workflow `release.yml`, so no npm token is stored in the repository.
 
-You need Node.js and pnpm (the repo pins `pnpm@12.6.0` in `packageManager`). See the [demo's README](apps/lofi-agent/README.md) for its features, requirements and deployment.
+You need Node.js and pnpm (the repo pins `pnpm@12.30.1` in `packageManager`). See the [demo's README](apps/lofi-agent/README.md) for its features, requirements and deployment.
 
 ## License
 
