@@ -138,7 +138,7 @@ The GGUF file is saved to the Origin Private File System by wllama, and loads fr
 
 ### Self-hosting the WebAssembly
 
-By default wllama loads its WebAssembly file from jsDelivr, at the version this package depends on (`https://cdn.jsdelivr.net/npm/@wllama/wllama@4.0.0/esm/wasm/wllama.wasm`), as wllama loads its compat build for Safari. To serve them with your site (offline use, no third-party request), copy `@wllama/wllama/esm/wasm/wllama.wasm` and, for Safari, `@wllama/wllama-compat`'s `wasm/wllama.wasm` (same version; it holds its worker's code), and pass their URLs. The files must match the installed wllama's JavaScript, so copy them from the same version.
+By default wllama loads its WebAssembly file from jsDelivr, at the version this package depends on (`https://cdn.jsdelivr.net/npm/@wllama/wllama@4.1.0/esm/wasm/wllama.wasm`), as wllama loads its compat build for Safari. To serve them with your site (offline use, no third-party request), copy `@wllama/wllama/esm/wasm/wllama.wasm` and, for Safari, `@wllama/wllama-compat`'s `wasm/wllama.wasm` (same version; it holds its worker's code), and pass their URLs. The files must match the installed wllama's JavaScript, so copy them from the same version.
 
 ```ts
 wllamaText("LiquidAI/LFM2.5-350M-GGUF", {

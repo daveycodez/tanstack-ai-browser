@@ -6,37 +6,37 @@
  * adapter calls, so a host with its own build, or a test, can stand in.
  *
  * An engine holds a model on the GPU, so the page keeps one: loading another
- * model deletes the engine before it, and every conversation made on it.
+ * model closes the engine before it, and every conversation made on it.
  */
-import type { ConversationConfig, EngineSettings, Message, MessageLike } from "@litert-lm/core"
+import type { ConversationConfig, EngineConfig, Message, MessageLike } from "@litert-lm/core"
 
 /** A LiteRT-LM conversation: the calls the adapter makes on it. */
 export type RuntimeConversation = {
-  sendMessageStreaming(message: MessageLike): ReadableStream<Message>
+  sendMessageStream(message: MessageLike): ReadableStream<Message>
   cancel(): void
   getBenchmarkInfo(): Promise<{ lastPrefillTokenCount: number; lastDecodeTokenCount: number }>
-  delete(): Promise<void>
+  close(): Promise<void>
 }
 
 /** A LiteRT-LM engine: a loaded model. */
 export type RuntimeEngine = {
   createConversation(config?: ConversationConfig): Promise<RuntimeConversation>
-  delete(): Promise<void>
+  close(): Promise<void>
   /** The settings the engine resolved, its context length among them. */
-  readonly settings?: { mainExecutorSettings?: { maxNumTokens?: number } }
+  readonly settings?: { maxNumTokens?: number }
 }
 
 /** The parts of `@litert-lm/core` the adapter uses. */
 export type LiteRtLmRuntime = {
-  Engine: { create(settings: EngineSettings): Promise<RuntimeEngine> }
+  Engine: { create(settings: EngineConfig): Promise<RuntimeEngine> }
   /**
    * Resolves a `hf://` URI to its file's URL at the revision's commit, without
-   * downloading it: the file LiteRT-LM picks for `backend`, asked for with the
-   * model's access token where it has one.
+   * downloading it: the file LiteRT-LM picks, asked for with the model's
+   * access token where it has one.
    */
   resolveModel(
     model: string | { url: string; accessToken?: string },
-    options?: { backend?: NonNullable<EngineSettings["backend"]>; signal?: AbortSignal }
+    options?: { signal?: AbortSignal }
   ): Promise<{ model: unknown }>
   /** Loads the runtime's WASM from a folder, before the first engine. */
   loadLiteRtLm?(path: string): Promise<unknown>
@@ -47,7 +47,7 @@ let imported: Promise<LiteRtLmRuntime> | undefined
 /** The `@litert-lm/core` package, imported once. */
 export const defaultRuntime = (): Promise<LiteRtLmRuntime> =>
   (imported ??= import("@litert-lm/core").then(
-    (core) => core as unknown as LiteRtLmRuntime,
+    (core): LiteRtLmRuntime => core,
     (error: unknown) => {
       imported = undefined
       throw error
@@ -98,7 +98,7 @@ export const currentEngine = () => current
 /**
  * The page's engine for `key`: the one loaded or loading, if it was made for
  * it, else a new one from `create`, made after the engine before it is
- * deleted. `create` gets the load's own signal, which aborts once nobody
+ * closed. `create` gets the load's own signal, which aborts once nobody
  * waits for the load, and where to report the download's progress. A load
  * that fails leaves the page with no engine.
  */
@@ -109,7 +109,7 @@ export function engineFor(key: string, create: (signal: AbortSignal, report: Pro
   const controller = new AbortController()
   const listeners = new Map<ProgressListener, number>()
   const load = async () => {
-    if (before) await before.engine.then((engine) => engine.delete()).catch(() => undefined)
+    if (before) await before.engine.then((engine) => engine.close()).catch(() => undefined)
     controller.signal.throwIfAborted()
     return create(controller.signal, (progress) => {
       for (const listener of [...listeners.keys()]) listener(progress)
@@ -164,9 +164,9 @@ export function waitForEngine(loaded: Loaded, signal?: AbortSignal, listeners: R
   })
 }
 
-/** Deletes the page's engine if it's `loaded`. */
+/** Closes the page's engine if it's `loaded`. */
 export async function releaseEngine(loaded: Loaded): Promise<void> {
   if (current !== loaded) return
   current = undefined
-  await loaded.engine.then((engine) => engine.delete()).catch(() => undefined)
+  await loaded.engine.then((engine) => engine.close()).catch(() => undefined)
 }

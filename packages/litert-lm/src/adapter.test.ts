@@ -3,7 +3,7 @@ import { beforeEach, test } from "node:test"
 
 import { chat } from "@tanstack/ai"
 import type { TextOptions } from "@tanstack/ai"
-import type { ConversationConfig, EngineSettings, Message, MessageLike } from "@litert-lm/core"
+import type { ConversationConfig, EngineConfig, Message, MessageLike } from "@litert-lm/core"
 
 import { litertLmText, modelInput } from "./adapter.js"
 import type { LiteRtLmRuntime, RuntimeConversation, RuntimeEngine } from "./runtime.js"
@@ -20,7 +20,7 @@ const RAON = "KRAFTON/Raon-1-nano-litert-lm"
 class FakeConversation implements RuntimeConversation {
   sent: Array<MessageLike> = []
   cancelled = 0
-  deleted = 0
+  closed = 0
   constructor(
     readonly config: ConversationConfig | undefined,
     private readonly chunks: Array<Message>,
@@ -30,7 +30,7 @@ class FakeConversation implements RuntimeConversation {
     /** The token counts wait for this, when set (the engine busy with something else). */
     private readonly counting?: Promise<void>
   ) {}
-  sendMessageStreaming(message: MessageLike) {
+  sendMessageStream(message: MessageLike) {
     this.sent.push(message)
     const { chunks, hold } = this
     return new ReadableStream<Message>({
@@ -48,22 +48,22 @@ class FakeConversation implements RuntimeConversation {
     await this.counting
     return { lastPrefillTokenCount: this.counts.read, lastDecodeTokenCount: this.counts.written }
   }
-  async delete() {
-    this.deleted++
+  async close() {
+    this.closed++
   }
 }
 
 /** A runtime whose engines answer each conversation with the next scripted reply. */
 class FakeRuntime implements LiteRtLmRuntime {
   resolved: Array<string> = []
-  /** Each resolution as it was asked: the model as given, and its options without the signal. */
-  asked: Array<{ model: unknown; backend: unknown }> = []
+  /** Each resolution as it was asked: the model as given. */
+  asked: Array<unknown> = []
   /** Resolutions wait for this, when set, and fail if their signal aborts meanwhile. */
   resolving: Promise<void> | undefined
   /** The token counts of every conversation wait for this, when set. */
   counting: Promise<void> | undefined
-  created: Array<EngineSettings> = []
-  engines: Array<{ settings: EngineSettings; deleted: number }> = []
+  created: Array<EngineConfig> = []
+  engines: Array<{ settings: EngineConfig; closed: number }> = []
   conversations: Array<FakeConversation> = []
   /** Chunks for each conversation, in turn. */
   replies: Array<Array<Message>> = []
@@ -73,28 +73,28 @@ class FakeRuntime implements LiteRtLmRuntime {
   failure: Error | undefined
 
   Engine = {
-    create: async (settings: EngineSettings): Promise<RuntimeEngine> => {
+    create: async (settings: EngineConfig): Promise<RuntimeEngine> => {
       if (this.failure) throw this.failure
       this.created.push(settings)
-      const record = { settings, deleted: 0 }
+      const record = { settings, closed: 0 }
       this.engines.push(record)
       return {
-        settings: { mainExecutorSettings: { maxNumTokens: settings.mainExecutorSettings?.maxNumTokens ?? 4096 } },
+        settings: { maxNumTokens: settings.maxNumTokens ?? 4096 },
         createConversation: async (config) => {
           const conversation = new FakeConversation(config, this.replies.shift() ?? [{ role: "assistant", content: [{ type: "text", text: "ok" }] }], this.counts, this.hold, this.counting)
           this.conversations.push(conversation)
           return conversation
         },
-        delete: async () => {
-          record.deleted++
+        close: async () => {
+          record.closed++
         }
       }
     }
   }
-  async resolveModel(given: string | { url: string; accessToken?: string }, options?: { backend?: number; signal?: AbortSignal }) {
+  async resolveModel(given: string | { url: string; accessToken?: string }, options?: { signal?: AbortSignal }) {
     const model = typeof given === "string" ? given : given.url
     this.resolved.push(model)
-    this.asked.push({ model: given, backend: options?.backend })
+    this.asked.push(given)
     if (this.resolving) {
       const signal = options?.signal
       await Promise.race([
@@ -137,16 +137,16 @@ test("a reply streams as text events, with the engine's token counts", async () 
   const finished = chunks.at(-1) as Chunk
   assert.equal(finished.finishReason, "stop")
   assert.deepEqual(finished.usage, { promptTokens: 20, completionTokens: 5, totalTokens: 25 })
-  assert.equal(runtime.conversations[0].deleted, 1)
+  assert.equal(runtime.conversations[0].closed, 1)
 })
 
 test("a repository name loads as its hf:// URI, with LiteRT-LM's settings as given", async () => {
-  await stream(GEMMA, { messages: [user("hi")] }, { engineSettings: { mainExecutorSettings: { maxNumTokens: 2048 } }, wasmPath: "/wasm/" })
+  await stream(GEMMA, { messages: [user("hi")] }, { engineSettings: { maxNumTokens: 2048 }, wasmPath: "/wasm/" })
   assert.deepEqual(runtime.resolved, [`hf://${GEMMA}`])
   assert.deepEqual(runtime.loaded, ["/wasm/"])
   // No Cache Storage here (Node): the runtime gets the file's URL and streams it itself.
   assert.deepEqual(runtime.created, [
-    { benchmarkEnabled: true, mainExecutorSettings: { maxNumTokens: 2048 }, model: `https://huggingface.co/${GEMMA}/resolve/abc123/model.litertlm` }
+    { benchmarkEnabled: true, maxNumTokens: 2048, model: `https://huggingface.co/${GEMMA}/resolve/abc123/model.litertlm` }
   ])
 })
 
@@ -303,7 +303,7 @@ test("stopping a reply cancels the generation and ends the run as aborted", asyn
   release()
   const [conversation] = runtime.conversations
   assert.equal(conversation.cancelled, 1)
-  assert.equal(conversation.deleted, 1)
+  assert.equal(conversation.closed, 1)
   const last = chunks.at(-1) as Chunk
   assert.equal(last.type, "RUN_ERROR")
   assert.equal(last.code, "aborted")
@@ -341,11 +341,11 @@ test("the page keeps one engine: another model deletes the one before it, the sa
   assert.equal(runtime.engines.length, 1)
   await stream(RAON, { messages: [user("hi")] })
   assert.equal(runtime.engines.length, 2)
-  assert.equal(runtime.engines[0].deleted, 1)
-  assert.equal(runtime.engines[1].deleted, 0)
+  assert.equal(runtime.engines[0].closed, 1)
+  assert.equal(runtime.engines[1].closed, 0)
   // The first adapter's engine is gone: destroying it leaves the page's engine alone.
   await first.adapter.destroy()
-  assert.equal(runtime.engines[1].deleted, 0)
+  assert.equal(runtime.engines[1].closed, 0)
 })
 
 test("create loads the model and reports 1; destroy deletes its engine", async () => {
@@ -358,7 +358,7 @@ test("create loads the model and reports 1; destroy deletes its engine", async (
   assert.deepEqual(calls, [1])
   assert.equal(await adapter.contextSize(), 4096)
   await adapter.destroy()
-  assert.equal(runtime.engines[0].deleted, 1)
+  assert.equal(runtime.engines[0].closed, 1)
   assert.equal(await adapter.contextSize(), undefined)
 })
 
@@ -469,18 +469,9 @@ test("every caller of a shared load hears its progress", async () => {
   assert.deepEqual(heard.sort(), ["adapter", "adapter", "first", "second"])
 })
 
-test("the engine's backend chooses the repository's file too", async () => {
-  await stream(GEMMA, { messages: [user("hi")] }, { engineSettings: { backend: 3 } })
-  await stream(GEMMA, { messages: [user("hi")] })
-  assert.deepEqual(
-    runtime.asked.map((asked) => asked.backend),
-    [3, undefined]
-  )
-})
-
 test("an access token goes with the model's resolution, not only its download", async () => {
   await stream(GEMMA, { messages: [user("hi")] }, { accessToken: "hf_user" })
-  assert.deepEqual(runtime.asked[0].model, { url: `hf://${GEMMA}`, accessToken: "hf_user" })
+  assert.deepEqual(runtime.asked[0], { url: `hf://${GEMMA}`, accessToken: "hf_user" })
 })
 
 test("a request stopped while the response's token counts are read makes no calls", async () => {

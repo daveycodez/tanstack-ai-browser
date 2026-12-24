@@ -40,7 +40,7 @@ export type LoadSettings = {
 }
 
 /** The version of `@wllama/wllama` this package depends on. */
-export const WLLAMA_VERSION = "4.0.0"
+export const WLLAMA_VERSION = "4.1.0"
 
 /**
  * wllama's WebAssembly file on jsDelivr, for `WLLAMA_VERSION`: the URL of

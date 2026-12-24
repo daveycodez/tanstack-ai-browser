@@ -19,7 +19,7 @@ import { resolveReasoning } from "@tanstack/ai/adapter-internals"
 import type { ModelReasoningCapability } from "@tanstack/ai/adapter-internals"
 import { BaseTextAdapter } from "@tanstack/ai/adapters"
 import type { StructuredOutputOptions, StructuredOutputResult } from "@tanstack/ai/adapters"
-import type { ConversationConfig, EngineSettings, Message, SessionConfig, Tool as LiteRtTool } from "@litert-lm/core"
+import type { ConversationConfig, EngineConfig, Message, SessionConfig, Tool as LiteRtTool } from "@litert-lm/core"
 
 import { historyAndTurn, toLiteRtMessages } from "./messages.js"
 import { listed, LITERT_LM_MODEL_REASONING, THINKING_SWITCH } from "./model-meta.js"
@@ -27,7 +27,7 @@ import type { LiteRtLmChatModel } from "./model-meta.js"
 import { abortError, currentEngine, defaultRuntime, engineFor, releaseEngine, runtimeId, waitForEngine } from "./runtime.js"
 import type { LiteRtLmRuntime, Loaded, RuntimeConversation, RuntimeEngine } from "./runtime.js"
 import { downloadFile, readFile, removeFile, storedFile } from "./storage.js"
-import type { ModelFile, StoredModel } from "./storage.js"
+import type { ModelFile } from "./storage.js"
 
 /** A download's progress, 0 to 1. */
 export type DownloadProgressCallback = (progress: number) => void
@@ -42,12 +42,12 @@ export type LiteRtLmModel = LiteRtLmChatModel | (string & {})
 
 export type LiteRtLmConfig = {
   /**
-   * LiteRT-LM's own `EngineSettings`, as given, without the model: the
-   * context length (`mainExecutorSettings.maxNumTokens`), the backend, and so
-   * on. `benchmarkEnabled` is on unless set here: it's where a response's
-   * token counts come from.
+   * LiteRT-LM's own `EngineConfig`, as given, without the model: the
+   * context length (`maxNumTokens`), the backend, and so on.
+   * `benchmarkEnabled` is on unless set here: it's where a response's token
+   * counts come from.
    */
-  engineSettings?: Omit<EngineSettings, "model">
+  engineSettings?: Omit<EngineConfig, "model">
   /**
    * The folder LiteRT-LM's WASM files load from (its `loadLiteRtLm`), to
    * serve them yourself: the package's `wasm` folder. By default the runtime
@@ -146,7 +146,7 @@ export class LiteRtLmTextAdapter<TModel extends LiteRtLmModel> extends BaseTextA
   override readonly provider = "litert-lm" as const
   override readonly api = "litert-lm" as const
   override readonly inputModalities = ["text"] as const
-  private readonly engineSettings: Omit<EngineSettings, "model">
+  private readonly engineSettings: Omit<EngineConfig, "model">
   private readonly wasmPath: string | undefined
   private readonly accessToken: string | undefined
   private readonly onDownloadProgress: DownloadProgressCallback | undefined
@@ -174,12 +174,6 @@ export class LiteRtLmTextAdapter<TModel extends LiteRtLmModel> extends BaseTextA
     return JSON.stringify([this.model, this.engineSettings, this.wasmPath ?? null, this.runtimeId])
   }
 
-  /** The model as it's stored: its name, and the backend its file is picked for. */
-  private get stored(): StoredModel {
-    const backend = this.engineSettings.backend
-    return { model: this.model, ...(backend !== undefined && { backend }) }
-  }
-
   /** The model's thinking levels: a listed model's, else the switch (a hint its template ignores where it has none). */
   private get reasoning(): ModelReasoning {
     return listed(this.model) ? LITERT_LM_MODEL_REASONING[this.model] : THINKING_SWITCH
@@ -195,14 +189,14 @@ export class LiteRtLmTextAdapter<TModel extends LiteRtLmModel> extends BaseTextA
     if (typeof navigator === "undefined" || !("gpu" in navigator)) return "unavailable"
     if (currentEngine()?.key === this.key) return "available"
     if (this.downloading > 0) return "downloading"
-    return (await storedFile(this.stored)) ? "available" : "downloadable"
+    return (await storedFile(this.model)) ? "available" : "downloadable"
   }
 
   /** Tokens a conversation can hold (the engine's `maxNumTokens`), once the model is loaded. */
   async contextSize(): Promise<number | undefined> {
     const loaded = currentEngine()
     if (loaded?.key !== this.key) return undefined
-    const size = (await loaded.engine.catch(() => undefined))?.settings?.mainExecutorSettings?.maxNumTokens
+    const size = (await loaded.engine.catch(() => undefined))?.settings?.maxNumTokens
     return typeof size === "number" && size > 0 ? size : undefined
   }
 
@@ -225,7 +219,7 @@ export class LiteRtLmTextAdapter<TModel extends LiteRtLmModel> extends BaseTextA
     return ready
   }
 
-  /** Deletes the model's engine, if it's the page's. The stored file stays. */
+  /** Closes the model's engine, if it's the page's. The stored file stays. */
   async destroy(): Promise<void> {
     const loaded = this.loaded
     this.loaded = undefined
@@ -235,25 +229,21 @@ export class LiteRtLmTextAdapter<TModel extends LiteRtLmModel> extends BaseTextA
   /** Removes the model's stored file, after its engine. Returns whether a file was stored. */
   async remove(): Promise<boolean> {
     await this.destroy()
-    return removeFile(this.stored)
+    return removeFile(this.model)
   }
 
   /**
    * The model for `Engine.create`: its stored file's bytes, downloaded first
    * if they aren't stored; where the page has no Cache Storage, its URL, which
-   * the runtime streams itself. A name is resolved as the engine will load
-   * it: for the engine's backend, and with the model's access token.
+   * the runtime streams itself. A name is resolved as the engine would
+   * resolve it, with the model's access token.
    */
-  private async source(runtime: LiteRtLmRuntime, signal: AbortSignal, report: DownloadProgressCallback): Promise<EngineSettings["model"]> {
-    let file = await storedFile(this.stored)
+  private async source(runtime: LiteRtLmRuntime, signal: AbortSignal, report: DownloadProgressCallback): Promise<EngineConfig["model"]> {
+    let file = await storedFile(this.model)
     if (!file) {
       const input = modelInput(this.model)
-      const { backend } = this.engineSettings
       const resolved = (
-        await runtime.resolveModel(this.accessToken ? { url: input, accessToken: this.accessToken } : input, {
-          ...(backend !== undefined && { backend }),
-          signal
-        })
+        await runtime.resolveModel(this.accessToken ? { url: input, accessToken: this.accessToken } : input, { signal })
       ).model
       const found: ModelFile | undefined =
         typeof resolved === "string"
@@ -266,7 +256,7 @@ export class LiteRtLmTextAdapter<TModel extends LiteRtLmModel> extends BaseTextA
       if (typeof caches === "undefined") return this.accessToken ? { url: file.url, accessToken: this.accessToken } : file.url
       this.downloading++
       try {
-        await downloadFile(this.stored, file, { onProgress: report, signal, ...(this.accessToken && { accessToken: this.accessToken }) })
+        await downloadFile(this.model, file, { onProgress: report, signal, ...(this.accessToken && { accessToken: this.accessToken }) })
       } finally {
         this.downloading--
       }
@@ -292,7 +282,7 @@ export class LiteRtLmTextAdapter<TModel extends LiteRtLmModel> extends BaseTextA
       const engine = await runtime.Engine.create({ ...this.engineSettings, model })
       // Stopped while the engine was made: nobody waits for it.
       if (stopped.aborted) {
-        await engine.delete().catch(() => undefined)
+        await engine.close().catch(() => undefined)
         throw abortError(stopped)
       }
       return engine
@@ -341,7 +331,7 @@ export class LiteRtLmTextAdapter<TModel extends LiteRtLmModel> extends BaseTextA
   /**
    * One response: a conversation made with `config`, sent `turn`, its chunks
    * as the runtime streams them. `finished` hears the conversation once the
-   * response has ended, before it's deleted. Aborting `signal` cancels the
+   * response has ended, before it's closed. Aborting `signal` cancels the
    * generation.
    */
   private async *respond(
@@ -361,7 +351,7 @@ export class LiteRtLmTextAdapter<TModel extends LiteRtLmModel> extends BaseTextA
     signal?.addEventListener("abort", stop, { once: true })
     try {
       signal?.throwIfAborted()
-      reader = conversation.sendMessageStreaming(turn).getReader()
+      reader = conversation.sendMessageStream(turn).getReader()
       for (;;) {
         const { done, value } = await reader.read()
         signal?.throwIfAborted()
@@ -375,7 +365,7 @@ export class LiteRtLmTextAdapter<TModel extends LiteRtLmModel> extends BaseTextA
       signal?.removeEventListener("abort", stop)
       // A stream left before its response ended (stopped, failed, or left by its reader) stops the response.
       void reader?.cancel().catch(() => undefined)
-      await conversation.delete().catch(() => undefined)
+      await conversation.close().catch(() => undefined)
     }
   }
 

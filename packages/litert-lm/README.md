@@ -1,6 +1,6 @@
 # @tanstack-ai-browser/litert-lm
 
-A [TanStack AI](https://tanstack.com/ai) adapter for [LiteRT-LM](https://developers.google.com/edge/litert-lm/js), Google's on-device LLM runtime, in the browser on WebGPU: Gemma 4 and other `.litertlm` models. It runs the official [`@litert-lm/core`](https://www.npmjs.com/package/@litert-lm/core) package (0.20.0), unmodified and through its public API.
+A [TanStack AI](https://tanstack.com/ai) adapter for [LiteRT-LM](https://developers.google.com/edge/litert-lm/js), Google's on-device LLM runtime, in the browser on WebGPU: Gemma 4 and other `.litertlm` models. It runs the official [`@litert-lm/core`](https://www.npmjs.com/package/@litert-lm/core) package (0.21.0), unmodified and through its public API.
 
 It is a thin layer. The model, the engine's settings and the sampling are LiteRT-LM's own, passed as given, and tool calling is LiteRT-LM's own: the model's calls come back from the runtime as calls, with their arguments as values, not as text to read them from. `chat()` runs the tools (approvals included) and the adapter sends their results back as LiteRT-LM's tool responses.
 
@@ -61,7 +61,7 @@ Any other model LiteRT-LM's web runtime takes loads too. For one the catalog doe
 
 `litertLmText(model, config)`:
 
-- `engineSettings`: LiteRT-LM's own [`EngineSettings`](https://developers.google.com/edge/litert-lm/js), without the model, as given: the context length (`mainExecutorSettings.maxNumTokens`), the backend, and so on. `benchmarkEnabled` is on unless you set it: a response's token counts come from it. The `backend` also picks the repository's file, as it does in LiteRT-LM: with none, Gemma 4 E2B's `-gpu.litertlm`; with `Backend.GPU`, its plain `.litertlm`.
+- `engineSettings`: LiteRT-LM's own [`EngineConfig`](https://developers.google.com/edge/litert-lm/js), without the model, as given: the context length (`maxNumTokens`), the backend, and so on. `benchmarkEnabled` is on unless you set it: a response's token counts come from it. The `backend` doesn't change which of a repository's files loads: that's LiteRT-LM's pick, a `-gpu.litertlm` file where there is one. For another file, name it: `hf://owner/name/file.litertlm`.
 - `wasmPath`: the folder LiteRT-LM's WASM files load from (its `loadLiteRtLm`), to serve them yourself: the `wasm` folder of `@litert-lm/core`. By default the runtime loads them from its CDN (jsDelivr).
 - `accessToken`: a Hugging Face access token for a gated or private model. It is sent when the model's name is resolved and with the download, and never stored.
 - `onDownloadProgress`: hears the model's download, 0 to 1.
@@ -80,7 +80,7 @@ Left out, each is the model's own default.
 
 ## What a step is
 
-LiteRT-LM keeps a conversation; `chat()` sends all of one at every step. So each step here is one LiteRT-LM conversation: the system prompt, the history and the tools are its preface, and the last message (a user's, or the step's tool results) is the turn sent to it. The conversation is deleted when the response ends, and the next step reads the history again. On a Mac, Gemma 4 E2B read a step's 119 tokens and wrote its 19-token answer in 0.3 s, so nothing is kept between steps.
+LiteRT-LM keeps a conversation; `chat()` sends all of one at every step. So each step here is one LiteRT-LM conversation: the system prompt, the history and the tools are its preface, and the last message (a user's, or the step's tool results) is the turn sent to it. The conversation is closed when the response ends, and the next step reads the history again. On a Mac, Gemma 4 E2B read a step's 119 tokens and wrote its 19-token answer in 0.3 s, so nothing is kept between steps.
 
 Events come out as `chat()` expects: thinking (the chunks' `channels`) as reasoning events, the answer as text events, the runtime's tool calls as tool call events, and `RUN_FINISHED` with the finish reason (`tool_calls`, `length` for a reply that used its whole `maxOutputTokens`, else `stop`) and the engine's token counts. Stopping a request cancels the generation.
 
@@ -94,13 +94,13 @@ Messages are text. An image or audio part ends the run with the code `unsupporte
 
 ## Stored models
 
-The adapter downloads a model once into the page's Cache Storage (the cache named `MODEL_CACHE`), reporting its progress, and loads the engine from there afterwards, offline too. `@litert-lm/core` itself streams a model from its URL on every load and stores nothing. A model is stored whole or not at all, under the URL it came from; for a Hugging Face model that URL names the commit the repository was at. What a name resolved to is kept per backend, since the backend picks the file. An interrupted download starts over.
+The adapter downloads a model once into the page's Cache Storage (the cache named `MODEL_CACHE`), reporting its progress, and loads the engine from there afterwards, offline too. The runtime gets the stored file's bytes, so its own model cache keeps no second copy. A model is stored whole or not at all, under the URL it came from; for a Hugging Face model that URL names the commit the repository was at. An interrupted download starts over.
 
 Where a page has no Cache Storage, the runtime gets the model's URL and streams it itself.
 
 ## One engine
 
-An engine holds a model on the GPU. The page keeps one: loading another model deletes the engine before it. Adapters for the same model, with the same settings, share its engine.
+An engine holds a model on the GPU. The page keeps one: loading another model closes the engine before it. Adapters for the same model, with the same settings, share its engine.
 
 ## Measured
 
