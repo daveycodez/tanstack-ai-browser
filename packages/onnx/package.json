@@ -59,7 +59,7 @@
     "@tanstack/ai": "1.11.0"
   },
   "dependencies": {
-    "@huggingface/tokenizers": "0.2.0",
+    "@huggingface/tokenizers": "0.3.0",
     "onnxruntime-web": "1.31.1"
   }
 }
