@@ -9,8 +9,9 @@
  * LiteRT-LM's own, passed as given. A step is one LiteRT-LM conversation,
  * with the system prompt, the history and the tools as its preface and the
  * last message as the turn sent to it; the model's calls come back from the
- * runtime as calls. What the adapter adds is what the runtime doesn't do: it
- * stores a downloaded model (storage.ts) and keeps one engine for the page
+ * runtime as calls. The adapter adds two things: it stores a downloaded model
+ * in any browser with Cache Storage (storage.ts; LiteRT-LM's own cache is on
+ * by default only in Chromium), and it keeps one engine for the page
  * (runtime.ts).
  */
 import { buildBaseUsage, EventType, normalizeSystemPrompts } from "@tanstack/ai"

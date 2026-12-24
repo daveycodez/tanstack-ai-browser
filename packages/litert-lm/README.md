@@ -4,7 +4,7 @@ A [TanStack AI](https://tanstack.com/ai) adapter for [LiteRT-LM](https://develop
 
 It is a thin layer. The model, the engine's settings and the sampling are LiteRT-LM's own, passed as given, and tool calling is LiteRT-LM's own: the model's calls come back from the runtime as calls, with their arguments as values, not as text to read them from. `chat()` runs the tools (approvals included) and the adapter sends their results back as LiteRT-LM's tool responses.
 
-What the adapter adds is what the runtime doesn't do yet: it stores a downloaded model, and it keeps one engine for the page.
+The adapter adds two things: it stores a downloaded model in any browser with Cache Storage (LiteRT-LM's own model cache is on by default only in Chromium), and it keeps one engine for the page.
 
 ## Requirements
 
