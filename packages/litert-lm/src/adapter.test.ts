@@ -265,13 +265,32 @@ test("a repository's GPU file loads with its own backend or none, and other file
   assert.equal(runtime.created.length, 5)
 })
 
-test("the engine's settings leave out what's about one load, which a shared engine can't take from each caller", () => {
-  const settings: LiteRtLmConfig["engineSettings"] = {
+test("the engine's settings leave out what's about one load, which callers sharing an engine can't each set", async () => {
+  const typed: LiteRtLmConfig["engineSettings"] = {
     maxNumTokens: 2048,
     // @ts-expect-error: `create({ signal })` stops a caller's wait.
     signal: new AbortController().signal
   }
-  assert.ok(settings)
+  assert.ok(typed)
+  // A variable, or JavaScript, gets them past the types.
+  const engineSettings = {
+    maxNumTokens: 2048,
+    signal: new AbortController().signal,
+    modelCache: false as const,
+    persistentStorage: false,
+    onModelLoadProgress: noop
+  }
+  await litertLmText(GEMMA, { runtime, engineSettings }).create()
+  await litertLmText(GEMMA, {
+    runtime,
+    engineSettings: { maxNumTokens: 2048 }
+  }).create()
+  assert.equal(runtime.created.length, 1)
+  assert.deepEqual(Object.keys(runtime.created[0]).sort(), [
+    "benchmarkEnabled",
+    "maxNumTokens",
+    "model"
+  ])
 })
 
 test("a URL and a hf:// URI go to LiteRT-LM as given", () => {

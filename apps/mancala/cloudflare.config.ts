@@ -3,7 +3,7 @@ import { defineConfig } from "cf/config"
 export default defineConfig({
   worker: {
     name: "mancala",
-    // Latest date supported by the workerd version in the monorepo lockfile.
+    // Can be advanced up to the date of the workerd version in the monorepo lockfile.
     compatibilityDate: "2026-10-26",
     compatibilityFlags: ["nodejs_compat"],
     entrypoint: "@tanstack/react-start/server-entry",

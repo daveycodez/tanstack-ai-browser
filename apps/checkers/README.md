@@ -138,8 +138,7 @@ error fails the build. The game HTML contains a loading state until IndexedDB op
 Unprerendered routes use the TanStack Start server in Cloudflare Workers.
 
 `cloudflare.config.ts` enables Node.js compatibility, logs and sampled traces. Its compatibility
-date is the latest date supported by the workerd binary in the monorepo lockfile;
-advance it with a runtime update. Static HTML uses URLs without trailing slashes.
+date can be advanced up to the date of the workerd binary in the monorepo lockfile. Static HTML uses URLs without trailing slashes.
 The Cloudflare Vite plugin writes the whole build to `.cloudflare/output`, which Nx caches
 and `cf deploy` uploads.
 

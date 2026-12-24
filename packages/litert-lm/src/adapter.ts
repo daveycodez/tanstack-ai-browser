@@ -85,6 +85,20 @@ type LiteRtLmEngineSettings = Omit<
   "model" | keyof ModelLoadSettings
 >
 
+/** `ModelLoadSettings`' names, all of them. */
+const LOAD_SETTINGS = {
+  modelCache: true,
+  persistentStorage: true,
+  onModelLoadProgress: true,
+  signal: true
+} satisfies Record<keyof ModelLoadSettings, true>
+
+/** The settings without `ModelLoadSettings`, which JavaScript, or a variable's wider type, can still bring. */
+const withoutLoadSettings = (settings: LiteRtLmEngineSettings = {}) =>
+  Object.fromEntries(
+    Object.entries(settings).filter(([name]) => !(name in LOAD_SETTINGS))
+  ) as LiteRtLmEngineSettings
+
 export type LiteRtLmConfig = {
   /**
    * LiteRT-LM's own `EngineConfig`, as given, without the model and how it's
@@ -258,7 +272,10 @@ export class LiteRtLmTextAdapter<
 
   constructor(config: LiteRtLmConfig, model: TModel) {
     super({}, model)
-    this.engineSettings = { benchmarkEnabled: true, ...config.engineSettings }
+    this.engineSettings = {
+      benchmarkEnabled: true,
+      ...withoutLoadSettings(config.engineSettings)
+    }
     this.wasmPath = config.wasmPath
     this.accessToken = config.accessToken
     this.onDownloadProgress = config.onDownloadProgress

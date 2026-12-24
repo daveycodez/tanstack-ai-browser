@@ -39,12 +39,10 @@ class FakeCaches {
         const bytes = new Uint8Array(await response.arrayBuffer())
         entries.set(request, { bytes, headers: response.headers })
       },
-      async matchAll(request: string, options?: CacheQueryOptions) {
-        return [...entries]
-          .filter(([url]) => matches(url, request, options))
-          .map(
-            ([, { bytes, headers }]) => new Response(bytes.slice(), { headers })
-          )
+      async keys(request: string, options?: CacheQueryOptions) {
+        return [...entries.keys()]
+          .filter((url) => matches(url, request, options))
+          .map((url) => new Request(url))
       },
       async delete(request: string, options?: CacheQueryOptions) {
         const found = [...entries.keys()].filter((url) =>
@@ -211,6 +209,33 @@ test("removing a model removes the files earlier versions stored for a backend t
     ]
   )
   assert.equal(await removeFile(MODEL, env()), false)
+})
+
+test("a download that ends while its model is being removed stays whole", async () => {
+  // The removal has looked for records and found none when the download ends.
+  const racing: StorageEnvironment = {
+    ...env(),
+    caches: {
+      open: async (name) => {
+        const cache = await caches.open(name)
+        const during =
+          <T>(look: (...asked: Array<never>) => Promise<T>) =>
+          async (...asked: Array<never>) => {
+            const found = await look(...asked)
+            await downloadFile(MODEL, FILE, {}, env())
+            return found
+          }
+        return {
+          ...cache,
+          keys: during(cache.keys)
+        } as unknown as Cache
+      }
+    }
+  }
+  assert.equal(await removeFile(MODEL, racing), false)
+  assert.equal((await storedFile(MODEL, env()))?.url, FILE.url)
+  assert.equal(await removeFile(MODEL, env()), true)
+  assert.equal(caches.entries.size, 0)
 })
 
 test("without Cache Storage nothing is stored, and a download says so", async () => {

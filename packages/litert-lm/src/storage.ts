@@ -150,12 +150,17 @@ export async function removeFile(
 ): Promise<boolean> {
   if (!env) return false
   const cache = await env.caches.open(MODEL_CACHE)
-  const everyBackend = { ignoreSearch: true }
-  const records = await cache.matchAll(recordUrl(model), everyBackend)
-  const files = await Promise.all(
-    records.map((record) => record.json() as Promise<ModelFile>)
+  // Only the records found here go: a download may be storing another meanwhile.
+  const records = await cache.keys(recordUrl(model), { ignoreSearch: true })
+  const removed = await Promise.all(
+    records.map(async ({ url }) => {
+      const record = await cache.match(url)
+      if (!record) return false
+      const file = (await record.json()) as ModelFile
+      const stored = await cache.delete(file.url)
+      await cache.delete(url)
+      return stored
+    })
   )
-  await cache.delete(recordUrl(model), everyBackend)
-  const removed = await Promise.all(files.map(({ url }) => cache.delete(url)))
   return removed.includes(true)
 }
