@@ -132,15 +132,16 @@ stop the dev server if it already uses that port. Deployment requires Cloudflare
 authentication and builds the app before publishing the `checkers` Worker.
 
 `vite.config.ts` enables prerendering, static route discovery and link crawling.
-Builds generate `dist/client/index.html` and `dist/client/game/index.html`; a prerender
+Builds generate `index.html` and `game/index.html` in
+`.cloudflare/output/v1/workers/default/assets`; a prerender
 error fails the build. The game HTML contains a loading state until IndexedDB opens.
 Unprerendered routes use the TanStack Start server in Cloudflare Workers.
 
-`wrangler.jsonc` enables Node.js compatibility, logs and sampled traces. Its compatibility
+`cloudflare.config.ts` enables Node.js compatibility, logs and sampled traces. Its compatibility
 date is the latest date supported by the workerd binary in the monorepo lockfile;
 advance it with a runtime update. Static HTML uses URLs without trailing slashes.
-The Cloudflare Vite plugin generates `dist/server/wrangler.json` and
-`.wrangler/deploy/config.json`; Nx caches both the build and the deployment pointer.
+The Cloudflare Vite plugin writes the whole build to `.cloudflare/output`, which Nx caches
+and `cf deploy` uploads.
 
 See the [Cloudflare TanStack Start guide](https://developers.cloudflare.com/workers/framework-guides/web-apps/tanstack-start/)
 and [TanStack prerendering guide](https://tanstack.com/start/latest/docs/framework/react/guide/static-prerendering).

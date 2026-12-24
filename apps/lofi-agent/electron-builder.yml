@@ -1,6 +1,6 @@
 # Packages the Electron app: `pnpm electron:package` writes
 # dist/electron-app/mac-arm64/lofi-agent.app.
-# The app is the prerendered site (dist/client) plus the main process
+# The app is the prerendered site (.cloudflare/output/v1/workers/default/assets) plus the main process
 # (dist/electron, built from electron/main.ts). Vite has already bundled
 # every dependency into the site, so no node_modules go in.
 appId: dev.lofiagent.app
@@ -9,7 +9,7 @@ directories:
   output: dist/electron-app
 files:
   - package.json
-  - dist/client/**
+  - .cloudflare/output/v1/workers/default/assets/**
   - dist/electron/**
   - "!**/node_modules/**"
 # The addons are native code: they can't load from inside the app's archive.

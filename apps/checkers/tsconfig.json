@@ -1,5 +1,10 @@
 {
-  "include": ["src", "vite.config.ts", "bench/prompt-comparison.ts"],
+  "include": [
+    "src",
+    "vite.config.ts",
+    "cloudflare.config.ts",
+    "bench/prompt-comparison.ts"
+  ],
   "compilerOptions": {
     "target": "ES2022",
     "jsx": "react-jsx",

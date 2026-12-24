@@ -11,6 +11,7 @@ export default [
       "**/.output",
       "**/.tanstack",
       "**/.wrangler",
+      "**/.cloudflare",
       "**/routeTree.gen.ts",
       "**/worker-configuration.d.ts"
     ]

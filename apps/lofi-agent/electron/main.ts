@@ -1,5 +1,5 @@
 /**
- * The Electron app: a window that shows the prerendered site (dist/client).
+ * The Electron app: a window that shows the prerendered site (SITE, below).
  *
  * Electron runs two kinds of process. This file is the "main" process, plain
  * Node.js with Electron's APIs: it opens windows and answers their requests.
@@ -37,9 +37,12 @@ const PAGE_ORIGIN = DEV_SERVER ?? ORIGIN
 /**
  * The static site. app.getAppPath() is this package's folder when run with
  * `electron .`, and the root of the app's archive once packaged, which holds
- * the same dist/client folder (see electron-builder.yml).
+ * the same folder (see electron-builder.yml).
  */
-const SITE = path.join(app.getAppPath(), "dist", "client")
+const SITE = path.join(
+  app.getAppPath(),
+  ".cloudflare/output/v1/workers/default/assets"
+)
 
 /** Same headers as public/_headers and src/start.ts. */
 const CROSS_ORIGIN_ISOLATION = {
@@ -57,7 +60,10 @@ const CROSS_ORIGIN_ISOLATION = {
  */
 app.setPath(
   "userData",
-  path.join(app.getPath("appData"), app.isPackaged ? "lofi-agent" : "lofi-agent-dev")
+  path.join(
+    app.getPath("appData"),
+    app.isPackaged ? "lofi-agent" : "lofi-agent-dev"
+  )
 )
 const hasLock = app.requestSingleInstanceLock()
 if (!hasLock) app.quit()
@@ -114,7 +120,9 @@ async function routePage(segments: Array<string>) {
       continue
     }
     const entries = await readdir(dir, { withFileTypes: true }).catch(() => [])
-    const param = entries.find((entry) => entry.isDirectory() && entry.name.startsWith("$"))
+    const param = entries.find(
+      (entry) => entry.isDirectory() && entry.name.startsWith("$")
+    )
     if (!param) return undefined
     dir = path.join(dir, param.name)
   }
@@ -129,16 +137,25 @@ async function routePage(segments: Array<string>) {
  * index.html, and the router renders it in the browser.
  */
 async function resolveFile(pathname: string) {
-  const relative = path.normalize(decodeURIComponent(pathname)).replace(/^([/\\])+/, "")
+  const relative = path
+    .normalize(decodeURIComponent(pathname))
+    .replace(/^([/\\])+/, "")
   const file = path.join(SITE, relative)
   // Never serve anything outside the site's folder.
   if (file !== SITE && !file.startsWith(SITE + path.sep)) return undefined
 
-  for (const candidate of [file, `${file}.html`, path.join(file, "index.html")]) {
+  for (const candidate of [
+    file,
+    `${file}.html`,
+    path.join(file, "index.html")
+  ]) {
     if (await isFile(candidate)) return candidate
   }
   if (path.extname(relative)) return undefined
-  return (await routePage(relative.split(path.sep).filter(Boolean))) ?? path.join(SITE, "index.html")
+  return (
+    (await routePage(relative.split(path.sep).filter(Boolean))) ??
+    path.join(SITE, "index.html")
+  )
 }
 
 async function serve(request: Request) {
@@ -147,9 +164,10 @@ async function serve(request: Request) {
 
   const response = await net.fetch(pathToFileURL(file).toString())
   const headers = new Headers(response.headers)
-  for (const [name, value] of Object.entries(CROSS_ORIGIN_ISOLATION)) headers.set(name, value)
+  for (const [name, value] of Object.entries(CROSS_ORIGIN_ISOLATION))
+    headers.set(name, value)
   // Read the file every time instead of from Chromium's cache, so a reload
-  // after `vite build` shows the new build. The files are local: no cost.
+  // after `cf build` shows the new build. The files are local: no cost.
   headers.set("Cache-Control", "no-cache")
   return new Response(response.body, { status: response.status, headers })
 }
@@ -181,7 +199,8 @@ function createWindow() {
 
   // Links to other sites open in the default browser, not in the app.
   window.webContents.setWindowOpenHandler(({ url }) => {
-    if (url.startsWith("https:") || url.startsWith("http:")) void shell.openExternal(url)
+    if (url.startsWith("https:") || url.startsWith("http:"))
+      void shell.openExternal(url)
     return { action: "deny" }
   })
   window.webContents.on("will-navigate", (event, url) => {
@@ -190,7 +209,8 @@ function createWindow() {
     if (protocol === `${SCHEME}:` && host === HOST) return
     if (DEV_SERVER && url.startsWith(`${DEV_SERVER}/`)) return
     event.preventDefault()
-    if (url.startsWith("https:") || url.startsWith("http:")) void shell.openExternal(url)
+    if (url.startsWith("https:") || url.startsWith("http:"))
+      void shell.openExternal(url)
   })
 
   void window.loadURL(`${PAGE_ORIGIN}/`)

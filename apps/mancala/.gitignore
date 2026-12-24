@@ -2,6 +2,7 @@ node_modules
 dist
 .tanstack
 .wrangler
+.cloudflare
 .output
 *.local
 .env
