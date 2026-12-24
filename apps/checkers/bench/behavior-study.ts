@@ -5,6 +5,7 @@ import { SHARED_PROMPT_VERSION } from "../src/lib/shared-prompt.ts"
 import { runBenchmark } from "./runner.ts"
 import { CASES } from "./cases.ts"
 import { WEBGLLM_MODEL_META } from "@tanstack-ai-browser/webgllm"
+import type { WebGllmModelMeta } from "@tanstack-ai-browser/webgllm"
 import { browserModel } from "../src/lib/browser-model.ts"
 import { BEHAVIOR_PROTOCOL_VERSION, BEHAVIOR_REPEATS, prepareBehaviorPositions } from "./behavior-positions.ts"
 import { createBehaviorReference } from "./behavior-reference.ts"
@@ -100,7 +101,9 @@ export async function runBehaviorStudy(options: BehaviorStudyOptions) {
     }
     options.onProgress?.("Playing capped trajectories against the deterministic opponent…")
     const rollouts = await runBehaviorRollouts({ model: options.model, signal: options.signal, reference, onProgress: options.onProgress })
-    return { schemaVersion: 1, protocolVersion: BEHAVIOR_PROTOCOL_VERSION, runId, model: options.model, startedAt, finishedAt: new Date().toISOString(), promptVersion: SHARED_PROMPT_VERSION, thinking: false, sampling: "model defaults", modelDefaults: options.model in WEBGLLM_MODEL_META ? WEBGLLM_MODEL_META[options.model as keyof typeof WEBGLLM_MODEL_META].sampling : null, runtimeModel: options.model === "prompt-api" ? browserModel() : undefined, promptCache: "long", maxOutputTokens: options.model === "prompt-api" ? null : 8192, repeats: BEHAVIOR_REPEATS,
+    // Null for a model outside webgllm's catalog; not every entry in it has a card's sampling.
+    const meta: WebGllmModelMeta | null = options.model in WEBGLLM_MODEL_META ? WEBGLLM_MODEL_META[options.model as keyof typeof WEBGLLM_MODEL_META] : null
+    return { schemaVersion: 1, protocolVersion: BEHAVIOR_PROTOCOL_VERSION, runId, model: options.model, startedAt, finishedAt: new Date().toISOString(), promptVersion: SHARED_PROMPT_VERSION, thinking: false, sampling: "model defaults", modelDefaults: meta && meta.sampling, runtimeModel: options.model === "prompt-api" ? browserModel() : undefined, promptCache: "long", maxOutputTokens: options.model === "prompt-api" ? null : 8192, repeats: BEHAVIOR_REPEATS,
       summary, controls, positions, observations, inputs, tactical, rollouts,
       interpretation: "Skill and quality-preserving variety are separate operational scores. They do not establish human-likeness, creativity or emergence. Reference search is a finite-depth heuristic comparator, not an oracle." }
   } finally { reference.dispose() }
