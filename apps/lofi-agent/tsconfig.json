@@ -1,5 +1,11 @@
 {
-  "include": ["src", "electron", "capacitor.config.ts", "vite.config.ts"],
+  "include": [
+    "src",
+    "electron",
+    "capacitor.config.ts",
+    "vite.config.ts",
+    "cloudflare.config.ts"
+  ],
   "compilerOptions": {
     "target": "ES2022",
     "jsx": "react-jsx",

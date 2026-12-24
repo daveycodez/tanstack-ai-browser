@@ -4,17 +4,17 @@
 
 [TanStack AI](https://tanstack.com/ai) adapters for language models that run in the browser. Hand one to `chat()` like any hosted model, and tools, sub-agents and `useChat` work the same, with the model on the user's device.
 
-| Package                                                            | What it runs                                                                                                                       |
-| ------------------------------------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------- |
-| [`@tanstack-ai-browser/transformers-js`](packages/transformers-js) | [Transformers.js](https://huggingface.co/docs/transformers.js) models on WebGPU in a Web Worker, tuned to work in Safari on iPhone |
+| Package                                                            | What it runs                                                                                                                                                                                                           |
+| ------------------------------------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| [`@tanstack-ai-browser/transformers-js`](packages/transformers-js) | [Transformers.js](https://huggingface.co/docs/transformers.js) models on WebGPU in a Web Worker, tuned to work in Safari on iPhone                                                                                     |
 | [`@tanstack-ai-browser/webgllm`](packages/webgllm)                 | LFM3, LFM2.5 and Qwen3.5 on [webgllm](https://webgllm.dev)'s inference engine (GGUF or ONNX weights): on WebGPU where the browser has it, WebGL 2 elsewhere. Also Tessera-small pixel-art images for `generateImage()` |
-| [`@tanstack-ai-browser/web-llm`](packages/web-llm)                 | [WebLLM](https://webllm.mlc.ai)'s catalog of MLC models on WebGPU in a Web Worker                                                     |
-| [`@tanstack-ai-browser/litert-lm`](packages/litert-lm)             | Gemma 4 and other `.litertlm` models on [LiteRT-LM](https://developers.google.com/edge/litert-lm/js), Google's on-device runtime, on WebGPU |
-| [`@tanstack-ai-browser/wllama`](packages/wllama)                   | GGUF models on the CPU with [wllama](https://github.com/ngxson/wllama) (llama.cpp in WebAssembly), no WebGPU needed                |
-| [`@tanstack-ai-browser/prompt-api`](packages/prompt-api)           | The browser's built-in model through the Prompt API: Gemini Nano in Chrome, Aion-1.1-Instruct in Edge                              |
-| [`@tanstack-ai-browser/apfel`](packages/apfel)                     | Apple's on-device Foundation Model, served on a Mac by [apfel](https://apfel.franzai.com)                                          |
-| [`@tanstack-ai-browser/mediapipe`](packages/mediapipe)             | Text embeddings for `embed()`: Universal Sentence Encoder on Google's [MediaPipe](https://ai.google.dev/edge/mediapipe) TextEmbedder |
-| [`@tanstack-ai-browser/onnx`](packages/onnx)                       | Images for `generateImage()`: Tessera-small pixel-art sprites on [ONNX Runtime Web](https://onnxruntime.ai), on WebGPU or the CPU |
+| [`@tanstack-ai-browser/web-llm`](packages/web-llm)                 | [WebLLM](https://webllm.mlc.ai)'s catalog of MLC models on WebGPU in a Web Worker                                                                                                                                      |
+| [`@tanstack-ai-browser/litert-lm`](packages/litert-lm)             | Gemma 4 and other `.litertlm` models on [LiteRT-LM](https://developers.google.com/edge/litert-lm/js), Google's on-device runtime, on WebGPU                                                                            |
+| [`@tanstack-ai-browser/wllama`](packages/wllama)                   | GGUF models on the CPU with [wllama](https://github.com/ngxson/wllama) (llama.cpp in WebAssembly), no WebGPU needed                                                                                                    |
+| [`@tanstack-ai-browser/prompt-api`](packages/prompt-api)           | The browser's built-in model through the Prompt API: Gemini Nano in Chrome, Aion-1.1-Instruct in Edge                                                                                                                  |
+| [`@tanstack-ai-browser/apfel`](packages/apfel)                     | Apple's on-device Foundation Model, served on a Mac by [apfel](https://apfel.franzai.com)                                                                                                                              |
+| [`@tanstack-ai-browser/mediapipe`](packages/mediapipe)             | Text embeddings for `embed()`: Universal Sentence Encoder on Google's [MediaPipe](https://ai.google.dev/edge/mediapipe) TextEmbedder                                                                                   |
+| [`@tanstack-ai-browser/onnx`](packages/onnx)                       | Images for `generateImage()`: Tessera-small pixel-art sprites on [ONNX Runtime Web](https://onnxruntime.ai), on WebGPU or the CPU                                                                                      |
 
 **Status:** early (0.x); the API may change. The [lofi-agent](apps/lofi-agent) demo app runs on them.
 
@@ -70,7 +70,7 @@ Releases run from GitHub Actions: **Actions → Release → Run workflow**. [Nx 
 
 Publishing uses npm [trusted publishing](https://docs.npmjs.com/trusted-publishers), set up on npm for both packages with the workflow `release.yml`, so no npm token is stored in the repository.
 
-You need Node.js and pnpm (the repo pins `pnpm@12.6.0` in `packageManager`). See the [demo's README](apps/lofi-agent/README.md) for its features, requirements and deployment.
+You need Node.js and pnpm (the repo pins `pnpm@12.30.1` in `packageManager`). See the [demo's README](apps/lofi-agent/README.md) for its features, requirements and deployment.
 
 ## License
 

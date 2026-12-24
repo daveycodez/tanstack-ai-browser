@@ -68,7 +68,7 @@
     "@tanstack/ai": "^1.2.0"
   },
   "devDependencies": {
-    "@capacitor/core": "^9.0.0",
-    "@tanstack/ai": "1.11.0"
+    "@capacitor/core": "^9.2.1",
+    "@tanstack/ai": "1.16.0"
   }
 }

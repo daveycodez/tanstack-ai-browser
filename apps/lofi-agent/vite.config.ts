@@ -57,7 +57,12 @@ const config = defineConfig({
   preview: { headers: CROSS_ORIGIN_ISOLATION },
   plugins: [
     devtools(),
-    cloudflare({ viteEnvironment: { name: "ssr" } }),
+    cloudflare({
+      viteEnvironment: { name: "ssr" },
+      // The Worker uses no bindings, and the Workers runtime types clash with the
+      // browser's (DOM).
+      types: { generate: false }
+    }),
     tailwindcss(),
     tanstackStart({
       // Prerender every page reachable from "/" to static HTML at build time.

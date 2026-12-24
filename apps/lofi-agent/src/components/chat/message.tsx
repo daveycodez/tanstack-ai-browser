@@ -15,7 +15,14 @@ import VolumeXmark from "@gravity-ui/icons/VolumeXmark"
 import { Alert, Button, Dropdown, Label } from "@heroui/react"
 import type { ContentPart } from "@tanstack/ai"
 import type { MessageProps } from "@tanstack/ai-react/ui"
-import { useContext, useEffect, useMemo, useState } from "react"
+import {
+  useContext,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useState
+} from "react"
+import { useStickToBottomContext } from "use-stick-to-bottom"
 
 import { attachmentPart, toAttachments } from "#/chat/attachments"
 import { useSelectedModel } from "#/chat/model"
@@ -176,6 +183,10 @@ function EditMessage({
   onDelete: () => void
 }) {
   const [value, setValue] = useState(initial)
+  // Stop following the end of the chat, which would scroll the message away
+  // as its box and the keyboard open. Sending it follows again.
+  const { stopScroll } = useStickToBottomContext()
+  useLayoutEffect(() => stopScroll(), [stopScroll])
   // The message's images and audio, each with a key: removed here, or added to.
   const [parts, setParts] = useState<Array<{ id: string; part: ContentPart }>>(
     () => media.map((part) => ({ id: crypto.randomUUID(), part }))

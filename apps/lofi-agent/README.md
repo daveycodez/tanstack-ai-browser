@@ -95,7 +95,7 @@ Models download their repository's latest version (main). Models whose thinking 
 
 ## Getting started
 
-You need Node.js and pnpm (the repo pins `pnpm@12.6.0` in `packageManager`).
+You need Node.js and pnpm (the repo pins `pnpm@12.30.1` in `packageManager`).
 
 ```sh
 pnpm install
@@ -111,14 +111,14 @@ pnpm nx build lofi-agent       # production build, pages prerendered
 pnpm nx preview lofi-agent     # serve the build
 pnpm nx typecheck lofi-agent
 pnpm nx lint lofi-agent
-pnpm nx deploy lofi-agent      # build, then wrangler deploy to Cloudflare Workers
+pnpm nx deploy lofi-agent      # build, then cf deploy to Cloudflare Workers
 ```
 
-Deploying needs a Cloudflare account (`wrangler login`). No environment variables or API keys are required.
+Deploying needs a Cloudflare account (`pnpm --dir apps/lofi-agent exec cf auth login`). No environment variables or API keys are required.
 
 ### Desktop (Electron), iOS and Android (Capacitor)
 
-The apps wrap the prerendered site that `vite build` writes to `dist/client`.
+The apps wrap the prerendered site that `cf build` writes to `.cloudflare/output/v1/workers/default/assets`.
 
 ```sh
 pnpm nx electron:dev lofi-agent      # an Electron window on the dev server (pnpm nx dev lofi-agent), with hot reload
@@ -137,7 +137,7 @@ pnpm nx android:open lofi-agent      # open android/ in Android Studio
 CAP_SERVER_URL=https://<tunnel>.trycloudflare.com pnpm exec cap sync ios
 ```
 
-The Electron window loads the site from `app://lofi-agent/`, a scheme the main process (`electron/main.ts`) serves from `dist/client` with the cross-origin isolation headers, so it has WebGPU, OPFS and SharedArrayBuffer as on the web. The iOS app needs Xcode; its web view loads the site from `capacitor://localhost`, which isn't cross-origin isolated, so models on the CPU run on one thread there.
+The Electron window loads the site from `app://lofi-agent/`, a scheme the main process (`electron/main.ts`) serves from the same folder with the cross-origin isolation headers, so it has WebGPU, OPFS and SharedArrayBuffer as on the web. The iOS app needs Xcode; its web view loads the site from `capacitor://localhost`, which isn't cross-origin isolated, so models on the CPU run on one thread there.
 
 The Android app needs the Android SDK and a JDK 21 (Android Studio's, say: `JAVA_HOME="/Applications/Android Studio.app/Contents/jbr/Contents/Home"`); its web view loads the site from `https://localhost`. The app needs Android 14 or later: the site's build and styles target Chromium 111 and later, and Android 14 is the first whose built-in web view is that new (113; Android 13's is 101), so the Play Store offers the app only where it runs. It adds Gemini Nano through ML Kit to the picker, on a phone whose AICore has the model (not an emulator). For the location tool it asks for the approximate location only, once. Without Android Studio, build and install it from `android/`:
 
@@ -167,12 +167,12 @@ apps/lofi-agent/           the app (Nx project "lofi-agent")
   src/lib/                 TanStack DB collections, settings, sessions, MCP
                            (with the built-in Exa server), sources,
                            dictation, Markdown helpers
-  electron/main.ts         Electron main process: a window serving dist/client
+  electron/main.ts         Electron main process: a window serving the built site
   electron-builder.yml     macOS app packaging
   capacitor.config.ts      Capacitor config (iOS and Android)
   ios/                     the Xcode project Capacitor generated
   android/                 the Android project Capacitor generated
-  wrangler.jsonc           Cloudflare Worker config
+  cloudflare.config.ts     Cloudflare Worker config
 ```
 
 ## Tech stack
@@ -181,8 +181,8 @@ apps/lofi-agent/           the app (Nx project "lofi-agent")
 - [TanStack AI](https://tanstack.com/ai): `chat()` in the browser with the adapters from this repo, the headless chat kit (`@tanstack/ai-react/ui`) with `useChat`, the MCP client, and a generic interrupt (its schemas are Zod's)
 - [TanStack DB](https://tanstack.com/db): IndexedDB collections for everything the app saves, chat persistence included
 - [`@tanstack-ai-browser/transformers-js`](../../packages/transformers-js): Transformers.js 4.3.2 and onnxruntime-web on WebGPU, loaded from jsDelivr at runtime
-- [`@tanstack-ai-browser/wllama`](../../packages/wllama): the official wllama 4.0.0 (llama.cpp in WebAssembly), for the GGUF models, on WebGPU or the CPU
-- [`@tanstack-ai-browser/litert-lm`](../../packages/litert-lm): Gemma 4 on Google's LiteRT-LM web runtime (`@litert-lm/core` 0.20.0), on WebGPU
+- [`@tanstack-ai-browser/wllama`](../../packages/wllama): the official wllama 4.1.0 (llama.cpp in WebAssembly), for the GGUF models, on WebGPU or the CPU
+- [`@tanstack-ai-browser/litert-lm`](../../packages/litert-lm): Gemma 4 on Google's LiteRT-LM web runtime (`@litert-lm/core` 0.21.0), on WebGPU
 - [`@tanstack-ai-browser/apfel`](../../packages/apfel): Apple's on-device model through apfel
 - [`@tanstack-ai-browser/prompt-api`](../../packages/prompt-api): the browser's built-in model through the Prompt API
 - [`@tanstack-ai-browser/mlkit`](../../packages/mlkit): Gemini Nano in the Android app, through ML Kit's Prompt API

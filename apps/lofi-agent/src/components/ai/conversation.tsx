@@ -1,5 +1,6 @@
 import ArrowDown from "@gravity-ui/icons/ArrowDown"
 import { Avatar, ScrollShadow, Spinner, Typography } from "@heroui/react"
+import { useEffect } from "react"
 import type { ComponentProps, ReactNode } from "react"
 import { StickToBottom, useStickToBottomContext } from "use-stick-to-bottom"
 
@@ -32,7 +33,33 @@ export function ConversationContent({
   className?: string
   children: ReactNode
 }) {
-  const { scrollRef, contentRef } = useStickToBottomContext()
+  const { scrollRef, contentRef, state } = useStickToBottomContext()
+
+  // Stick-to-bottom watches the content's height, not the space it has. When
+  // that shrinks (the keyboard opens, the composer grows) the end of the chat
+  // would be hidden; when it grows back, the browser moves the scroll up to
+  // fit, which would count as scrolling away from the bottom. So while the
+  // bottom is followed, it's followed through both.
+  useEffect(() => {
+    const scroller = scrollRef.current
+    if (!scroller) return
+    const observer = new ResizeObserver(() => {
+      if (!state.isAtBottom) return
+      state.scrollTop = state.calculatedTargetScrollTop
+      // How stick-to-bottom marks a resize of the content: until the next
+      // frame, a scroll event is the resize's and not the user's. Scrolling
+      // up with the wheel and stopScroll (editing a message) still count.
+      const mark = (state.resizeDifference ||= 1)
+      requestAnimationFrame(() => {
+        setTimeout(() => {
+          if (state.resizeDifference === mark) state.resizeDifference = 0
+        }, 1)
+      })
+    })
+    observer.observe(scroller)
+    return () => observer.disconnect()
+  }, [scrollRef, state])
+
   return (
     <ScrollShadow
       ref={scrollRef}

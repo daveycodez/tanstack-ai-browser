@@ -1,15 +1,12 @@
 /**
- * Downloaded models, kept in the page's Cache Storage: LiteRT-LM's web
- * runtime streams a model from its URL on every load and stores
- * nothing itself. A model is stored whole or not at all (a cache entry only
- * appears once its body is written), under the URL it was downloaded from,
- * which for a Hugging Face model names the commit: a later version of the
- * repository is a different entry.
+ * Downloaded models, kept in the page's Cache Storage: the runtime gets a
+ * stored model's bytes, which it doesn't cache itself. A model is stored
+ * whole or not at all (a cache entry only appears once its body is written),
+ * under the URL it was downloaded from, which for a Hugging Face model names
+ * the commit: a later version of the repository is a different entry.
  *
  * Beside each model is what its name resolved to (the file's URL and size),
- * so a stored model loads again without asking the Hub, offline too. LiteRT-LM
- * picks a repository's file by the engine's backend, so a name resolved for
- * one backend is kept apart from the same name resolved for another.
+ * so a stored model loads again without asking the Hub, offline too.
  */
 
 /** Where a model's file is, as LiteRT-LM resolves it. */
@@ -30,12 +27,9 @@ export type StorageEnvironment = {
 /** The cache's name in the page's Cache Storage. */
 export const MODEL_CACHE = "tanstack-ai-browser-litert-lm"
 
-/** A model as it was resolved: its name, and the backend its file was picked for (none: LiteRT-LM's own choice). */
-export type StoredModel = { model: string; backend?: number }
-
 /** The entry that holds what a model's name resolved to. (A URL no server answers: it's only a key.) */
-const recordUrl = ({ model, backend }: StoredModel) =>
-  `https://litert-lm.invalid/resolved/${encodeURIComponent(model)}${backend === undefined ? "" : `?backend=${backend}`}`
+const recordUrl = (model: string) =>
+  `https://litert-lm.invalid/resolved/${encodeURIComponent(model)}`
 
 const environment = (): StorageEnvironment | undefined =>
   typeof caches === "undefined"
@@ -47,12 +41,12 @@ const coded = (message: string, code: string, cause?: unknown) =>
 
 /** The model's file as it was resolved when it was stored, if the file is still stored. */
 export async function storedFile(
-  stored: StoredModel,
+  model: string,
   env = environment()
 ): Promise<ModelFile | undefined> {
   if (!env) return undefined
   const cache = await env.caches.open(MODEL_CACHE)
-  const record = await cache.match(recordUrl(stored))
+  const record = await cache.match(recordUrl(model))
   if (!record) return undefined
   const file = (await record.json()) as ModelFile
   return (await cache.match(file.url)) ? file : undefined
@@ -75,7 +69,7 @@ export async function readFile(
  * failed download stores nothing.
  */
 export async function downloadFile(
-  stored: StoredModel,
+  model: string,
   file: ModelFile,
   options: {
     onProgress?: (progress: number) => void
@@ -90,7 +84,6 @@ export async function downloadFile(
       "unavailable"
     )
   const { onProgress, signal, accessToken } = options
-  const { model } = stored
   const response = await env.fetch(file.url, {
     ...(signal && { signal }),
     ...(accessToken && { headers: { Authorization: `Bearer ${accessToken}` } })
@@ -135,7 +128,7 @@ export async function downloadFile(
     )
   }
   await cache.put(
-    recordUrl(stored),
+    recordUrl(model),
     new Response(
       JSON.stringify({
         url: file.url,
@@ -146,16 +139,27 @@ export async function downloadFile(
   )
 }
 
-/** Removes a model's stored file. Returns whether it was stored. */
+/**
+ * Removes a model's stored file. Returns whether it was stored. Its record
+ * stays, as nothing without the file: deleting it could delete the one a
+ * download ending meanwhile has just written, and nothing would lead to that
+ * file. Earlier versions kept a file per backend, named in the record's query
+ * (`?backend=3`): nothing loads those any more, and they go too.
+ */
 export async function removeFile(
-  stored: StoredModel,
+  model: string,
   env = environment()
 ): Promise<boolean> {
   if (!env) return false
   const cache = await env.caches.open(MODEL_CACHE)
-  const record = await cache.match(recordUrl(stored))
-  if (!record) return false
-  const file = (await record.json()) as ModelFile
-  await cache.delete(recordUrl(stored))
-  return cache.delete(file.url)
+  const records = await cache.keys(recordUrl(model), { ignoreSearch: true })
+  const removed = await Promise.all(
+    records.map(async ({ url }) => {
+      const record = await cache.match(url)
+      if (!record) return false
+      const file = (await record.json()) as ModelFile
+      return cache.delete(file.url)
+    })
+  )
+  return removed.includes(true)
 }

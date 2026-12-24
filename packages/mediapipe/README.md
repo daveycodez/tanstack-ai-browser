@@ -21,7 +21,7 @@ if ((await adapter.availability()) !== "unavailable") {
 }
 ```
 
-It runs the official `@mediapipe/tasks-text` package (1.2.3), unmodified and through its public API, on the page: `FilesetResolver.forTextTasks(wasmPath)`, then `TextEmbedder.createFromOptions` with the model's path, then `embed()` per text. MediaPipe fetches its files itself.
+It runs the official `@mediapipe/tasks-text` package (1.5.0), unmodified and through its public API, on the page: `FilesetResolver.forTextTasks(wasmPath)`, then `TextEmbedder.createFromOptions` with the model's path, then `embed()` per text. MediaPipe fetches its files itself.
 
 The package is shaped like TanStack's embedding adapters. The root has `mediaPipeEmbedding(model?, config?)`, `MediaPipeEmbeddingAdapter` (with the runtime methods below) and the types `MediaPipeEmbeddingConfig`, `MediaPipeEmbeddingProviderOptions` and `Availability`. It also has the catalog: `MEDIAPIPE_EMBEDDING_MODELS` (one model, `"universal-sentence-encoder"`) and `MEDIAPIPE_MODEL_META` (its file, size and dimensions), with the types `MediaPipeEmbeddingModel`, `MediaPipeEmbeddingModelMeta`, `MediaPipeEmbeddingModelProviderOptionsByName` and `MediaPipeEmbeddingModelInputModalitiesByName`.
 
@@ -33,7 +33,7 @@ Universal Sentence Encoder as MediaPipe publishes it for its TextEmbedder: a 6.1
 
 `mediaPipeEmbedding(model = "universal-sentence-encoder", config?)` takes the load options (`MediaPipeEmbeddingConfig`), passed to MediaPipe as they are:
 
-- `delegate`: `"CPU"` (MediaPipe's default) or `"GPU"`, MediaPipe's `baseOptions.delegate`. MediaPipe 1.2.2 runs this model on the CPU either way (TFLite's XNNPACK in WebAssembly): with `"GPU"` it still creates the CPU delegate and returns the same vectors.
+- `delegate`: `"CPU"` (MediaPipe's default) or `"GPU"`, MediaPipe's `baseOptions.delegate`. MediaPipe 1.5.0 runs this model on the CPU either way (TFLite's XNNPACK in WebAssembly): with `"GPU"` it still creates the CPU delegate and returns the same vectors.
 - `modelAssetPath`: MediaPipe's `baseOptions.modelAssetPath`, the model's TFLite file, to serve it yourself, or another MediaPipe text embedder model.
 - `wasmPath`: the folder MediaPipe's WebAssembly is served from (see below).
 
@@ -57,9 +57,11 @@ Each adapter creates its own TextEmbedder, on its first `embed()` or `create()`.
 ## Where the files load from
 
 - The model, from Google's own storage: `https://storage.googleapis.com/mediapipe-models/text_embedder/universal_sentence_encoder/float32/1/universal_sentence_encoder.tflite` (6,120,274 bytes).
-- MediaPipe's WebAssembly (7 MB), from the installed `@mediapipe/tasks-text`'s own folder on jsDelivr: `https://cdn.jsdelivr.net/npm/@mediapipe/tasks-text@1.2.3/wasm`. It has to match MediaPipe's JavaScript, so it's the same version. To host it yourself, serve `node_modules/@mediapipe/tasks-text/wasm` and pass its URL as `wasmPath`.
+- MediaPipe's WebAssembly (6 MB), from the installed `@mediapipe/tasks-text`'s own folder on jsDelivr: `https://cdn.jsdelivr.net/npm/@mediapipe/tasks-text@1.5.0/wasm`. It has to match MediaPipe's JavaScript, so it's the same version. To host it yourself, serve `node_modules/@mediapipe/tasks-text/wasm` and pass its URL as `wasmPath`.
 
 MediaPipe fetches them itself, so the browser's HTTP cache keeps them between loads. Both load on cross-origin isolated pages (`Cross-Origin-Embedder-Policy: require-corp`): Google's storage sends CORS (`Access-Control-Allow-Origin: *`), and jsDelivr sends CORS and `Cross-Origin-Resource-Policy: cross-origin`.
+
+**Google's usage metrics:** the text stays on the device, but MediaPipe itself sends Google metrics about how it's used and how fast it runs (to `odml.pa.googleapis.com`), and documents no option to turn that off. Its [privacy notice](https://www.npmjs.com/package/@mediapipe/tasks-text) makes the app responsible for its users' consent where the law asks for it.
 
 Embedding runs on the page's main thread, about 50 ms per short sentence once warm (measured in Chromium on an M3 Ultra).
 

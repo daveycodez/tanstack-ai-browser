@@ -34,11 +34,14 @@ export default defineConfig(({ isPreview }) => ({
   plugins: [
     cloudflare({
       viteEnvironment: { name: "ssr" },
+      // The Worker uses no bindings, and the Workers runtime types clash with the
+      // browser's (DOM).
+      types: { generate: false },
       // No Workers debugger in preview servers, which include the one the
       // prerender starts: the plugin picks the first free port from 9229 up
       // and binds it later, so builds running in parallel can pick the same
       // port, and the loser's server answers every page with a 500
-      // (EADDRINUSE). `vite dev` keeps the debugger.
+      // (EADDRINUSE). `cf dev` keeps the debugger.
       inspectorPort: isPreview ? false : undefined
     }),
     tanstackStart({

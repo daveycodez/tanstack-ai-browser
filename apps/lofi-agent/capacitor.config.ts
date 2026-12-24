@@ -1,5 +1,5 @@
 /**
- * Capacitor wraps the prerendered site (dist/client) in a native iOS app and
+ * Capacitor wraps the prerendered site (webDir) in a native iOS app and
  * a native Android app. `pnpm ios:sync` builds the site and copies it into
  * ios/App/App/public, where the app's web view loads it from
  * capacitor://localhost; `pnpm android:sync` copies it into
@@ -23,7 +23,7 @@ const devServer = process.env.CAP_SERVER_URL
 const config: CapacitorConfig = {
   appId: "dev.lofiagent.app",
   appName: "lofi-agent",
-  webDir: "dist/client",
+  webDir: ".cloudflare/output/v1/workers/default/assets",
   ...(devServer && { server: { url: devServer } })
 }
 

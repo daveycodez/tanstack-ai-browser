@@ -39,17 +39,26 @@ export function PromptInput({
  */
 export function PromptInputTextarea({
   maxRows = 8,
+  className = "",
   ...props
 }: Omit<ComponentProps<typeof InputGroup.TextArea>, "rows" | "render"> & {
   maxRows?: number
+  className?: string
 }) {
   return (
     <InputGroup.TextArea
-      className="min-h-0 w-full flex-none resize-none px-3.5 py-0"
+      className={`min-h-0 w-full flex-none resize-none px-3.5 py-0 ${className}`}
       {...props}
       // One row until the autosize has measured it: a textarea's own default is two, which shows
       // for a moment on a page that renders before it hydrates.
-      render={({ style: _style, ...textarea }) => <TextareaAutosize {...textarea} rows={1} minRows={1} maxRows={maxRows} />}
+      render={({ style: _style, ...textarea }) => (
+        <TextareaAutosize
+          {...textarea}
+          rows={1}
+          minRows={1}
+          maxRows={maxRows}
+        />
+      )}
     />
   )
 }

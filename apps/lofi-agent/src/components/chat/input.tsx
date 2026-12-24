@@ -14,7 +14,11 @@ import {
   useEffort,
   useSelectedModel
 } from "#/chat/model"
-import { attachmentPart, attachmentUrl, toAttachments } from "#/chat/attachments"
+import {
+  attachmentPart,
+  attachmentUrl,
+  toAttachments
+} from "#/chat/attachments"
 import { cantRead, unreadableKinds } from "#/chat/media"
 import {
   apfelStatus,
@@ -94,7 +98,14 @@ export function ChatPromptInput() {
     const text = value.trim()
     // Attachments first, then the text, as a model reads a picture or clip and its question.
     const media = attachments.map(attachmentPart)
-    send(media.length ? [...media, ...(text ? [{ type: "text" as const, content: text }] : [])] : text)
+    send(
+      media.length
+        ? [
+            ...media,
+            ...(text ? [{ type: "text" as const, content: text }] : [])
+          ]
+        : text
+    )
     setValue("")
     setAttachments(() => [])
   }
@@ -107,7 +118,8 @@ export function ChatPromptInput() {
           <Alert.Indicator />
           <Alert.Content>
             <Alert.Description>
-              {cantRead(modelName(model), unreadable)} Pick a model that can, or remove them to send.
+              {cantRead(modelName(model), unreadable)} Pick a model that can, or
+              remove them to send.
             </Alert.Description>
           </Alert.Content>
         </Alert>
@@ -118,7 +130,8 @@ export function ChatPromptInput() {
           <Alert.Indicator />
           <Alert.Content>
             <Alert.Description>
-              Couldn&apos;t read {unattached.join(", ")}, so {unattached.length === 1 ? "it isn't" : "they aren't"} attached.
+              Couldn&apos;t read {unattached.join(", ")}, so{" "}
+              {unattached.length === 1 ? "it isn't" : "they aren't"} attached.
             </Alert.Description>
           </Alert.Content>
           <CloseButton aria-label="Dismiss" onPress={() => setUnattached([])} />
@@ -126,22 +139,36 @@ export function ChatPromptInput() {
       )}
       <PromptInput label="Message input" name="message">
         <PromptInputAttachments
-          attachments={attachments.map((attachment) => ({ ...attachment, src: attachmentUrl(attachment) }))}
-          onRemove={(id) => setAttachments((current) => current.filter((a) => a.id !== id))}
+          attachments={attachments.map((attachment) => ({
+            ...attachment,
+            src: attachmentUrl(attachment)
+          }))}
+          onRemove={(id) =>
+            setAttachments((current) => current.filter((a) => a.id !== id))
+          }
         />
         <PromptInputTextarea
+          // At most what a short layout has left beside the header, the
+          // starter prompts and the buttons, so those stay in view.
+          className="max-h-[max(2lh,calc(100cqh-16rem))]"
           placeholder="Send a message..."
           value={value}
           enterKeyHint="send"
           onChange={(e) => setValue(e.target.value)}
           onPaste={(e) => {
-            const files = [...e.clipboardData.files].filter((file) => kinds.some((kind) => file.type.startsWith(`${kind}/`)))
+            const files = [...e.clipboardData.files].filter((file) =>
+              kinds.some((kind) => file.type.startsWith(`${kind}/`))
+            )
             if (files.length === 0) return
             e.preventDefault()
             attach(files)
           }}
           onKeyDown={(e) => {
-            if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
+            if (
+              e.key === "Enter" &&
+              !e.shiftKey &&
+              !e.nativeEvent.isComposing
+            ) {
               e.preventDefault()
               submit()
             }
@@ -149,14 +176,18 @@ export function ChatPromptInput() {
         />
         <PromptInputToolbar>
           <PromptInputTools>
-            {kinds.length > 0 && <PromptInputAddAttachment kinds={kinds} onAdd={attach} />}
+            {kinds.length > 0 && (
+              <PromptInputAddAttachment kinds={kinds} onAdd={attach} />
+            )}
             <ChatModelSelector />
           </PromptInputTools>
           <PromptInputTools end>
             {dictation.isSupported && (
               <Action
                 label={
-                  dictation.isListening ? "Stop voice input" : "Start voice input"
+                  dictation.isListening
+                    ? "Stop voice input"
+                    : "Start voice input"
                 }
                 aria-pressed={dictation.isListening}
                 onPress={toggleDictation}
@@ -224,13 +255,17 @@ function ChatModelSelector() {
   // Models by provider, each a section; a provider this device offers no
   // model of is left out.
   const sections = [...PROVIDERS]
-    .sort((a, b) => a.name.localeCompare(b.name, undefined, { sensitivity: "base" }))
+    .sort((a, b) =>
+      a.name.localeCompare(b.name, undefined, { sensitivity: "base" })
+    )
     .map((provider) => ({
       ...provider,
       detail: backends[provider.id],
       models: models
         .filter((m) => m.adapter.name === provider.id)
-        .sort((a, b) => a.name.localeCompare(b.name, undefined, { sensitivity: "base" }))
+        .sort((a, b) =>
+          a.name.localeCompare(b.name, undefined, { sensitivity: "base" })
+        )
     }))
     .filter((section) => section.models.length > 0)
   // Counts picks, so a slow Apple check can't undo a newer choice.

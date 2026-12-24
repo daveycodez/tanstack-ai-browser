@@ -13,10 +13,18 @@
  * The safe area is 0 on screens without such areas.
  */
 /*
- * Short screens (a phone in landscape, a short window): the empty session's
- * welcome drops its icon and the starter prompts keep to one row.
+ * Little height (a phone in landscape or with its keyboard open, a short
+ * window): the empty session's welcome drops its icon and the starter prompts
+ * keep to one row, so a long message still fits under them. It's the layout's
+ * height (the container in src/routes/_chat.tsx), not the screen's, which iOS
+ * doesn't change for the keyboard (src/lib/keyboard.ts).
  */
-@custom-variant short (@media (max-height: 32rem));
+@custom-variant short (@container layout (max-height: 40rem));
+/*
+ * Hardly any height (a phone in landscape with its keyboard open): no starter
+ * prompts, so the message box's buttons stay in view.
+ */
+@custom-variant tiny (@container layout (max-height: 18rem));
 
 @utility pt-safe {
   padding-top: env(safe-area-inset-top);
@@ -37,7 +45,11 @@
  * browser, so it's the spacing alone.
  */
 @utility pl-titlebar-or-* {
-  padding-left: max(env(safe-area-inset-left), env(titlebar-area-x, 0px), --spacing(--value(number)));
+  padding-left: max(
+    env(safe-area-inset-left),
+    env(titlebar-area-x, 0px),
+    --spacing(--value(number))
+  );
 }
 
 /*

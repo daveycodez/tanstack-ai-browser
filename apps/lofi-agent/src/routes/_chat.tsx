@@ -35,6 +35,7 @@ import { McpServersModal } from "#/components/mcp/mcp-servers-modal"
 import { SettingsModal } from "#/components/settings/settings-modal"
 import { copyText, formatChatLog } from "#/lib/chat-log"
 import { openDb, threadsCollection, useDb } from "#/lib/db"
+import { useAboveKeyboard } from "#/lib/keyboard"
 import { setting } from "#/lib/settings"
 import { threadMessages } from "#/chat/persistence"
 import { safeAreaBoundary } from "#/lib/safe-area"
@@ -93,6 +94,7 @@ function Assistant() {
   }
   const threadId = sessionId ?? draftId
 
+  const layoutRef = useAboveKeyboard<HTMLDivElement>()
   const sidebarOpen = sidebarOpenSetting.use()
   const [drawerOpen, setDrawerOpen] = useState(false)
   const [mcpOpen, setMcpOpen] = useState(false)
@@ -128,8 +130,9 @@ function Assistant() {
 
   return (
     <div
+      ref={layoutRef}
       data-sidebar-open={sidebarOpen || undefined}
-      className="group/layout flex h-dvh w-full bg-background"
+      className="group/layout flex h-dvh w-full bg-background [container:layout/size]"
     >
       {/* Desktop: collapsible sidebar. */}
       <aside
@@ -182,7 +185,9 @@ function Assistant() {
             >
               <LayoutSideContentLeft />
             </Button>
-            <Tooltip.Content placement="bottom">Toggle sessions</Tooltip.Content>
+            <Tooltip.Content placement="bottom">
+              Toggle sessions
+            </Tooltip.Content>
           </Tooltip>
           <h1 className="min-w-0 flex-1 truncate text-sm font-medium">
             {/* A session's title is in the database: a skeleton until it opens. */}
@@ -267,7 +272,11 @@ function HeaderMenu({
         </Button>
         <Tooltip.Content placement="bottom">More actions</Tooltip.Content>
       </Tooltip>
-      <Dropdown.Popover placement="bottom end" className="min-w-48" boundaryElement={safeAreaBoundary()}>
+      <Dropdown.Popover
+        placement="bottom end"
+        className="min-w-48"
+        boundaryElement={safeAreaBoundary()}
+      >
         <Dropdown.Menu
           disabledKeys={threadId ? [] : ["copy", "archive", "delete"]}
           selectionMode="single"

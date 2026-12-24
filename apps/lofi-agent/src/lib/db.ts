@@ -18,7 +18,12 @@ import {
   DbClient,
   indexedDBCollectionOptions
 } from "@tanstack/react-db"
-import type { IndexedDBInstance } from "@tanstack/react-db"
+import type {
+  CollectionOptions,
+  IndexedDBCollectionUtils,
+  IndexedDBInstance,
+  NonSingleResult
+} from "@tanstack/react-db"
 import { useSyncExternalStore } from "react"
 
 import type { ReplyStats } from "#/chat/reply-stats"
@@ -189,11 +194,21 @@ export function dbClient() {
   return client
 }
 
-export const threads = () => dbClient().collection(threadsCollection)
-export const chats = () => dbClient().collection(chatsCollection)
-export const settings = () => dbClient().collection(settingsCollection)
-export const mcpServers = () => dbClient().collection(mcpServersCollection)
-export const replyStats = () => dbClient().collection(replyStatsCollection)
+/**
+ * A collection of the open client. Its types are named, not inferred: left to
+ * infer them, TypeScript 7.1 takes `DbClient.collection()`'s schema overload
+ * and types every row as never.
+ */
+const open = <T extends object>(
+  options: CollectionOptions<T, string, never, IndexedDBCollectionUtils<T, T>> &
+    NonSingleResult
+) => dbClient().collection<T, string, IndexedDBCollectionUtils<T, T>>(options)
+
+export const threads = () => open(threadsCollection)
+export const chats = () => open(chatsCollection)
+export const settings = () => open(settingsCollection)
+export const mcpServers = () => open(mcpServersCollection)
+export const replyStats = () => open(replyStatsCollection)
 
 /** Deletes a row if it's there. */
 export function deleteIfPresent(
