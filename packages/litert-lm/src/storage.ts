@@ -28,7 +28,8 @@ export type StorageEnvironment = {
 export const MODEL_CACHE = "tanstack-ai-browser-litert-lm"
 
 /** The entry that holds what a model's name resolved to. (A URL no server answers: it's only a key.) */
-const recordUrl = (model: string) => `https://litert-lm.invalid/resolved/${encodeURIComponent(model)}`
+const recordUrl = (model: string) =>
+  `https://litert-lm.invalid/resolved/${encodeURIComponent(model)}`
 
 const environment = (): StorageEnvironment | undefined =>
   typeof caches === "undefined"

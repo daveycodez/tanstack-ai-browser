@@ -8,13 +8,21 @@
  * An engine holds a model on the GPU, so the page keeps one: loading another
  * model closes the engine before it, and every conversation made on it.
  */
-import type { ConversationConfig, EngineConfig, Message, MessageLike } from "@litert-lm/core"
+import type {
+  ConversationConfig,
+  EngineConfig,
+  Message,
+  MessageLike
+} from "@litert-lm/core"
 
 /** A LiteRT-LM conversation: the calls the adapter makes on it. */
 export type RuntimeConversation = {
   sendMessageStream(message: MessageLike): ReadableStream<Message>
   cancel(): void
-  getBenchmarkInfo(): Promise<{ lastPrefillTokenCount: number; lastDecodeTokenCount: number }>
+  getBenchmarkInfo(): Promise<{
+    lastPrefillTokenCount: number
+    lastDecodeTokenCount: number
+  }>
   close(): Promise<void>
 }
 
@@ -69,7 +77,8 @@ export function runtimeId(runtime: object | undefined): number {
 type ProgressListener = (progress: number) => void
 
 /** The error of a wait that was stopped: the signal's reason, else an AbortError. */
-export const abortError = (signal: AbortSignal | undefined): unknown => signal?.reason ?? new DOMException("Aborted", "AbortError")
+export const abortError = (signal: AbortSignal | undefined): unknown =>
+  signal?.reason ?? new DOMException("Aborted", "AbortError")
 
 /**
  * The page's engine: the model it was made for (`key`), and the engine once
@@ -102,20 +111,36 @@ export const currentEngine = () => current
  * waits for the load, and where to report the download's progress. A load
  * that fails leaves the page with no engine.
  */
-export function engineFor(key: string, create: (signal: AbortSignal, report: ProgressListener) => Promise<RuntimeEngine>): Loaded {
+export function engineFor(
+  key: string,
+  create: (
+    signal: AbortSignal,
+    report: ProgressListener
+  ) => Promise<RuntimeEngine>
+): Loaded {
   // (A load that was stopped is on its way out: nobody joins it.)
   if (current?.key === key && !current.controller.signal.aborted) return current
   const before = current
   const controller = new AbortController()
   const listeners = new Map<ProgressListener, number>()
   const load = async () => {
-    if (before) await before.engine.then((engine) => engine.close()).catch(() => undefined)
+    if (before)
+      await before.engine
+        .then((engine) => engine.close())
+        .catch(() => undefined)
     controller.signal.throwIfAborted()
     return create(controller.signal, (progress) => {
       for (const listener of [...listeners.keys()]) listener(progress)
     })
   }
-  const loaded: Loaded = { key, engine: load(), controller, settled: false, waiting: 0, listeners }
+  const loaded: Loaded = {
+    key,
+    engine: load(),
+    controller,
+    settled: false,
+    waiting: 0,
+    listeners
+  }
   current = loaded
   loaded.engine.then(
     () => {
@@ -135,10 +160,15 @@ export function engineFor(key: string, create: (signal: AbortSignal, report: Pro
  * it if there are none. `listeners` hear the download's progress while the
  * caller waits.
  */
-export function waitForEngine(loaded: Loaded, signal?: AbortSignal, listeners: ReadonlyArray<ProgressListener> = []): Promise<RuntimeEngine> {
+export function waitForEngine(
+  loaded: Loaded,
+  signal?: AbortSignal,
+  listeners: ReadonlyArray<ProgressListener> = []
+): Promise<RuntimeEngine> {
   if (signal?.aborted) return Promise.reject(abortError(signal))
   loaded.waiting++
-  for (const listener of listeners) loaded.listeners.set(listener, (loaded.listeners.get(listener) ?? 0) + 1)
+  for (const listener of listeners)
+    loaded.listeners.set(listener, (loaded.listeners.get(listener) ?? 0) + 1)
   let left = false
   const leave = () => {
     if (left) return
@@ -153,7 +183,8 @@ export function waitForEngine(loaded: Loaded, signal?: AbortSignal, listeners: R
   return new Promise<RuntimeEngine>((resolve, reject) => {
     const stop = () => {
       leave()
-      if (!loaded.settled && loaded.waiting === 0) loaded.controller.abort(abortError(signal))
+      if (!loaded.settled && loaded.waiting === 0)
+        loaded.controller.abort(abortError(signal))
       reject(abortError(signal))
     }
     signal?.addEventListener("abort", stop, { once: true })
