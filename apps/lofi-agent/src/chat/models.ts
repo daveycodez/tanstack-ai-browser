@@ -896,9 +896,10 @@ const isAbort = (error: unknown) =>
  * its status up to date: loading (once its availability says it can run
  * here), how much has downloaded (its adapter's `onDownloadProgress`, which
  * hears only a real download), then ready or failed
- * (`create`). Resolves to the error if it couldn't load,
- * and to nothing if `signal` aborted: the adapter shares the load between
- * runs and cancels it when the last one waiting stops.
+ * (`create`). Resolves to the error if it couldn't load, or if it's too big
+ * for this iPhone (loading it would crash the tab), and to nothing if
+ * `signal` aborted: the adapter shares the load between runs and cancels it
+ * when the last one waiting stops.
  */
 export async function prepareModel(
   id: ModelId,
@@ -906,6 +907,12 @@ export async function prepareModel(
 ): Promise<Error | undefined> {
   const { status, adapter, name } = modelInfo(id)
   if (!status) return undefined
+  // A saved chat can still name it: its download confirmation, answered now.
+  if (isTooBigHere(id)) {
+    return new Error(
+      `${name} needs more memory than iPhones give a page. Pick another model and send your message again.`
+    )
+  }
   waiting.set(id, (waiting.get(id) ?? 0) + 1)
   try {
     if (status.get().state !== "ready") {
