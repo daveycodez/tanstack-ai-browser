@@ -16,6 +16,12 @@ const tests = readdirSync(src, { recursive: true })
   .filter((f) => f.endsWith(".test.ts"))
   .map((f) => join(src, f))
 
+/** Transformers.js as installed, not bundled: its Node build loads native modules. */
+const installed = {
+  name: "installed-transformers",
+  setup: (build) => build.onResolve({ filter: /^@huggingface\/transformers$/ }, ({ path }) => ({ path: import.meta.resolve(path), external: true }))
+}
+
 const out = await mkdtemp(join(tmpdir(), "transformers-js-tests-"))
 try {
   const files = []
@@ -28,6 +34,7 @@ try {
       format: "esm",
       platform: "node",
       conditions: ["@tanstack-ai-browser/source"],
+      plugins: [installed],
       logLevel: "error"
     })
     files.push(outfile)

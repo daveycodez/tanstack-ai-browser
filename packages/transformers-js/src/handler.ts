@@ -96,14 +96,6 @@ export class TransformersJsWorkerHandler {
   private loaded: Loaded | null = null
   /** Stops a generation (interrupt): made at the first load, with Transformers.js (see transformers.ts). */
   private stopping: InterruptableStoppingCriteria | null = null
-  /**
-   * Whether the loaded model failed a prompt pass: its prompts are then read in one pass. Transformers.js
-   * 4.3.2 can't run Qwen3.5's text-only decoder over several tokens on top of a cache: its
-   * prepare_inputs_for_generation sets `pixel_values` to null there, which the image forward takes for
-   * an image and calls the vision encoder a text-only load doesn't have (huggingface/transformers.js#1949;
-   * daveycodez/tanstack-ai-browser#27 tracks it).
-   */
-  private passesFail = false
   /** The loaded model's prompt speed so far, in milliseconds a token (prompt-passes.ts sizes passes by it). */
   private msPerToken: number | undefined
   /** The cache of a prompt being read in passes (readPrompt), until generate() takes it. */
@@ -205,7 +197,6 @@ export class TransformersJsWorkerHandler {
     tokenizer.chat_template ??= await standaloneTemplate(id)
     this.loaded = { tokenizer, processor, model }
     this.msPerToken = undefined
-    this.passesFail = false
     this.post({ status: "ready" })
   }
 
@@ -215,21 +206,7 @@ export class TransformersJsWorkerHandler {
    * up as Transformers.js does) returns the last token's logits only, so its
    * passes are sized by time alone; another's are LOGITS_PASS tokens at most.
    */
-  private async readPrompt(model: PreTrainedModel, inputs: { input_ids: Tensor; [name: string]: unknown }, cache: DynamicCache | undefined) {
-    if (this.passesFail) return cache
-    try {
-      return await this.readInPasses(model, inputs, cache)
-    } catch (error) {
-      // A pass the model can't run: this prompt and the model's next ones in one pass, from no cache.
-      console.warn("[transformers-js] reading the prompt in passes failed; reading it in one pass:", error)
-      this.passesFail = true
-      await this.dropReading()
-      await this.dropCache()
-      return undefined
-    }
-  }
-
-  private async readInPasses(model: PreTrainedModel, inputs: { input_ids: Tensor; [name: string]: unknown }, cache: DynamicCache | undefined) {
+  private readPrompt(model: PreTrainedModel, inputs: { input_ids: Tensor; [name: string]: unknown }, cache: DynamicCache | undefined) {
     const sessions = (model as unknown as { sessions: Record<string, { inputNames?: ReadonlyArray<string> } | undefined> }).sessions
     const decoder = sessions["decoder_model_merged"] ?? sessions["model"]
     const mask = inputs.attention_mask as Tensor | undefined
@@ -276,23 +253,24 @@ export class TransformersJsWorkerHandler {
     /** When generate() started reading what's left of the prompt, and how many tokens that is: its first token gives the prompt speed. */
     let promptRead: { started: number; tokens: number } | undefined
     const specialTokens = new Set(tokenizer.all_special_tokens)
-    const streamer = new TextStreamer(tokenizer, {
-      skip_prompt: true,
-      skip_special_tokens: false,
-      callback_function: (text: string) => {
-        const output = shownText(text, specialTokens)
-        if (output) this.post({ status: "update", output })
-      },
-      token_callback_function: () => {
-        if (outputTokens++ === 0 && promptRead && promptRead.tokens >= MIN_PASS) this.msPerToken = (performance.now() - promptRead.started) / promptRead.tokens
-      }
-    })
+    /** A new one each attempt: a streamer skips the prompt once, so a second attempt's prompt would go out as the reply. */
+    const streamer = () =>
+      new TextStreamer(tokenizer, {
+        skip_prompt: true,
+        skip_special_tokens: false,
+        callback_function: (text: string) => {
+          const output = shownText(text, specialTokens)
+          if (output) this.post({ status: "update", output })
+        },
+        token_callback_function: () => {
+          if (outputTokens++ === 0 && promptRead && promptRead.tokens >= MIN_PASS) this.msPerToken = (performance.now() - promptRead.started) / promptRead.tokens
+        }
+      })
     const stoppingCriteria = new StoppingCriteriaList()
     stoppingCriteria.push(stopping)
     const settings = {
       ...inputs,
       ...request.options,
-      streamer,
       stopping_criteria: stoppingCriteria,
       return_dict_in_generate: true
     }
@@ -310,7 +288,7 @@ export class TransformersJsWorkerHandler {
       if (cache && !read) cachedTokens = 0
       if (stopping.interrupted) return null
       promptRead = withImages ? undefined : { started: performance.now(), tokens: prompt.length - ((read && cacheLength(read)) ?? 0) }
-      return model.generate({ ...settings, ...constrained, ...(read && { past_key_values: read }) })
+      return model.generate({ ...settings, streamer: streamer(), ...constrained, ...(read && { past_key_values: read }) })
     }
     await this.dropReading()
     let output: unknown

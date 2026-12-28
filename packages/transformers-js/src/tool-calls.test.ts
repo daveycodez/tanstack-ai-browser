@@ -51,6 +51,9 @@ test("special tokens are dropped, tool-call delimiters kept", () => {
   assert.equal(shownText("<end_of_utterance>", special), null)
   assert.equal(shownText("<end_of_utterance>"), "<end_of_utterance>")
   assert.equal(shownText("<tool_call>", special), "<tool_call>")
+  // Text TextStreamer held back comes with the special token after it.
+  assert.equal(shownText("🫨<end_of_utterance>", special), "🫨")
+  assert.equal(shownText("🫨<tool_call>", special), "🫨<tool_call>")
 })
 
 test("tool syntax inside a JSON call's string arguments stays an argument", () => {

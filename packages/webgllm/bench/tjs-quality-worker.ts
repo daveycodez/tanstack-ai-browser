@@ -111,7 +111,7 @@ async function main() {
     dtype: "q4f16",
     use_external_data_format: true
   })
-  log(`Transformers.js 4.3.2 loaded /onnx-web/ q4f16 on WebGPU in ${((performance.now() - t0) / 1000).toFixed(1)} s`)
+  log(`Transformers.js 4.4.0 loaded /onnx-web/ q4f16 on WebGPU in ${((performance.now() - t0) / 1000).toFixed(1)} s`)
   const int64 = (values: Array<number>) =>
     BigInt64Array.from(values, (v) => BigInt(v))
   const out = await model({

@@ -172,7 +172,7 @@ const LFM2_5_350M = {
  * encoder, loaded once a chat sends an image.
  */
 const QWEN_3_5_2B = {
-  name: "onnx-community/Qwen3.5-2B-ONNX",
+  name: "onnx-community/Qwen3.5-2B-ONNX-OPT",
   supports: IMAGES_TOOLS_AND_THINKING,
   size: "2b",
   reasoning: THINKING_SWITCH,
@@ -182,7 +182,7 @@ const QWEN_3_5_2B = {
 
 /** Qwen3.5 0.8B: 584 MB in q4f16, and a 62 MB vision encoder, loaded once a chat sends an image. */
 const QWEN_3_5_0_8B = {
-  name: "onnx-community/Qwen3.5-0.8B-ONNX",
+  name: "onnx-community/Qwen3.5-0.8B-ONNX-OPT",
   supports: IMAGES_TOOLS_AND_THINKING,
   size: "0.8b",
   reasoning: THINKING_SWITCH,

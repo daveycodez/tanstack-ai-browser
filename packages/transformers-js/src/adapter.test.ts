@@ -191,7 +191,7 @@ test("a model the catalog doesn't list gets no sampling from the adapter: its re
 })
 
 test("Qwen3.5's card sampling: its non-thinking settings by default, its thinking settings while thinking", async () => {
-  const qwen = "onnx-community/Qwen3.5-2B-ONNX"
+  const qwen = "onnx-community/Qwen3.5-2B-ONNX-OPT"
   await run({ model: qwen }, qwen)
   assert.deepEqual((generateRequests().at(-1) as Generate).options, {
     max_new_tokens: 4096,
@@ -476,7 +476,7 @@ test("an aborted create rejects at once", async () => {
 })
 
 test("images: the vision encoder loads with the first image, each image in its place, and stays loaded for text", async () => {
-  const qwen = "onnx-community/Qwen3.5-0.8B-ONNX"
+  const qwen = "onnx-community/Qwen3.5-0.8B-ONNX-OPT"
   assert.deepEqual(transformersJsText(qwen).inputModalities, ["text", "image"])
   assert.deepEqual(transformersJsText(MODEL).inputModalities, ["text"])
   assert.equal(transformersJsText("someone/Unlisted-ONNX").inputModalities, undefined)

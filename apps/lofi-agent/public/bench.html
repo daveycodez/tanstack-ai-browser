@@ -111,7 +111,7 @@ onmessage = async ({ data: { key, model } }) => {
   const destroy = GPUBuffer.prototype.destroy
   GPUBuffer.prototype.destroy = function () { const s = sizes.get(this); if (s) { live -= s; sizes.delete(this) } return destroy.call(this) }
 
-  const tf = await import("https://cdn.jsdelivr.net/npm/@huggingface/transformers@4.3.2")
+  const tf = await import("https://cdn.jsdelivr.net/npm/@huggingface/transformers@4.4.0")
   tf.env.fetch = (url, init) => fetch(url, { ...init, referrerPolicy: "no-referrer" })
   const t0 = performance.now()
   const opts = { dtype: "q4f16", device: "webgpu" }

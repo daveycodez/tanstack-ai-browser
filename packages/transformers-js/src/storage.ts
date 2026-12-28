@@ -4,7 +4,7 @@
  * fixes them itself: daveycodez/tanstack-ai-browser#27 tracks them.
  *
  * - Downloads go to the origin's private file system (OPFS), through
- *   `env.customCache`. On a cache miss, Transformers.js 4.3.2 reads a whole
+ *   `env.customCache`. On a cache miss, Transformers.js 4.4.0 reads a whole
  *   file into memory and then hands the cache a second copy
  *   (`cache.put(key, new Response(buffer))`), so a 760 MB weights file
  *   peaks near 1.5 GB of JavaScript buffers and an iPhone Safari tab (2 GB)
@@ -33,7 +33,7 @@
  *   subarray() reads the range from the file. This relies on ONNX Runtime
  *   reading external data only through byteLength and subarray(), one tensor
  *   at a time, copying each before asking for the next (onnxruntime-web
- *   1.31, the version Transformers.js 4.3.2 pins): anything else it asks for
+ *   1.31.1, the version Transformers.js 4.4.0 pins): anything else it asks for
  *   throws, and the load falls back to Transformers.js's own reading.
  * - ONNX Runtime's JSPI WebAssembly build where the browser has JSPI,
  *   through `env.backends.onnx.wasm.wasmPaths`, in place of the Asyncify

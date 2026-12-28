@@ -36,12 +36,19 @@ const TOOL_CALL_TOKENS = new Set([
 /**
  * A streamed piece as the page sees it: special tokens (the tokenizer's own
  * `specialTokens`, and anything shaped like `<|im_end|>`) are dropped,
- * except tool-call delimiters. Null for a piece to drop.
+ * except tool-call delimiters. Null for a piece to drop. A special token
+ * mostly comes as a piece of its own, but TextStreamer holds back a
+ * character that may not be whole yet (Gemma's emoji, written as byte
+ * tokens) and sends it with the token after it: `🫨<end_of_turn>`.
  */
 export function shownText(text: string, specialTokens?: ReadonlySet<string>): string | null {
   const token = text.trim()
   const special = !!specialTokens?.has(token) || /^<\|[^>]+>$/.test(token) || /^<[^|>]+\|>$/.test(token)
-  return special && !TOOL_CALL_TOKENS.has(token) ? null : text
+  if (special) return TOOL_CALL_TOKENS.has(token) ? text : null
+  for (const end of specialTokens ?? []) {
+    if (end && text.endsWith(end) && !TOOL_CALL_TOKENS.has(end)) return text.slice(0, -end.length)
+  }
+  return text
 }
 
 const isObject = (value: unknown): value is Record<string, unknown> =>
