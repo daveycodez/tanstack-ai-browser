@@ -205,14 +205,8 @@ export class TransformersJsWorkerHandler {
    * cache for generate(). A decoder that takes `num_logits_to_keep` (looked
    * up as Transformers.js does) returns the last token's logits only, so its
    * passes are sized by time alone; another's are LOGITS_PASS tokens at most.
-   * `onPass` is called before each pass.
    */
-  private readPrompt(
-    model: PreTrainedModel,
-    inputs: { input_ids: Tensor; [name: string]: unknown },
-    cache: DynamicCache | undefined,
-    onPass: () => void
-  ) {
+  private readPrompt(model: PreTrainedModel, inputs: { input_ids: Tensor; [name: string]: unknown }, cache: DynamicCache | undefined) {
     const sessions = (model as unknown as { sessions: Record<string, { inputNames?: ReadonlyArray<string> } | undefined> }).sessions
     const decoder = sessions["decoder_model_merged"] ?? sessions["model"]
     const mask = inputs.attention_mask as Tensor | undefined
@@ -223,7 +217,6 @@ export class TransformersJsWorkerHandler {
       lengthOf: cacheLength,
       // A generate() of one token, which is dropped: the cache holds the tokens it read.
       read: async (end, held) => {
-        onPass()
         const output = (await model.generate({
           input_ids: inputs.input_ids.slice(null, [0, end]),
           ...(mask && { attention_mask: mask.slice(null, [0, end]) }),
@@ -286,13 +279,15 @@ export class TransformersJsWorkerHandler {
     const structured = schema && (await import("@huggingface/transformers-structured-output"))
     const constraint = () =>
       structured ? { logits_processor: new structured.StructuredOutputProcessor(tokenizer, { type: "json_schema", json_schema: schema as never }) } : {}
-    /** Whether any of the prompt was read in a pass of its own. */
-    let inPasses = false
+    /** Whether a failure now is in the prompt's passes or on a cache: the whole prompt, read without one, may still work. */
+    let onCache = false
     /** The answer, the prompt read first in passes (readPrompt) into `cache`; `whole`, all of it by generate() itself. */
     const answer = async (cache: DynamicCache | undefined, whole = withImages) => {
       // The schema's processor first: a schema it can't hold fails before any of the prompt is read.
       const constrained = constraint()
-      const read = whole ? cache : await this.readPrompt(model, inputs, cache, () => (inPasses = true))
+      onCache = !whole
+      const read = whole ? cache : await this.readPrompt(model, inputs, cache)
+      onCache = !!read
       // A cache given up on (a pass that failed): nothing of the prompt was cached after all.
       if (cache && !read) cachedTokens = 0
       if (stopping.interrupted) return null
@@ -304,12 +299,12 @@ export class TransformersJsWorkerHandler {
     try {
       output = await answer(this.reuse?.cache)
     } catch (error) {
-      // A cache read in passes that no generation took is freed, whatever failed.
+      // A cache read in passes that no generation took is freed, whatever failed, and so is the reused one.
       await this.dropReading()
-      // A cache the model won't take, a reused one or its own prompt passes': once more without any, the prompt in one pass.
-      if (!(this.reuse || inPasses) || outputTokens > 0) throw error
-      console.warn("[transformers-js] generating on a cache failed; reading the whole prompt in one pass:", error)
       await this.dropCache()
+      // A cache the model won't take, a reused one or its own prompt passes': once more without any, the prompt in one pass.
+      if (!onCache || outputTokens > 0) throw error
+      console.warn("[transformers-js] generating on a cache failed; reading the whole prompt in one pass:", error)
       cachedTokens = 0
       output = await answer(undefined, true)
     }

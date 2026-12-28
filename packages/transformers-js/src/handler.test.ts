@@ -155,3 +155,18 @@ test("a prompt that fails whole isn't tried again", async () => {
   await assert.rejects(ask("Hi"), /out of memory/)
   assert.equal(calls, 1)
 })
+
+test("a prompt read whole because its pass left no usable cache isn't read whole again when that fails", async () => {
+  const tokenizer = byteLevelTokenizer()
+  // The pass returns no cache, or one that doesn't hold its tokens.
+  for (const past_key_values of [undefined, { get_seq_length: () => 1, dispose: async () => undefined }]) {
+    const calls: Array<number> = []
+    const ask = handlerWith(tokenizer, (settings) => {
+      calls.push(settings.input_ids.dims.at(-1) as number)
+      if (!settings.streamer) return { past_key_values }
+      throw new Error("out of memory")
+    })
+    await assert.rejects(ask("a".repeat(200)), /out of memory/)
+    assert.deepEqual(calls, [128, 200])
+  }
+})
