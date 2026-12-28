@@ -1,3 +1,15 @@
+## 0.3.41 (2026-12-28)
+
+### 🩹 Fixes
+
+- **transformers-js:** don't read a whole prompt twice when it fails ([8c041664](https://github.com/daveycodez/tanstack-ai-browser/commit/8c041664))
+- **transformers-js:** split bare tool calls, prompts read whole again, and the older Qwen3.5 ids ([e12fa853](https://github.com/daveycodez/tanstack-ai-browser/commit/e12fa853))
+- **transformers-js:** Transformers.js 4.4.0, and the faster Qwen3.5 builds ([728c76d8](https://github.com/daveycodez/tanstack-ai-browser/commit/728c76d8))
+
+### ❤️ Thank You
+
+- daveycodez
+
 ## 0.3.40 (2026-12-24)
 
 ### 🩹 Fixes

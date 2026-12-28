@@ -1,3 +1,13 @@
+## 0.3.41 (2026-12-28)
+
+### 🩹 Fixes
+
+- **transformers-js:** Transformers.js 4.4.0, and the faster Qwen3.5 builds ([728c76d8](https://github.com/daveycodez/tanstack-ai-browser/commit/728c76d8))
+
+### ❤️ Thank You
+
+- daveycodez
+
 ## 0.3.40 (2026-12-24)
 
 ### 🩹 Fixes

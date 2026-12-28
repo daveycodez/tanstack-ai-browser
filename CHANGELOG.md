@@ -1,3 +1,17 @@
+## 0.3.41 (2026-12-28)
+
+### 🩹 Fixes
+
+- **lofi-agent:** leave Qwen3.5 2B ONNX out of the picker on iPhones ([64a2dccf](https://github.com/daveycodez/tanstack-ai-browser/commit/64a2dccf))
+- **lofi-agent:** don't load Qwen3.5 2B on an iPhone from a saved download confirmation ([3d5b98eb](https://github.com/daveycodez/tanstack-ai-browser/commit/3d5b98eb))
+- **transformers-js:** Transformers.js 4.4.0, and the faster Qwen3.5 builds ([728c76d8](https://github.com/daveycodez/tanstack-ai-browser/commit/728c76d8))
+- **transformers-js:** split bare tool calls, prompts read whole again, and the older Qwen3.5 ids ([e12fa853](https://github.com/daveycodez/tanstack-ai-browser/commit/e12fa853))
+- **transformers-js:** don't read a whole prompt twice when it fails ([8c041664](https://github.com/daveycodez/tanstack-ai-browser/commit/8c041664))
+
+### ❤️ Thank You
+
+- daveycodez
+
 ## 0.3.40 (2026-12-24)
 
 ### 🩹 Fixes
