@@ -1,6 +1,6 @@
 # @tanstack-ai-browser/transformers-js
 
-[TanStack AI](https://tanstack.com/ai) text, embedding and transcription adapters for [Transformers.js](https://huggingface.co/docs/transformers.js) models that run in the browser, in a Web Worker: on WebGPU, or on the CPU through WebAssembly. The same text and embedding adapters run on a server (Node.js). It runs the official [`@huggingface/transformers`](https://www.npmjs.com/package/@huggingface/transformers) package (4.3.2) through its public API.
+[TanStack AI](https://tanstack.com/ai) text, embedding and transcription adapters for [Transformers.js](https://huggingface.co/docs/transformers.js) models that run in the browser, in a Web Worker: on WebGPU, or on the CPU through WebAssembly. The same text and embedding adapters run on a server (Node.js). It runs the official [`@huggingface/transformers`](https://www.npmjs.com/package/@huggingface/transformers) package through its public API.
 
 ```sh
 npm install @tanstack-ai-browser/transformers-js @tanstack/ai
@@ -39,6 +39,8 @@ const stream = chat({
 | `LiquidAI/LFM2.5-350M-ONNX`            | none              | no             |
 | `onnx-community/Qwen3.5-2B-ONNX-OPT`   | on/off            | no             |
 | `onnx-community/Qwen3.5-0.8B-ONNX-OPT` | on/off            | yes            |
+
+The older `onnx-community/Qwen3.5-2B-ONNX` and `onnx-community/Qwen3.5-0.8B-ONNX` are deprecated: they stay listed, with the same settings, for apps that name them, but read prompts far slower than the `-OPT` builds.
 
 ## Images
 
@@ -111,7 +113,9 @@ In a browser, Transformers.js and ONNX Runtime are set up through their own publ
 A long prompt is read into the cache in passes, and `generate()` reads the rest and answers (text prompts; a prompt with images is read in one pass). Two limits size them:
 
 - Time: Safari kills its GPU process when a WebGPU command buffer hasn't completed 3 s after it was submitted, and ONNX Runtime submits a whole pass at once, so its last command buffers wait behind the first ([microsoft/onnxruntime#33753](https://github.com/microsoft/onnxruntime/issues/33753)). On an iPhone, LFM3's 521-token prompt in one pass crossed 3 s and the page lost its GPU. Each pass is sized from how long the passes so far took, to take about a second: the first is 128 tokens, and a fast GPU reads the rest in one more (on a Mac, Chrome, LFM3 read a 2,060-token prompt at 3,827 tokens/s), a phone in passes of about a second.
-- Memory: a model exported without a `num_logits_to_keep` input (LFM2.5 1.2B's ONNX) returns logits for every token a pass reads, so its passes are 512 tokens at most: in one pass, a 2,048-token prompt took about 1.35 GB of GPU memory for them. Those passes cost speed where one pass would fit: on a Mac (Chrome, LFM2.5 1.2B, 2,060 tokens), 3,493 prompt tokens/s against 4,034 in one pass.
+- Memory: a model exported without a `num_logits_to_keep` input (LFM2.5 1.2B's ONNX, the older Qwen3.5 builds) returns logits for every token a pass reads, so its passes are 512 tokens at most: in one pass, a 2,048-token prompt took about 1.35 GB of GPU memory for them. Those passes cost speed where one pass would fit: on a Mac (Chrome, LFM2.5 1.2B, 2,060 tokens), 3,493 prompt tokens/s against 4,034 in one pass.
+
+If a pass fails, or `generate()` does on the cache the passes left, before any of the reply, the whole prompt is read again in one pass without a cache.
 
 On an iPhone 16 Pro Max (Safari, iOS 27.2, 2 GB a tab), LFM3 1.7B and LFM2.5 1.2B load and answer, with prompts of 2,048 tokens too:
 

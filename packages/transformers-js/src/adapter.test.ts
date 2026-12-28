@@ -51,6 +51,7 @@ class FakeWorker {
 Object.defineProperty(globalThis, "Worker", { configurable: true, writable: true, value: FakeWorker })
 
 const { transformersJsText } = await import("./adapter.js")
+const { TRANSFORMERS_JS_CHAT_MODELS, TRANSFORMERS_JS_MODEL_META, TRANSFORMERS_JS_MODEL_REASONING } = await import("./model-meta.js")
 
 const MODEL = "onnx-community/LFM3-1.7B-ONNX"
 const noop = () => undefined
@@ -578,4 +579,26 @@ test("localModelPath and cacheDir go with the load", async () => {
   await transformersJsText("owner/local-model", { localModelPath: "/models", cacheDir: "/cache" }).create()
   const load = lastWorker().posted.filter((r) => r.type === "load").at(-1)
   assert.deepEqual(load, { type: "load", settings: { model: "owner/local-model", localModelPath: "/models", cacheDir: "/cache" } })
+})
+
+test("Qwen3.5's older ids keep their catalog entries, the same as the OPT builds'", async () => {
+  for (const [opt, availability] of [
+    ["onnx-community/Qwen3.5-2B-ONNX-OPT", "unavailable"],
+    ["onnx-community/Qwen3.5-0.8B-ONNX-OPT", "downloadable"]
+  ] as const) {
+    const old = opt.replace("-OPT", "") as "onnx-community/Qwen3.5-2B-ONNX" | "onnx-community/Qwen3.5-0.8B-ONNX"
+    assert.deepEqual(TRANSFORMERS_JS_MODEL_META[old], { ...TRANSFORMERS_JS_MODEL_META[opt], name: old })
+    assert.deepEqual(TRANSFORMERS_JS_MODEL_REASONING[old], TRANSFORMERS_JS_MODEL_REASONING[opt])
+    const sampling = []
+    for (const model of [opt, old]) {
+      assert.ok(TRANSFORMERS_JS_CHAT_MODELS.includes(model))
+      assert.deepEqual(transformersJsText(model).inputModalities, ["text", "image"])
+      // No WebGPU here: only the 0.8B has CPU weights.
+      assert.equal(await transformersJsText(model).availability(), availability)
+      await run({ model }, model)
+      sampling.push((generateRequests().at(-1) as Generate).options)
+    }
+    assert.equal(sampling[0].top_k, 20)
+    assert.deepEqual(sampling[1], sampling[0])
+  }
 })

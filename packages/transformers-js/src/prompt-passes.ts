@@ -11,7 +11,7 @@
  *   took, to take about PASS_MS: few large passes on a fast GPU, small ones on
  *   a phone (and smaller as it heats up).
  * - Memory. A pass returns logits for each token it reads when the model's
- *   export has no `num_logits_to_keep` input (LFM2.5 1.2B's): for
+ *   export has no `num_logits_to_keep` input (LFM2.5 1.2B's, the older Qwen3.5 builds'): for
  *   2,048 tokens and a 65,536-token vocabulary, about 1.35 GB of GPU buffers.
  *   Such a model's passes are LOGITS_PASS tokens at most.
  *

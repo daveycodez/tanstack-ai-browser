@@ -191,6 +191,12 @@ const QWEN_3_5_0_8B = {
   thinkingSampling: QWEN_3_5_THINKING_SAMPLING
 } as const satisfies TransformersJsModelMeta
 
+/** @deprecated Use Qwen3.5-2B-ONNX-OPT: this build's linear attention runs on the CPU, so it reads prompts slowly. */
+const QWEN_3_5_2B_OLD = { ...QWEN_3_5_2B, name: "onnx-community/Qwen3.5-2B-ONNX" } as const satisfies TransformersJsModelMeta
+
+/** @deprecated Use Qwen3.5-0.8B-ONNX-OPT, as for the 2B. */
+const QWEN_3_5_0_8B_OLD = { ...QWEN_3_5_0_8B, name: "onnx-community/Qwen3.5-0.8B-ONNX" } as const satisfies TransformersJsModelMeta
+
 const MODELS = [
   LFM3_1_7B,
   LFM3_VL_2B,
@@ -201,7 +207,9 @@ const MODELS = [
   LFM2_1_2B_TOOL,
   LFM2_5_350M,
   QWEN_3_5_2B,
-  QWEN_3_5_0_8B
+  QWEN_3_5_0_8B,
+  QWEN_3_5_2B_OLD,
+  QWEN_3_5_0_8B_OLD
 ] as const
 
 type Listed = (typeof MODELS)[number]
@@ -222,7 +230,9 @@ export const TRANSFORMERS_JS_MODEL_META: Readonly<Record<TransformersJsChatModel
   [LFM2_1_2B_TOOL.name]: LFM2_1_2B_TOOL,
   [LFM2_5_350M.name]: LFM2_5_350M,
   [QWEN_3_5_2B.name]: QWEN_3_5_2B,
-  [QWEN_3_5_0_8B.name]: QWEN_3_5_0_8B
+  [QWEN_3_5_0_8B.name]: QWEN_3_5_0_8B,
+  [QWEN_3_5_2B_OLD.name]: QWEN_3_5_2B_OLD,
+  [QWEN_3_5_0_8B_OLD.name]: QWEN_3_5_0_8B_OLD
 }
 
 type Reasoner = Extract<Listed, { reasoning: unknown }>

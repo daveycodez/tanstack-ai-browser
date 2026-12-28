@@ -5,9 +5,11 @@ import { PreTrainedTokenizer, Tensor } from "@huggingface/transformers"
 
 import { TransformersJsWorkerHandler } from "./handler.js"
 import type { WorkerReply } from "./protocol.js"
+import { toolCallReader } from "./tool-calls.js"
 
 type Streamer = { put(value: Array<Array<bigint>>): void; end(): void }
-type Generate = { input_ids: Tensor; streamer: Streamer; past_key_values?: unknown }
+/** `streamer` is left out of a prompt pass. */
+type Generate = { input_ids: Tensor; streamer?: Streamer; past_key_values?: unknown }
 
 const EOS = "<|im_end|>"
 
@@ -44,12 +46,14 @@ function byteLevelTokenizer(config: Record<string, unknown> = {}) {
 }
 
 /** A handler holding `tokenizer` and a stand-in for the model, whose `generate()` is the test's. */
-function handlerWith(tokenizer: PreTrainedTokenizer, generate: (settings: Generate) => unknown) {
+function handlerWith(tokenizer: PreTrainedTokenizer, generate: (settings: Generate) => unknown, onText?: (piece: string) => void) {
   let text = ""
   let finish: (reply: WorkerReply) => void = () => undefined
   const handler = new TransformersJsWorkerHandler((reply) => {
-    if (reply.status === "update") text += reply.output
-    else finish(reply)
+    if (reply.status === "update") {
+      text += reply.output
+      onText?.(reply.output)
+    } else finish(reply)
   })
   const model = { sessions: {}, generation_config: { eos_token_id: tokenizer.eos_token_id }, generate: async (settings: Generate) => generate(settings) }
   Object.assign(handler, { loaded: { tokenizer, processor: null, model }, stopping: { interrupted: false, reset: () => undefined, interrupt: () => undefined } })
@@ -67,9 +71,9 @@ function handlerWith(tokenizer: PreTrainedTokenizer, generate: (settings: Genera
 function write(tokenizer: PreTrainedTokenizer, { input_ids, streamer }: Generate, reply: string) {
   const prompt = Array.from(input_ids.data as BigInt64Array)
   const ids = tokenizer.encode(reply + EOS, { add_special_tokens: false }).map(BigInt)
-  streamer.put([prompt])
-  for (const id of ids) streamer.put([[id]])
-  streamer.end()
+  streamer?.put([prompt])
+  for (const id of ids) streamer?.put([[id]])
+  streamer?.end()
   const sequence = [...prompt, ...ids]
   return {
     sequences: new Tensor("int64", BigInt64Array.from(sequence), [1, sequence.length]),
@@ -91,13 +95,22 @@ test("a streamed reply keeps every character: spaces before punctuation and quot
   }
 })
 
+test("a bare tool call is read from the pieces TextStreamer sends it in", async () => {
+  const tokenizer = byteLevelTokenizer()
+  const reader = toolCallReader(new Set(["search"]))
+  let shown = ""
+  await handlerWith(tokenizer, (settings) => write(tokenizer, settings, 'Sure. [search(q="abc")]'), (piece) => (shown += reader.push(piece)))("Hi")
+  assert.equal(shown, "Sure. ")
+  assert.deepEqual(reader.call, { name: "search", arguments: { q: "abc" } })
+})
+
 test("a reused cache the model fails on: the reply is generated again without it, and the prompt stays out of it", async () => {
   const tokenizer = byteLevelTokenizer()
   let failed = 0
   const ask = handlerWith(tokenizer, (settings) => {
     if (settings.past_key_values) {
       // As generate() does: the streamer has the prompt before the model runs.
-      settings.streamer.put([Array.from(settings.input_ids.data as BigInt64Array)])
+      settings.streamer?.put([Array.from(settings.input_ids.data as BigInt64Array)])
       failed++
       throw new Error("no such cache")
     }
@@ -107,4 +120,38 @@ test("a reused cache the model fails on: the reply is generated again without it
   // Its prompt continues the first one's tokens, so the cache is reused.
   assert.equal(await ask(`HiFine.${EOS}Go on`), "Fine.")
   assert.equal(failed, 1)
+})
+
+test("a prompt the model can't read in passes: read again whole, without a cache, and the passes' cache is freed", async () => {
+  const tokenizer = byteLevelTokenizer()
+  const prompt = "a".repeat(200)
+  // The first pass fails, or generate() does on the cache that pass left.
+  for (const firstPassFails of [true, false]) {
+    const calls: Array<{ tokens: number; cached: boolean }> = []
+    let disposed = 0
+    const ask = handlerWith(tokenizer, (settings) => {
+      const tokens = settings.input_ids.dims.at(-1) as number
+      calls.push({ tokens, cached: !!settings.past_key_values })
+      if (settings.past_key_values || (firstPassFails && !settings.streamer)) throw new Error("no such cache")
+      if (settings.streamer) return write(tokenizer, settings, "Fine.")
+      return { past_key_values: { get_seq_length: () => tokens, dispose: async () => void disposed++ } }
+    })
+    assert.equal(await ask(prompt), "Fine.")
+    assert.deepEqual(calls, [
+      { tokens: 128, cached: false },
+      ...(firstPassFails ? [] : [{ tokens: 200, cached: true }]),
+      { tokens: 200, cached: false }
+    ])
+    assert.equal(disposed, firstPassFails ? 0 : 1)
+  }
+})
+
+test("a prompt that fails whole isn't tried again", async () => {
+  let calls = 0
+  const ask = handlerWith(byteLevelTokenizer(), () => {
+    calls++
+    throw new Error("out of memory")
+  })
+  await assert.rejects(ask("Hi"), /out of memory/)
+  assert.equal(calls, 1)
 })
