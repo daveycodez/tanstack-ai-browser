@@ -42,7 +42,7 @@ Prompts that need a tool (weather, web search, calendar, run Python), with think
 
 - `?set=lfm3&runtime=webgl&format=onnx&onnx=onnx-community`: webgllm on the ONNX build in `ONNX_COMMUNITY_DIR` (`&graph=` for another graph path), loaded by its graph's URL. Token ids go in with `forwardTokensAndSample`, and every forward's logits come back through a `LogitProcessor` in the model's worker (`tools-logits-worker.ts`), which leaves only the top token to sample, so the reply is greedy. This side of the check runs on the page (`tools-check.ts`), which starts the model's worker; Transformers.js's runs in a worker (`tools-worker.ts`).
 - `?set=lfm3&runtime=webgl&format=gguf&model=LFM3-1.7B-QAD-Q4_0.gguf`: the same on a GGUF in `MODELS_DIR`. webgllm loads a model by URL with its tokenizer, so `tokenizer.json` and `tokenizer_config.json` go beside the GGUF.
-- `?set=lfm3&runtime=tjs&onnx=onnx-community`: Transformers.js 4.3.2 on WebGPU (q4f16), with the app's ONNX Runtime.
+- `?set=lfm3&runtime=tjs&onnx=onnx-community`: Transformers.js 4.4.0 on WebGPU (q4f16), with the app's ONNX Runtime.
 
 `tool-ref/` makes the sets: `make_lfm3_ref.py` (prompts and onnxruntime CPU logits), `add_lfm3_ref.py` (another CPU reference, such as exact 4-bit math), `make_qwen_ref.py` (the same prompts in Qwen3.5's template, no logits) and `llama_ref.py` (a running llama-server's first-token probabilities and replies, for GGUFs).
 

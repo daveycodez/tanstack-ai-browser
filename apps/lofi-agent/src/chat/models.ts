@@ -185,6 +185,17 @@ const IOS_CONTEXT = 8192
 /** `{ contextLength }` on iOS, nothing elsewhere (the model's own). */
 const iosContext = () => (isIos() ? { contextLength: IOS_CONTEXT } : {})
 
+/**
+ * Models left out on iPhones: iOS kills the tab at 2 GB while Qwen3.5 2B
+ * loads on Transformers.js 4.4.0 (10 of 10 loads on an iPhone 16 Pro Max).
+ * Not known for iPads, so they keep it. Its WebGLLM and Wllama builds stay.
+ */
+const TOO_BIG_FOR_IPHONE: ReadonlySet<ModelId> = new Set(["qwen3.5-2b"])
+const isTooBigHere = (id: ModelId) =>
+  TOO_BIG_FOR_IPHONE.has(id) &&
+  typeof navigator !== "undefined" &&
+  /iPhone|iPod/.test(navigator.userAgent)
+
 /** A model's name in the picker: its Hugging Face repo name, as written. */
 const repoName = (model: string) => model.slice(model.indexOf("/") + 1)
 
@@ -431,8 +442,8 @@ export const MODELS = [
   local("lfm2.5-thinking", "LiquidAI/LFM2.5-1.2B-Thinking-ONNX"),
   local("lfm2-tool", "onnx-community/LFM2-1.2B-Tool-ONNX"),
   local("lfm2.5-350m", "LiquidAI/LFM2.5-350M-ONNX"),
-  local("qwen3.5-2b", "onnx-community/Qwen3.5-2B-ONNX"),
-  local("qwen3.5-0.8b", "onnx-community/Qwen3.5-0.8B-ONNX"),
+  local("qwen3.5-2b", "onnx-community/Qwen3.5-2B-ONNX-OPT"),
+  local("qwen3.5-0.8b", "onnx-community/Qwen3.5-0.8B-ONNX-OPT"),
   gguf("lfm3-gguf", "LiquidAI/LFM3-1.7B-GGUF"),
   gguf("lfm3-vl-gguf", "LiquidAI/LFM3-VL-2B-GGUF"),
   gguf("lfm2.5-vl-3b-gguf", "LiquidAI/LFM2.5-VL-3B-GGUF"),
@@ -761,7 +772,9 @@ export const modelName = (id: ModelId) =>
 
 /** Checks `id`'s availability again, into the store (and the name of Apple's model or the browser's). */
 async function checkAvailability(id: ModelId) {
-  const result = await modelInfo(id).adapter.availability()
+  const result = isTooBigHere(id)
+    ? "unavailable"
+    : await modelInfo(id).adapter.availability()
   availabilities.set((all) => ({ ...all, [id]: result }))
   const variant =
     id === "apple-foundationmodel-afm" && result === "available"
@@ -883,9 +896,10 @@ const isAbort = (error: unknown) =>
  * its status up to date: loading (once its availability says it can run
  * here), how much has downloaded (its adapter's `onDownloadProgress`, which
  * hears only a real download), then ready or failed
- * (`create`). Resolves to the error if it couldn't load,
- * and to nothing if `signal` aborted: the adapter shares the load between
- * runs and cancels it when the last one waiting stops.
+ * (`create`). Resolves to the error if it couldn't load, or if it's too big
+ * for this iPhone (loading it would crash the tab), and to nothing if
+ * `signal` aborted: the adapter shares the load between runs and cancels it
+ * when the last one waiting stops.
  */
 export async function prepareModel(
   id: ModelId,
@@ -893,6 +907,12 @@ export async function prepareModel(
 ): Promise<Error | undefined> {
   const { status, adapter, name } = modelInfo(id)
   if (!status) return undefined
+  // A saved chat can still name it: its download confirmation, answered now.
+  if (isTooBigHere(id)) {
+    return new Error(
+      `${name} needs more memory than iPhones give a page. Pick another model and send your message again.`
+    )
+  }
   waiting.set(id, (waiting.get(id) ?? 0) + 1)
   try {
     if (status.get().state !== "ready") {

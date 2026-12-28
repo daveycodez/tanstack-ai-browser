@@ -36,12 +36,19 @@ const TOOL_CALL_TOKENS = new Set([
 /**
  * A streamed piece as the page sees it: special tokens (the tokenizer's own
  * `specialTokens`, and anything shaped like `<|im_end|>`) are dropped,
- * except tool-call delimiters. Null for a piece to drop.
+ * except tool-call delimiters. Null for a piece to drop. A special token
+ * mostly comes as a piece of its own, but TextStreamer holds back a
+ * character that may not be whole yet (Gemma's emoji, written as byte
+ * tokens) and sends it with the token after it: `🫨<end_of_turn>`.
  */
 export function shownText(text: string, specialTokens?: ReadonlySet<string>): string | null {
   const token = text.trim()
   const special = !!specialTokens?.has(token) || /^<\|[^>]+>$/.test(token) || /^<[^|>]+\|>$/.test(token)
-  return special && !TOOL_CALL_TOKENS.has(token) ? null : text
+  if (special) return TOOL_CALL_TOKENS.has(token) ? text : null
+  for (const end of specialTokens ?? []) {
+    if (end && text.endsWith(end) && !TOOL_CALL_TOKENS.has(end)) return text.slice(0, -end.length)
+  }
+  return text
 }
 
 const isObject = (value: unknown): value is Record<string, unknown> =>
@@ -194,12 +201,12 @@ function parsePythonCall(text: string): ParsedToolCall | undefined {
   return { name: match[2], arguments: args }
 }
 
-/** Characters at the end of `text` that could start a delimiter. */
-function partialStart(text: string) {
-  const longest = Math.max(...DELIMITERS.map((d) => d.start.length)) - 1
+/** Characters at the end of `text` that could begin one of `starts`. */
+function partialStart(text: string, starts: ReadonlyArray<string>) {
+  const longest = Math.max(...starts.map((start) => start.length)) - 1
   for (let size = Math.min(text.length, longest); size > 0; size--) {
     const end = text.slice(-size)
-    if (DELIMITERS.some((d) => d.start.startsWith(end))) return size
+    if (starts.some((start) => start.startsWith(end))) return size
   }
   return 0
 }
@@ -213,6 +220,8 @@ function partialStart(text: string) {
  * text. `end` gives the rest, an unclosed call as text.
  */
 export function toolCallReader(names: ReadonlySet<string>) {
+  /** What a call can start with: a bare one's `[name(` may come a token at a time, `[` first. */
+  const starts = [...DELIMITERS.map((d) => d.start), ...Array.from(names, (name) => `[${name}(`)]
   let buffer = ""
   let start: (Delimiter & { python?: boolean }) | undefined
   let call: ParsedToolCall | undefined
@@ -229,7 +238,7 @@ export function toolCallReader(names: ReadonlySet<string>) {
           .filter((f) => f.at !== -1)
           .sort((a, b) => a.at - b.at)[0]
         if (!found) {
-          const keep = partialStart(buffer)
+          const keep = partialStart(buffer, starts)
           shown += buffer.slice(0, buffer.length - keep)
           buffer = buffer.slice(buffer.length - keep)
           return shown

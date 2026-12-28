@@ -208,7 +208,7 @@ async function tjs(params: Params): Promise<Runner> {
     dtype: "q4f16",
     use_external_data_format: true
   })
-  const label = `Transformers.js 4.3.2 WebGPU q4f16 /${dir}/`
+  const label = `Transformers.js 4.4.0 WebGPU q4f16 /${dir}/`
   log(`${label} loaded in ${((performance.now() - t0) / 1000).toFixed(1)} s`)
   const int64 = (values: Array<number>) => BigInt64Array.from(values, (v) => BigInt(v))
   const inputs = (ids: Array<number>) => ({

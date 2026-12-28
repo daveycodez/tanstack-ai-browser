@@ -18,3 +18,5 @@ minimumReleaseAgeExclude:
   - "@tanstack/db-ivm@1.0.0-rc.1"
   - "@tanstack/db@1.0.0-rc.1"
   - "@tanstack/react-db@1.0.0-rc.1"
+  - "@huggingface/transformers-structured-output@4.4.0"
+  - "@huggingface/transformers@4.4.0"

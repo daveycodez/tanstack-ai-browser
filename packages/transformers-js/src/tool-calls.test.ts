@@ -23,6 +23,27 @@ test("the reader holds back a call split across pieces and shows the text around
   assert.deepEqual(reader.call, { name: "f", arguments: {} })
 })
 
+test("a bare call is read however it's split: its bracket, name and parenthesis in pieces of their own", () => {
+  const call = '[search(q="abc")]'
+  for (const pieces of [["Sure ", "[", "search", "(", 'q="abc"', ")", "]"], ["Sure [", "sea", 'rch(q="abc")]'], [..."Sure ", ...call]]) {
+    const reader = toolCallReader(new Set(["f", "search"]))
+    assert.equal(pieces.map((piece) => reader.push(piece)).join(""), "Sure ")
+    assert.deepEqual(reader.call, { name: "search", arguments: { q: "abc" } })
+  }
+})
+
+test("a bracketed phrase is text, held back only while it could be a permitted call", () => {
+  const reader = toolCallReader(new Set(["search"]))
+  assert.deepEqual(
+    ["See ", "[", "sea", " level", "] or ", "[", "1", "], ", "[", "search", "ed]"].map((piece) => reader.push(piece)),
+    ["See ", "", "", "[sea level", "] or ", "", "[1", "], ", "", "", "[searched]"]
+  )
+  // A reply that ends on one: the rest comes with end().
+  assert.equal(reader.push(" [search"), " ")
+  assert.equal(reader.end(), "[search")
+  assert.equal(reader.call, undefined)
+})
+
 test("a fence with no call in it is text", () => {
   const reader = toolCallReader(new Set(["f"]))
   const shown = reader.push("```tool_call\nnothing\n``` ok") + reader.end()
@@ -51,6 +72,9 @@ test("special tokens are dropped, tool-call delimiters kept", () => {
   assert.equal(shownText("<end_of_utterance>", special), null)
   assert.equal(shownText("<end_of_utterance>"), "<end_of_utterance>")
   assert.equal(shownText("<tool_call>", special), "<tool_call>")
+  // Text TextStreamer held back comes with the special token after it.
+  assert.equal(shownText("🫨<end_of_utterance>", special), "🫨")
+  assert.equal(shownText("🫨<tool_call>", special), "🫨<tool_call>")
 })
 
 test("tool syntax inside a JSON call's string arguments stays an argument", () => {
