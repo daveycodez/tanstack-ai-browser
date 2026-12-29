@@ -61,13 +61,13 @@ function dayName(date: string, index: number) {
  * the result is in, and a short line if it fails or stops.
  */
 export function WeatherTool({ part, result }: ToolProps<typeof chatOptions>) {
-  const { isRunning } = useContext(ReplyContext)
+  const reply = useContext(ReplyContext)
   const report = asWeatherReport(part.output ?? result?.content)
   if (report) return <WeatherCard report={report} />
 
   const input = (part.input ?? {}) as { city?: unknown }
   const city = typeof input.city === "string" ? input.city : undefined
-  const status = statusOf(part, result, isRunning)
+  const status = statusOf(part, result, reply)
   if (status === "error") {
     return (
       <Typography type="body-xs" className="text-danger">
@@ -80,6 +80,13 @@ export function WeatherTool({ part, result }: ToolProps<typeof chatOptions>) {
     return (
       <Typography type="body-xs" color="muted">
         Weather lookup stopped.
+      </Typography>
+    )
+  }
+  if (status === "approval") {
+    return (
+      <Typography type="body-xs" color="muted">
+        Waiting to check the weather{city ? ` in ${city}` : ""}.
       </Typography>
     )
   }

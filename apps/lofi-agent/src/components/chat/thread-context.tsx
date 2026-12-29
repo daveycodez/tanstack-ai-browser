@@ -76,6 +76,12 @@ export type ReplyState = {
   sources?: ReplySources
   /** The reply is still running in this message. */
   isRunning: boolean
+  /**
+   * The reply is paused on this message: one of its tool calls asks for
+   * approval. The other calls run once it's answered, but for the location
+   * tool: the chat client runs that one straight away.
+   */
+  isPaused: boolean
   /** This message has answer text or a tool call, after any thinking. */
   hasAnswer: boolean
   /**
@@ -93,6 +99,7 @@ export type ReplyState = {
 
 export const ReplyContext = createContext<ReplyState>({
   isRunning: false,
+  isPaused: false,
   hasAnswer: false,
   thinking: []
 })

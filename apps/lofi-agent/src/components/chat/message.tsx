@@ -291,6 +291,10 @@ function AssistantMessage({ message }: { message: UIMessage }) {
   const index = messages.findIndex((m) => m.id === message.id)
   const isLast = index === messages.length - 1
   const isRunning = isLoading && isLast
+  const asking = useCallsAsking()
+  const isPaused = message.parts.some(
+    (p) => p.type === "tool-call" && asking.has(p.id)
+  )
   const text = messageText(message)
   const hasTools = message.parts.some((p) => p.type === "tool-call")
   const hasThinking = message.parts.some(
@@ -316,6 +320,7 @@ function AssistantMessage({ message }: { message: UIMessage }) {
     () => ({
       sources,
       isRunning,
+      isPaused,
       hasAnswer,
       liveThinking,
       liveText,
@@ -325,6 +330,7 @@ function AssistantMessage({ message }: { message: UIMessage }) {
     [
       sources,
       isRunning,
+      isPaused,
       hasAnswer,
       liveThinking,
       liveText,

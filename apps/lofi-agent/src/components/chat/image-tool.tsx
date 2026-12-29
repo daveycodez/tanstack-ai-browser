@@ -15,7 +15,7 @@ import { errorOf, statusOf } from "./mcp-tool"
 import { ReplyContext } from "./thread-context"
 
 export function ImageTool({ part, result }: ToolProps<typeof chatOptions>) {
-  const { isRunning } = useContext(ReplyContext)
+  const reply = useContext(ReplyContext)
   const download = imageDownload.use()
   const model = pickedImageModel()
   const input = (part.input ?? {}) as { prompt?: unknown; message?: unknown }
@@ -47,7 +47,7 @@ export function ImageTool({ part, result }: ToolProps<typeof chatOptions>) {
     )
   }
 
-  const status = statusOf(part, result, isRunning)
+  const status = statusOf(part, result, reply)
   if (status === "error") {
     return (
       <Typography type="body-xs" className="text-danger">
@@ -61,6 +61,13 @@ export function ImageTool({ part, result }: ToolProps<typeof chatOptions>) {
     return (
       <Typography type="body-xs" color="muted">
         Drawing didn&apos;t finish.
+      </Typography>
+    )
+  }
+  if (status === "approval") {
+    return (
+      <Typography type="body-xs" color="muted">
+        Waiting to draw{prompt ? ` ${prompt}` : ""}.
       </Typography>
     )
   }
