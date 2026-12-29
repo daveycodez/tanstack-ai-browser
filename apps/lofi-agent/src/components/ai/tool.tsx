@@ -102,9 +102,9 @@ export function Tool({
 
 /**
  * Where a call is: `preparing` while the model writes its arguments,
- * `running` while the tool runs, `approval` while it waits for the user,
- * `rejected` when the user said no, `stopped` when the reply ended before
- * it did.
+ * `running` while the tool runs, `approval` while it waits for the user (to
+ * approve it, or another call beside it), `rejected` when the user said no,
+ * `stopped` when the reply ended before it did.
  */
 export type ToolStatus =
   | "preparing"

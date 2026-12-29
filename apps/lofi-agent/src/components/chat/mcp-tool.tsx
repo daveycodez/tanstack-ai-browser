@@ -15,6 +15,7 @@ import {
 } from "#/components/ai/tool"
 import type { ToolStatus } from "#/components/ai/tool"
 import { ReplyContext } from "./thread-context"
+import type { ReplyState } from "./thread-context"
 import { useChatContext } from "./ui-components"
 
 const asText = (value: unknown) =>
@@ -32,16 +33,21 @@ export function errorOf(part: ToolCallPart, result?: ToolResultPart) {
   return part.state === "error" ? "The tool failed." : undefined
 }
 
-/** Where a call is, from its state, as TanStack's example reads it. */
+/**
+ * Where a call is, from its state, as TanStack's example reads it. A call
+ * with no result waits while another one in its message asks for approval:
+ * it runs once that's answered.
+ */
 export function statusOf(
   part: ToolCallPart,
   result: ToolResultPart | undefined,
-  isRunning: boolean
+  { isRunning, isPaused }: Pick<ReplyState, "isRunning" | "isPaused">
 ): ToolStatus {
   if (wasRejected(part)) return "rejected"
   if (errorOf(part, result)) return "error"
   if (part.state === "approval-requested") return "approval"
   if (part.output !== undefined || result) return "done"
+  if (isPaused) return "approval"
   if (part.state === "awaiting-input" || part.state === "input-streaming") {
     return isRunning ? "preparing" : "stopped"
   }
@@ -84,7 +90,7 @@ export function useCallsAsking(): ReadonlySet<string> {
  * Pro's chat: one box where the call is, not a second one under the reply.
  */
 export function McpTool({ part, result }: ToolProps<typeof chatOptions>) {
-  const { isRunning } = useContext(ReplyContext)
+  const reply = useContext(ReplyContext)
   const { resuming } = useChatContext()
   const approval = useToolApprovals().find((interrupt) => interrupt.toolCallId === part.id)
   if (approval && isAsking(approval.status)) {
@@ -98,7 +104,7 @@ export function McpTool({ part, result }: ToolProps<typeof chatOptions>) {
       />
     )
   }
-  const status = statusOf(part, result, isRunning)
+  const status = statusOf(part, result, reply)
   const errorText = errorOf(part, result)
   // A rejected call has nothing to show but its arguments: it didn't run.
   const output =

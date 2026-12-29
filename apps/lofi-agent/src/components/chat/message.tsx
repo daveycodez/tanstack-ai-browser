@@ -291,6 +291,10 @@ function AssistantMessage({ message }: { message: UIMessage }) {
   const index = messages.findIndex((m) => m.id === message.id)
   const isLast = index === messages.length - 1
   const isRunning = isLoading && isLast
+  const asking = useCallsAsking()
+  const isPaused = message.parts.some(
+    (p) => p.type === "tool-call" && asking.has(p.id)
+  )
   const text = messageText(message)
   const hasTools = message.parts.some((p) => p.type === "tool-call")
   const hasThinking = message.parts.some(
@@ -316,6 +320,7 @@ function AssistantMessage({ message }: { message: UIMessage }) {
     () => ({
       sources,
       isRunning,
+      isPaused,
       hasAnswer,
       liveThinking,
       liveText,
@@ -325,6 +330,7 @@ function AssistantMessage({ message }: { message: UIMessage }) {
     [
       sources,
       isRunning,
+      isPaused,
       hasAnswer,
       liveThinking,
       liveText,
@@ -336,7 +342,7 @@ function AssistantMessage({ message }: { message: UIMessage }) {
   return (
     <Message from="assistant">
       <ReplyContext.Provider value={reply}>
-        <MessageParts message={message} />
+        <MessageParts message={message} asking={asking} />
       </ReplyContext.Provider>
       {isWriting && !hasAnswer && !hasThinking && <Working />}
       {text && sources && sources.all.length > 0 && (
@@ -385,8 +391,14 @@ const showsWidget = (part: SelectedPart | undefined) => {
  * (a group opens collapsed), and so does a call to a tool with its own
  * widget, such as a weather card.
  */
-function MessageParts({ message }: { message: UIMessage }) {
-  const asking = useCallsAsking()
+function MessageParts({
+  message,
+  asking
+}: {
+  message: UIMessage
+  /** The ids of the calls that wait for an answer (useCallsAsking). */
+  asking: ReadonlySet<string>
+}) {
   const asks = (part: SelectedPart | undefined) => {
     const id = part && callId(part)
     return id !== undefined && asking.has(id)

@@ -15,8 +15,8 @@ import { errorOf, statusOf } from "./mcp-tool"
 import { ReplyContext } from "./thread-context"
 
 export function LocationTool({ part, result }: ToolProps<typeof chatOptions>) {
-  const { isRunning } = useContext(ReplyContext)
-  const status = statusOf(part, result, isRunning)
+  const reply = useContext(ReplyContext)
+  const status = statusOf(part, result, reply)
   if (status === "done") {
     return (
       <Typography
