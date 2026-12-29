@@ -342,7 +342,7 @@ function AssistantMessage({ message }: { message: UIMessage }) {
   return (
     <Message from="assistant">
       <ReplyContext.Provider value={reply}>
-        <MessageParts message={message} />
+        <MessageParts message={message} asking={asking} />
       </ReplyContext.Provider>
       {isWriting && !hasAnswer && !hasThinking && <Working />}
       {text && sources && sources.all.length > 0 && (
@@ -391,8 +391,14 @@ const showsWidget = (part: SelectedPart | undefined) => {
  * (a group opens collapsed), and so does a call to a tool with its own
  * widget, such as a weather card.
  */
-function MessageParts({ message }: { message: UIMessage }) {
-  const asking = useCallsAsking()
+function MessageParts({
+  message,
+  asking
+}: {
+  message: UIMessage
+  /** The ids of the calls that wait for an answer (useCallsAsking). */
+  asking: ReadonlySet<string>
+}) {
   const asks = (part: SelectedPart | undefined) => {
     const id = part && callId(part)
     return id !== undefined && asking.has(id)
