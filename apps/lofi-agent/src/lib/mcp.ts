@@ -16,7 +16,8 @@
  * and the server marks it read-only. Every tool of a server the user added
  * asks first, whatever its hints say: hints are only labels.
  */
-import type { MCPClient, MCPClientOptions } from "@tanstack/ai-mcp"
+import { hashSchemaInput } from "@tanstack/ai"
+import type { MCPClient, MCPClientOptions, McpServerTool } from "@tanstack/ai-mcp"
 import { useLiveQuery, useOptionalDbClient } from "@tanstack/react-db"
 import { useMemo } from "react"
 import { v7 as uuidv7 } from "uuid"
@@ -72,6 +73,7 @@ export type McpTool = {
   description: string
   /** The run pauses for the user's approval before each call. */
   needsApproval: boolean
+  inputSchema: McpServerTool["inputSchema"]
 }
 
 export type McpServerStatus =
@@ -292,7 +294,8 @@ export async function checkMcpServer(server: McpServer) {
         description: t.description,
         // Set at runtime from the client's `needsApproval`; the static type
         // only knows tools declared ahead of time.
-        needsApproval: Boolean(t.needsApproval)
+        needsApproval: Boolean(t.needsApproval),
+        inputSchema: t.inputSchema
       }))
     })
   } catch (error) {
@@ -319,6 +322,21 @@ export const getMcpClients = () =>
     const client = connected.get(server.id)
     return server.enabled && client ? [client] : []
   })
+
+/**
+ * Whether the tool an approval asked for is connected, with the input schema
+ * it had then (the approval keeps the schema's hash).
+ */
+export function isSameMcpTool(name: string, inputSchemaHash: string) {
+  const status = mcpStatusStore.get()
+  const tool = getMcpServers()
+    .flatMap((server) => {
+      const known = server.enabled ? status[server.id] : undefined
+      return known?.state === "connected" ? known.tools : []
+    })
+    .find((t) => t.name === name)
+  return !!tool && hashSchemaInput(tool.inputSchema) === inputSchemaHash
+}
 
 /** Whether every enabled server has connected or failed, so its tools are known. */
 export function useMcpSettled() {

@@ -12,6 +12,7 @@ import {
   ToolOutput
 } from "#/components/ai/tool"
 import type { ToolStatus } from "#/components/ai/tool"
+import { isSameMcpTool, mcpStatusStore } from "#/lib/mcp"
 import { ReplyContext } from "./thread-context"
 import type { ReplyState } from "./thread-context"
 import { useChatContext } from "./ui-components"
@@ -87,6 +88,8 @@ export function useCallsAsking(): ReadonlySet<string> {
 export function McpTool({ part, result }: ToolProps<typeof chatOptions>) {
   const reply = useContext(ReplyContext)
   const { resuming } = useChatContext()
+  // Renders again when a server connects or goes, for isSameMcpTool.
+  mcpStatusStore.use()
   const approval = useToolApprovals().find((interrupt) => interrupt.toolCallId === part.id)
   if (approval && isAsking(approval.status)) {
     return (
@@ -94,6 +97,7 @@ export function McpTool({ part, result }: ToolProps<typeof chatOptions>) {
         name={part.name}
         input={approval.originalArgs}
         isDisabled={!approval.canResolve || resuming}
+        canApprove={isSameMcpTool(part.name, approval.binding.inputSchemaHash)}
         onApprove={() => approval.resolveInterrupt(true)}
         onDeny={() => approval.resolveInterrupt(false)}
       />

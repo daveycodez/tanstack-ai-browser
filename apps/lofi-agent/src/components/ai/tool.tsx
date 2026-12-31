@@ -256,12 +256,15 @@ export function ToolApproval({
   name,
   input,
   isDisabled,
+  canApprove,
   onApprove,
   onDeny
 }: {
   name: string
   input: unknown
   isDisabled: boolean
+  /** False when the tool isn't available as it was: only Reject is left. */
+  canApprove: boolean
   onApprove: () => void
   onDeny: () => void
 }) {
@@ -276,7 +279,13 @@ export function ToolApproval({
       </ToolTrigger>
       <ToolBody>
         <ToolInput input={input} />
-        <div className="flex justify-end gap-2 pt-3">
+        <div className="flex items-center justify-end gap-2 pt-3">
+          {!canApprove && (
+            <p className="me-auto text-xs text-muted">
+              This tool changed or isn&apos;t connected, so it can&apos;t be
+              approved.
+            </p>
+          )}
           <Button
             size="sm"
             variant="secondary"
@@ -288,7 +297,7 @@ export function ToolApproval({
           <Button
             size="sm"
             variant="primary"
-            isDisabled={isDisabled}
+            isDisabled={isDisabled || !canApprove}
             onPress={onApprove}
           >
             Approve
