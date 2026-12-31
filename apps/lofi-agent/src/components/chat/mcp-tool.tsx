@@ -135,25 +135,19 @@ export function McpToolApproval(_props: InterruptProps<typeof chatOptions>) {
 const NOT_TOOLS = new Set(["then", "toJSON", "constructor", "$$typeof"])
 
 /**
- * A `toolsComponents` map that gives every tool name the same widget, but
- * for the tools in `named`, which get their own. The
- * chat kit renders a tool call only through a widget registered under its
- * exact name, with no fallback (TanStack/ai#1953), and MCP tools are only
- * known at runtime. The kit reads this map by name when it renders and
- * lists no keys of it, so it places no tool approval inline itself: the
- * tool's widget shows its own (McpTool).
+ * An `interruptsComponents.tools` map that gives every tool's approval the
+ * same widget. The kit finds an approval's widget only by its tool's exact
+ * name, with no fallback (`partsComponents.unknownTool` covers calls, not
+ * approvals), and MCP tools are only known at runtime.
  */
 export function everyTool<TProps>(
-  widget: ComponentType<TProps>,
-  named: Record<string, ComponentType<TProps>> = {}
+  widget: ComponentType<TProps>
 ): Record<string, ComponentType<TProps>> {
   return new Proxy(
     {},
     {
       get: (_target, key) =>
-        typeof key === "string" && !NOT_TOOLS.has(key)
-          ? (Object.hasOwn(named, key) ? named[key] : widget)
-          : undefined
+        typeof key === "string" && !NOT_TOOLS.has(key) ? widget : undefined
     }
   )
 }

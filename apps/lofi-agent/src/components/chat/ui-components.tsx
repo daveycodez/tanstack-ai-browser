@@ -68,11 +68,12 @@ export const ChatUI = createChatUI(chatOptions, {
     document: DocumentPart,
     toolResult: ToolResultPart,
     uiResource: UIResourcePart,
+    // MCP tools are only known at runtime: one widget for every tool that
+    // has none of its own below.
+    unknownTool: McpTool,
     fallback: FallbackPart
   },
-  // MCP tools are only known at runtime: one widget for every tool name,
-  // and their own for the built-in weather and location tools.
-  toolsComponents: everyTool(McpTool, WIDGET_TOOLS),
+  toolsComponents: WIDGET_TOOLS,
   interruptsComponents: {
     // A tool's approval shows in its call's own card (McpTool), so the
     // layout's `Interrupts` list shows nothing for one.
