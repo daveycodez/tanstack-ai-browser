@@ -17,6 +17,7 @@
  * asks first, whatever its hints say: hints are only labels.
  */
 import { hashSchemaInput } from "@tanstack/ai"
+import type { MCPToolSource } from "@tanstack/ai"
 import type { MCPClient, MCPClientOptions, McpServerTool } from "@tanstack/ai-mcp"
 import { useLiveQuery, useOptionalDbClient } from "@tanstack/react-db"
 import { useMemo } from "react"
@@ -202,26 +203,32 @@ function describeError(error: unknown) {
   return messages.at(-1) ?? message
 }
 
+/** The prefixes given out this session, by server id. */
+const prefixes = new Map<string, string>()
+
 /**
  * The prefix for a server the user added, from its name, so its tools can't
  * collide with another server's (chat() fails a run on a duplicate name).
- * A later server with the same name gets a number. Built-in servers keep
- * their tools' own names.
+ * A later server with the same name gets a number. A server keeps its prefix
+ * for the session, and no other gets it. Built-in servers keep their tools'
+ * own names.
  */
 function prefixOf(server: McpServer) {
-  if (server.builtIn) return undefined
   const slug = (name: string) =>
     name
       .toLowerCase()
       .replace(/[^a-z0-9]+/g, "_")
       .replace(/^_+|_+$/g, "")
       .slice(0, 20) || "mcp"
-  const own = slug(server.name)
-  const same = getMcpServers().filter(
-    (s) => !s.builtIn && slug(s.name) === own
-  )
-  const index = same.findIndex((s) => s.id === server.id)
-  return index > 0 ? `${own}_${index + 1}` : own
+  for (const s of getMcpServers()) {
+    if (s.builtIn || prefixes.has(s.id)) continue
+    const used = new Set(prefixes.values())
+    const own = slug(s.name)
+    let prefix = own
+    for (let n = 2; used.has(prefix); n++) prefix = `${own}_${n}`
+    prefixes.set(s.id, prefix)
+  }
+  return prefixes.get(server.id)
 }
 
 /** How to connect to a server, and which of its tools ask first. */
@@ -239,9 +246,8 @@ function clientOptions(server: McpServer): MCPClientOptions {
 
 /** Open clients by server id, kept for every run of the session. */
 const clients = new Map<string, Promise<MCPClient>>()
-/** The connected ones, and which server each belongs to. */
-const connected = new Map<string, MCPClient>()
-const serverOfClient = new WeakMap<object, string>()
+/** The connected ones, as chat() uses them. */
+const connected = new Map<string, MCPToolSource>()
 
 async function createClient(server: McpServer) {
   const { createMCPClient } = await import("@tanstack/ai-mcp")
@@ -275,22 +281,31 @@ export async function checkMcpServer(server: McpServer) {
   const isReplaced = () => clients.get(server.id) !== connecting
   try {
     const client = await connecting
-    const tools = await client.tools()
-    if (isReplaced()) return
-    serverOfClient.set(client, server.id)
-    connected.set(server.id, client)
-    setStatus(server.id, {
-      state: "connected",
-      tools: tools.map((t) => ({
-        name: t.name,
-        title: t.metadata.mcp.title,
-        description: t.description,
-        // Set at runtime from the client's `needsApproval`; the static type
-        // only knows tools declared ahead of time.
-        needsApproval: Boolean(t.needsApproval),
-        inputSchema: t.inputSchema
-      }))
-    })
+    const source: MCPToolSource = {
+      // chat() lists the tools again for each run, so each listing is kept.
+      tools: async (options) => {
+        const tools = await client.tools(options)
+        if (!isReplaced()) {
+          connected.set(server.id, source)
+          setStatus(server.id, {
+            state: "connected",
+            tools: tools.map((t) => ({
+              name: t.name,
+              title: t.metadata.mcp.title,
+              description: t.description,
+              // Set at runtime from the client's `needsApproval`; the static
+              // type only knows tools declared ahead of time.
+              needsApproval: Boolean(t.needsApproval),
+              inputSchema: t.inputSchema
+            }))
+          })
+        }
+        return tools
+      },
+      close: () => client.close(),
+      readResource: (uri, options) => client.readResource(uri, options)
+    }
+    await source.tools()
   } catch (error) {
     if (isReplaced()) return
     disconnect(server.id)
@@ -318,10 +333,11 @@ export const getMcpClients = () =>
   })
 
 /**
- * Whether the tool an approval asked for is connected, with the input schema
- * it had then (the approval keeps the schema's hash).
+ * Why the tool an approval asked for can't run, if it can't: it isn't
+ * connected, or its input schema isn't the one it had then (the approval
+ * keeps the schema's hash).
  */
-export function isSameMcpTool(name: string, inputSchemaHash: string) {
+export function mcpToolProblem(name: string, inputSchemaHash: string) {
   const status = mcpStatusStore.get()
   const tool = getMcpServers()
     .flatMap((server) => {
@@ -329,7 +345,8 @@ export function isSameMcpTool(name: string, inputSchemaHash: string) {
       return known?.state === "connected" ? known.tools : []
     })
     .find((t) => t.name === name)
-  return !!tool && hashSchemaInput(tool.inputSchema) === inputSchemaHash
+  if (!tool) return "missing"
+  return hashSchemaInput(tool.inputSchema) === inputSchemaHash ? undefined : "changed"
 }
 
 /** Whether every enabled server has connected or failed, so its tools are known. */
@@ -347,7 +364,8 @@ export function useMcpSettled() {
  * without them, and the server shows the error in the MCP servers list.
  */
 export function reportMcpDiscoveryError(error: unknown, source: object) {
-  const id = serverOfClient.get(source)
+  // None once the server is reconnected or turned off: the error is old.
+  const id = [...connected].find(([, s]) => s === source)?.[0]
   if (!id) return
   connected.delete(id)
   setStatus(id, { state: "error", message: describeError(error) })

@@ -256,15 +256,15 @@ export function ToolApproval({
   name,
   input,
   isDisabled,
-  canApprove,
+  problem,
   onApprove,
   onDeny
 }: {
   name: string
   input: unknown
   isDisabled: boolean
-  /** False when the tool isn't available as it was: only Reject is left. */
-  canApprove: boolean
+  /** Why the call can't be approved, if it can't. */
+  problem?: string
   onApprove: () => void
   onDeny: () => void
 }) {
@@ -280,12 +280,7 @@ export function ToolApproval({
       <ToolBody>
         <ToolInput input={input} />
         <div className="flex items-center justify-end gap-2 pt-3">
-          {!canApprove && (
-            <p className="me-auto text-xs text-muted">
-              This tool changed or isn&apos;t connected, so it can&apos;t be
-              approved.
-            </p>
-          )}
+          {problem && <p className="me-auto text-xs text-muted">{problem}</p>}
           <Button
             size="sm"
             variant="secondary"
@@ -297,7 +292,7 @@ export function ToolApproval({
           <Button
             size="sm"
             variant="primary"
-            isDisabled={isDisabled || !canApprove}
+            isDisabled={isDisabled || !!problem}
             onPress={onApprove}
           >
             Approve

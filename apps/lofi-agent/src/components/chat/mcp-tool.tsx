@@ -12,7 +12,7 @@ import {
   ToolOutput
 } from "#/components/ai/tool"
 import type { ToolStatus } from "#/components/ai/tool"
-import { isSameMcpTool, mcpStatusStore } from "#/lib/mcp"
+import { mcpStatusStore, mcpToolProblem } from "#/lib/mcp"
 import { ReplyContext } from "./thread-context"
 import type { ReplyState } from "./thread-context"
 import { useChatContext } from "./ui-components"
@@ -79,6 +79,11 @@ export function useCallsAsking(): ReadonlySet<string> {
   return useMemo(() => new Set(key ? key.split("\n") : []), [key])
 }
 
+const PROBLEMS = {
+  changed: "This tool changed, so it can't be approved.",
+  missing: "This tool isn't connected. Rejecting it ends the reply."
+}
+
 /**
  * Any MCP server's tool: its name and status, its arguments and result
  * inside. While its call waits for approval (src/lib/mcp.ts decides which
@@ -87,19 +92,45 @@ export function useCallsAsking(): ReadonlySet<string> {
  */
 export function McpTool({ part, result }: ToolProps<typeof chatOptions>) {
   const reply = useContext(ReplyContext)
-  const { resuming } = useChatContext()
-  // Renders again when a server connects or goes, for isSameMcpTool.
+  const { resuming, messages, setMessages } = useChatContext()
+  // Renders again when a server connects or goes, for mcpToolProblem.
   mcpStatusStore.use()
   const approval = useToolApprovals().find((interrupt) => interrupt.toolCallId === part.id)
   if (approval && isAsking(approval.status)) {
+    const problem = mcpToolProblem(part.name, approval.binding.inputSchemaHash)
+    // The run can't go on without the tool, not even to say it was rejected.
+    // It ends here: setMessages drops what it waits for, and every call that
+    // still asks is saved as a run saves a rejected one.
+    const endRun = () =>
+      setMessages(
+        messages.map((message) => ({
+          ...message,
+          parts: message.parts.flatMap((p) => {
+            if (p.type !== "tool-call" || p.state !== "approval-requested" || !p.approval) return [p]
+            const error = "User declined tool execution"
+            const output = { error }
+            return [
+              { ...p, state: "error" as const, approval: { ...p.approval, approved: false }, output },
+              {
+                type: "tool-result" as const,
+                toolCallId: p.id,
+                content: JSON.stringify(output),
+                state: "error" as const,
+                outcome: "denied" as const,
+                error
+              }
+            ]
+          })
+        }))
+      )
     return (
       <ToolApproval
         name={part.name}
         input={approval.originalArgs}
         isDisabled={!approval.canResolve || resuming}
-        canApprove={isSameMcpTool(part.name, approval.binding.inputSchemaHash)}
+        problem={problem && PROBLEMS[problem]}
         onApprove={() => approval.resolveInterrupt(true)}
-        onDeny={() => approval.resolveInterrupt(false)}
+        onDeny={() => (problem === "missing" ? endRun() : approval.resolveInterrupt(false))}
       />
     )
   }
