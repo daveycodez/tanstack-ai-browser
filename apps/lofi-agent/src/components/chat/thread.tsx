@@ -14,11 +14,7 @@ import type { ChatForwardedProps } from "#/chat/model"
 import { setGenerating } from "#/chat/generating"
 import { chatOptions } from "#/chat/options"
 import { hasPendingInterrupts } from "#/chat/persistence"
-import {
-  checkMcpServers,
-  useMcpApprovalTools,
-  useMcpSettled
-} from "#/lib/mcp"
+import { checkMcpServers, useMcpSettled } from "#/lib/mcp"
 import { locationTool, locationToolSetting } from "#/lib/location"
 import { touchThread } from "#/lib/threads"
 import { ThreadSkeleton } from "./layout"
@@ -60,9 +56,9 @@ export function Thread({
 
 function ThreadGate(props: ThreadProps) {
   const toolsKnown = useMcpSettled()
-  // The chat client matches a saved approval to tool definitions once, as
-  // it loads. A session saved waiting for one loads after the MCP tools
-  // are known, so the approval can still be answered.
+  // Answering a saved approval goes on with the run that asked, which needs
+  // the tool: a session saved waiting for one opens once the MCP servers
+  // have connected (or failed).
   const [waitForTools] = useState(() => hasPendingInterrupts(props.threadId))
   if (waitForTools && !toolsKnown) {
     return (
@@ -83,15 +79,11 @@ function ThreadChat({ threadId, onSend }: ThreadProps) {
     () => ({ model, effort }),
     [model, effort]
   )
-  // MCP tools that ask first: the chat client needs their definitions to
-  // accept an approval (src/lib/mcp.ts). And the location tool's browser
-  // part, which the chat client runs when a run pauses on it.
-  const approvalTools = useMcpApprovalTools()
+  // The location tool's browser part, which the chat client runs when a run
+  // pauses on it. MCP tools need no definition here, even to be approved
+  // (mcp-tool.tsx).
   const location = locationToolSetting.use()
-  const tools = useMemo(
-    () => [...approvalTools, ...(location ? [locationTool] : [])],
-    [approvalTools, location]
-  )
+  const tools = useMemo(() => (location ? [locationTool] : []), [location])
   const chat = useChat({ ...chatOptions, threadId, forwardedProps, tools })
 
   // The sidebar shimmers the title of a session that is replying.

@@ -7,7 +7,7 @@ import { FallbackInterrupt } from "./fallback-interrupt"
 import { FallbackPart } from "./fallback-part"
 import { ChatPromptInput } from "./input"
 import { ChatLayout } from "./layout"
-import { everyTool, McpTool, McpToolApproval } from "./mcp-tool"
+import { McpTool } from "./mcp-tool"
 import { ChatMessage } from "./message"
 import {
   AudioPart,
@@ -29,12 +29,6 @@ import { LOCATION_TOOL } from "#/lib/location"
 import { WEATHER_TOOL } from "#/lib/weather"
 
 /**
- * The chat kit, bound to this app's widgets. `createChatUI` rather than
- * `createChatHook`: each session calls useChat itself (see thread.tsx), to
- * give it the definitions of the MCP tools that ask first, which are only
- * known at runtime. `createChatHook` takes tools only in `chatOptions`.
- */
-/**
  * The built-in tools that show their own widget (a weather card, the
  * location, drawn images): each call stands on its own, never in an
  * "N tool calls" box.
@@ -45,6 +39,12 @@ export const WIDGET_TOOLS = {
   [IMAGE_TOOL]: ImageTool
 }
 
+/**
+ * The chat kit, bound to this app's widgets. `createChatUI` rather than
+ * `createChatHook`: each session calls useChat itself (see thread.tsx), to
+ * give it the location tool only while it's on in Settings. `createChatHook`
+ * takes tools only in `chatOptions`.
+ */
 export const ChatUI = createChatUI(chatOptions, {
   context: {
     chatContext,
@@ -75,9 +75,6 @@ export const ChatUI = createChatUI(chatOptions, {
   },
   toolsComponents: WIDGET_TOOLS,
   interruptsComponents: {
-    // A tool's approval shows in its call's own card (McpTool), so the
-    // layout's `Interrupts` list shows nothing for one.
-    tools: everyTool(McpToolApproval),
     // The app's own pauses, by their definition's id: asking before a
     // model downloads (chat/download-interrupt.ts).
     generic: { confirmDownload: ConfirmDownload, fallback: FallbackInterrupt }

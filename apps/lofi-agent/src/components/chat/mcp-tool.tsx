@@ -1,8 +1,6 @@
 import type { ToolCallPart, ToolResultPart } from "@tanstack/ai"
-import type { ToolApprovalInterrupt } from "@tanstack/ai-client"
-import type { InterruptProps, ToolProps } from "@tanstack/ai-react/ui"
+import type { ToolProps } from "@tanstack/ai-react/ui"
 import { useContext, useMemo } from "react"
-import type { ComponentType } from "react"
 
 import type { chatOptions } from "#/chat/options"
 import {
@@ -58,16 +56,13 @@ export function statusOf(
 const isAsking = (status: string) => status === "pending" || status === "error"
 
 /**
- * The chat's tool approvals, among its interrupts. The tools that ask first
- * are only known at runtime (thread.tsx gives useChat their definitions),
- * so the chat's options name none and its interrupts' type has no
- * approvals.
+ * The chat's tool approvals, among its interrupts. Only MCP servers' tools
+ * ask first, and useChat has no definition of them (thread.tsx), so each is
+ * a "server-tool-approval".
  */
-function useToolApprovals(): ReadonlyArray<ToolApprovalInterrupt> {
+function useToolApprovals() {
   const { interrupts } = useChatContext()
-  return (interrupts as ReadonlyArray<{ kind: string }>).filter(
-    (interrupt): interrupt is ToolApprovalInterrupt => interrupt.kind === "tool-approval"
-  )
+  return interrupts.filter((interrupt) => interrupt.kind === "server-tool-approval")
 }
 
 /**
@@ -119,35 +114,5 @@ export function McpTool({ part, result }: ToolProps<typeof chatOptions>) {
         <ToolOutput output={output} errorText={errorText} />
       </ToolContent>
     </Tool>
-  )
-}
-
-/**
- * A tool approval in the layout's `Interrupts` list: nothing, as the call's
- * own card asks (McpTool). The kit wants a widget for every interrupt it
- * lists, and warns without one.
- */
-export function McpToolApproval(_props: InterruptProps<typeof chatOptions>) {
-  return null
-}
-
-/** Keys that tooling probes on any object; they must not look like tools. */
-const NOT_TOOLS = new Set(["then", "toJSON", "constructor", "$$typeof"])
-
-/**
- * An `interruptsComponents.tools` map that gives every tool's approval the
- * same widget. The kit finds an approval's widget only by its tool's exact
- * name, with no fallback (`partsComponents.unknownTool` covers calls, not
- * approvals), and MCP tools are only known at runtime.
- */
-export function everyTool<TProps>(
-  widget: ComponentType<TProps>
-): Record<string, ComponentType<TProps>> {
-  return new Proxy(
-    {},
-    {
-      get: (_target, key) =>
-        typeof key === "string" && !NOT_TOOLS.has(key) ? widget : undefined
-    }
   )
 }

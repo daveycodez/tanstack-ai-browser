@@ -16,8 +16,7 @@
  * and the server marks it read-only. Every tool of a server the user added
  * asks first, whatever its hints say: hints are only labels.
  */
-import { toolDefinition } from "@tanstack/ai"
-import type { MCPClient, MCPClientOptions, McpServerTool } from "@tanstack/ai-mcp"
+import type { MCPClient, MCPClientOptions } from "@tanstack/ai-mcp"
 import { useLiveQuery, useOptionalDbClient } from "@tanstack/react-db"
 import { useMemo } from "react"
 import { v7 as uuidv7 } from "uuid"
@@ -240,8 +239,6 @@ function clientOptions(server: McpServer): MCPClientOptions {
 const clients = new Map<string, Promise<MCPClient>>()
 /** The connected ones, and which server each belongs to. */
 const connected = new Map<string, MCPClient>()
-/** Each connected server's tools, as its client lists them. */
-const serverTools = new Map<string, Array<McpServerTool>>()
 const serverOfClient = new WeakMap<object, string>()
 
 async function createClient(server: McpServer) {
@@ -276,7 +273,6 @@ function disconnect(id: string) {
   const client = clients.get(id)
   clients.delete(id)
   connected.delete(id)
-  serverTools.delete(id)
   void client?.then((c) => c.close()).catch(() => undefined)
 }
 
@@ -288,7 +284,6 @@ export async function checkMcpServer(server: McpServer) {
     const client = await connect(server)
     const tools = await client.tools()
     connected.set(server.id, client)
-    serverTools.set(server.id, tools)
     setStatus(server.id, {
       state: "connected",
       tools: tools.map((t) => ({
@@ -324,36 +319,6 @@ export const getMcpClients = () =>
     const client = connected.get(server.id)
     return server.enabled && client ? [client] : []
   })
-
-/**
- * Definitions of the tools that ask first, for useChat's `tools`. The chat
- * client only accepts an approval for a tool it has the definition of, with
- * the same input schema (TanStack's approval guide: "pass the definition to
- * useChat"). They come from the same tools chat() runs, so the schemas
- * match; they carry no `execute`, so nothing runs them in the client.
- */
-export function useMcpApprovalTools() {
-  const servers = useMcpServers()
-  const status = mcpStatusStore.use()
-  return useMemo(
-    () =>
-      servers.flatMap((server) =>
-        server.enabled && status[server.id]?.state === "connected"
-          ? (serverTools.get(server.id) ?? [])
-              .filter((tool) => tool.needsApproval)
-              .map((tool) =>
-                toolDefinition({
-                  name: tool.name,
-                  description: tool.description,
-                  inputSchema: tool.inputSchema,
-                  needsApproval: true
-                })
-              )
-          : []
-      ),
-    [servers, status]
-  )
-}
 
 /** Whether every enabled server has connected or failed, so its tools are known. */
 export function useMcpSettled() {

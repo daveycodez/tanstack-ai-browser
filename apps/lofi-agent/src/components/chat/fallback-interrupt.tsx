@@ -4,11 +4,14 @@ import type { chatOptions } from "#/chat/options"
 
 /**
  * An interrupt with no widget of its own: one this chat can't answer
- * (paused elsewhere), or a generic pause this app doesn't define.
+ * (paused elsewhere), or a generic pause this app doesn't define. An MCP
+ * tool's approval comes here too, and shows nothing: its call's own card
+ * asks (McpTool).
  */
 export function FallbackInterrupt({
   interrupt
 }: InterruptProps<typeof chatOptions>) {
+  if (interrupt.kind === "server-tool-approval") return null
   return (
     <p className="text-sm text-muted">
       {interrupt.kind === "unbound"
