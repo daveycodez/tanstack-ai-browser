@@ -257,34 +257,27 @@ async function createClient(server: McpServer) {
   }
 }
 
-function connect(server: McpServer) {
-  let client = clients.get(server.id)
-  if (!client) {
-    client = createClient(server)
-    clients.set(server.id, client)
-    // A failed connection isn't kept, so the next try reconnects.
-    client.then(
-      (c) => serverOfClient.set(c, server.id),
-      () => clients.delete(server.id)
-    )
-  }
-  return client
-}
-
 function disconnect(id: string) {
   const client = clients.get(id)
   clients.delete(id)
   connected.delete(id)
   void client?.then((c) => c.close()).catch(() => undefined)
+  mcpStatusStore.set(({ [id]: _gone, ...rest }) => rest)
 }
 
 /** Connects to `server`, lists its tools, and records the result. */
 export async function checkMcpServer(server: McpServer) {
   disconnect(server.id)
   setStatus(server.id, { state: "checking" })
+  const connecting = createClient(server)
+  clients.set(server.id, connecting)
+  // Turned off, removed or checked again before this finished.
+  const isReplaced = () => clients.get(server.id) !== connecting
   try {
-    const client = await connect(server)
+    const client = await connecting
     const tools = await client.tools()
+    if (isReplaced()) return
+    serverOfClient.set(client, server.id)
     connected.set(server.id, client)
     setStatus(server.id, {
       state: "connected",
@@ -299,6 +292,7 @@ export async function checkMcpServer(server: McpServer) {
       }))
     })
   } catch (error) {
+    if (isReplaced()) return
     disconnect(server.id)
     setStatus(server.id, { state: "error", message: describeError(error) })
   }
@@ -432,5 +426,4 @@ export function removeMcpServer(id: string) {
   if (isBuiltIn(id)) return
   disconnect(id)
   deleteIfPresent(mcpServers(), id)
-  mcpStatusStore.set(({ [id]: _removed, ...rest }) => rest)
 }
