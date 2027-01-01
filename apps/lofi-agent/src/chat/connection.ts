@@ -143,7 +143,10 @@ async function* reply(
       mcp: {
         clients: getMcpClients(),
         connection: "keep-alive" as const,
-        onDiscoveryError: reportMcpDiscoveryError
+        // stop() cancels the listing too, which is no fault of the server's.
+        onDiscoveryError: (error, source) => {
+          if (!abortController.signal.aborted) reportMcpDiscoveryError(error, source)
+        }
       }
     }),
     // The effort picked, clamped to the model's levels. Models that don't
