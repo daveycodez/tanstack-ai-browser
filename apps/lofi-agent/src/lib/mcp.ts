@@ -204,10 +204,12 @@ function describeError(error: unknown) {
 }
 
 /**
- * The prefix for a server the user added, from its name, so its tools can't
- * collide with another server's (chat() fails a run on a duplicate name).
- * Another server with the same name gets a number. It's saved, so a server's
- * tools keep their names. Built-in servers keep their tools' own names.
+ * The prefix for a server the user added, from its name. Its tools are named
+ * `<prefix>__<tool>`, and a prefix never has "__" in it or "_" at its end, so
+ * no two servers' tools share a name, nor do a built-in tool and theirs
+ * (chat() fails a run on a duplicate name). Another server with the same name
+ * gets a number. It's saved, so a server's tools keep their names. Built-in
+ * servers keep their tools' own names.
  */
 function prefixOf(server: McpServer) {
   if (server.builtIn) return undefined
@@ -219,8 +221,10 @@ function prefixOf(server: McpServer) {
     server.name
       .toLowerCase()
       .replace(/[^a-z0-9]+/g, "_")
+      .slice(0, 20)
       .replace(/^_+|_+$/g, "")
-      .slice(0, 20) || "mcp"
+      // Some models' calls can't be read when a name starts with a digit.
+      .replace(/^(?=\d)/, "mcp") || "mcp"
   let prefix = own
   for (let n = 2; used.has(prefix); n++) prefix = `${own}${n}`
   collection.update(server.id, (draft) => {
@@ -235,7 +239,7 @@ function clientOptions(server: McpServer): MCPClientOptions {
   return {
     transport: { type: "http", url: server.url, headers: headersOf(server) },
     name: "lofi-agent",
-    ...(prefix && { prefix }),
+    ...(prefix && { prefix, toolName: (tool) => `${prefix}__${tool.name}` }),
     ...(server.legacyProtocol && { prior: { kind: "legacy" as const } }),
     needsApproval: (tool) =>
       !(server.builtIn === true && tool.annotations?.readOnlyHint === true)
