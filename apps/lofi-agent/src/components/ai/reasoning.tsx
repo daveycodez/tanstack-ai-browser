@@ -63,9 +63,9 @@ export function ReasoningContent({ children }: { children: string }) {
   return (
     <Disclosure.Content>
       <Disclosure.Body>
-        <div className="markdown markdown-muted prose prose-sm max-w-none border-s border-border ps-3 wrap-break-word">
-          <Markdown>{children}</Markdown>
-        </div>
+        <Markdown className="markdown markdown-muted prose prose-sm max-w-none border-s border-border ps-3 wrap-break-word">
+          {children}
+        </Markdown>
       </Disclosure.Body>
     </Disclosure.Content>
   )

@@ -293,7 +293,8 @@ function takesNothing(tool: Tool): boolean {
     "additionalProperties",
     "description",
     "title",
-    "$schema"
+    "$schema",
+    "$comment"
   ])
   const { type, properties, required, additionalProperties } = schema
   return (

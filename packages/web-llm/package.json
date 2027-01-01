@@ -59,7 +59,7 @@
     "@tanstack/openai-base": "^1.4.0"
   },
   "devDependencies": {
-    "@tanstack/ai": "1.16.0",
+    "@tanstack/ai": "1.17.0",
     "esbuild": "0.28.2"
   }
 }

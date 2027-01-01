@@ -47,8 +47,11 @@ export const MessageResponse = memo(function MessageResponse({
   sources?: Array<Source>
 }) {
   return (
-    <div className="markdown prose prose-sm max-w-none wrap-break-word">
-      <Markdown sources={sources}>{children}</Markdown>
-    </div>
+    <Markdown
+      className="markdown prose prose-sm max-w-none wrap-break-word"
+      sources={sources}
+    >
+      {children}
+    </Markdown>
   )
 })

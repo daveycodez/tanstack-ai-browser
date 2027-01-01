@@ -31,9 +31,9 @@ function serveCommand() {
 /** A shell command in a code block, with the copy button code blocks have. */
 function Command({ children }: { children: string }) {
   return (
-    <div className="markdown prose prose-sm max-w-none">
-      <Markdown>{`\`\`\`bash\n${children}\n\`\`\``}</Markdown>
-    </div>
+    <Markdown className="markdown prose prose-sm max-w-none">
+      {`\`\`\`bash\n${children}\n\`\`\``}
+    </Markdown>
   )
 }
 

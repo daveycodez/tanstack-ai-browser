@@ -1,8 +1,6 @@
 import type { ToolCallPart, ToolResultPart } from "@tanstack/ai"
-import type { ToolApprovalInterrupt } from "@tanstack/ai-client"
-import type { InterruptProps, ToolProps } from "@tanstack/ai-react/ui"
+import type { ToolProps } from "@tanstack/ai-react/ui"
 import { useContext, useMemo } from "react"
-import type { ComponentType } from "react"
 
 import type { chatOptions } from "#/chat/options"
 import {
@@ -14,6 +12,7 @@ import {
   ToolOutput
 } from "#/components/ai/tool"
 import type { ToolStatus } from "#/components/ai/tool"
+import { approvedCalls, mcpStatusStore, mcpToolProblem } from "#/lib/mcp"
 import { ReplyContext } from "./thread-context"
 import type { ReplyState } from "./thread-context"
 import { useChatContext } from "./ui-components"
@@ -58,16 +57,13 @@ export function statusOf(
 const isAsking = (status: string) => status === "pending" || status === "error"
 
 /**
- * The chat's tool approvals, among its interrupts. The tools that ask first
- * are only known at runtime (thread.tsx gives useChat their definitions),
- * so the chat's options name none and its interrupts' type has no
- * approvals.
+ * The chat's tool approvals, among its interrupts. Only MCP servers' tools
+ * ask first, and useChat has no definition of them (thread.tsx), so each is
+ * a "server-tool-approval".
  */
-function useToolApprovals(): ReadonlyArray<ToolApprovalInterrupt> {
+function useToolApprovals() {
   const { interrupts } = useChatContext()
-  return (interrupts as ReadonlyArray<{ kind: string }>).filter(
-    (interrupt): interrupt is ToolApprovalInterrupt => interrupt.kind === "tool-approval"
-  )
+  return interrupts.filter((interrupt) => interrupt.kind === "server-tool-approval")
 }
 
 /**
@@ -83,6 +79,11 @@ export function useCallsAsking(): ReadonlySet<string> {
   return useMemo(() => new Set(key ? key.split("\n") : []), [key])
 }
 
+const PROBLEMS = {
+  changed: "This tool isn't the one that asked, so it can't be approved.",
+  missing: "This tool isn't connected. Rejecting it ends the reply."
+}
+
 /**
  * Any MCP server's tool: its name and status, its arguments and result
  * inside. While its call waits for approval (src/lib/mcp.ts decides which
@@ -91,16 +92,48 @@ export function useCallsAsking(): ReadonlySet<string> {
  */
 export function McpTool({ part, result }: ToolProps<typeof chatOptions>) {
   const reply = useContext(ReplyContext)
-  const { resuming } = useChatContext()
+  const { resuming, messages, setMessages } = useChatContext()
+  // Renders again when a server connects or goes, for mcpToolProblem.
+  mcpStatusStore.use()
   const approval = useToolApprovals().find((interrupt) => interrupt.toolCallId === part.id)
   if (approval && isAsking(approval.status)) {
+    const problem = mcpToolProblem(part.name, approval.binding.inputSchemaHash)
+    // The run can't go on without the tool, not even to say it was rejected.
+    // It ends here: setMessages drops what it waits for, and every call that
+    // still asks is saved as a run saves a rejected one.
+    const endRun = () =>
+      setMessages(
+        messages.map((message) => ({
+          ...message,
+          parts: message.parts.flatMap((p) => {
+            if (p.type !== "tool-call" || p.state !== "approval-requested" || !p.approval) return [p]
+            const error = "User declined tool execution"
+            const output = { error }
+            return [
+              { ...p, state: "error" as const, approval: { ...p.approval, approved: false }, output },
+              {
+                type: "tool-result" as const,
+                toolCallId: p.id,
+                content: JSON.stringify(output),
+                state: "error" as const,
+                outcome: "denied" as const,
+                error
+              }
+            ]
+          })
+        }))
+      )
     return (
       <ToolApproval
         name={part.name}
         input={approval.originalArgs}
         isDisabled={!approval.canResolve || resuming}
-        onApprove={() => approval.resolveInterrupt(true)}
-        onDeny={() => approval.resolveInterrupt(false)}
+        problem={problem && PROBLEMS[problem]}
+        onApprove={() => {
+          approvedCalls.set(part.id, approval.binding.inputSchemaHash)
+          approval.resolveInterrupt(true)
+        }}
+        onDeny={() => (problem === "missing" ? endRun() : approval.resolveInterrupt(false))}
       />
     )
   }
@@ -119,41 +152,5 @@ export function McpTool({ part, result }: ToolProps<typeof chatOptions>) {
         <ToolOutput output={output} errorText={errorText} />
       </ToolContent>
     </Tool>
-  )
-}
-
-/**
- * A tool approval in the layout's `Interrupts` list: nothing, as the call's
- * own card asks (McpTool). The kit wants a widget for every interrupt it
- * lists, and warns without one.
- */
-export function McpToolApproval(_props: InterruptProps<typeof chatOptions>) {
-  return null
-}
-
-/** Keys that tooling probes on any object; they must not look like tools. */
-const NOT_TOOLS = new Set(["then", "toJSON", "constructor", "$$typeof"])
-
-/**
- * A `toolsComponents` map that gives every tool name the same widget, but
- * for the tools in `named`, which get their own. The
- * chat kit renders a tool call only through a widget registered under its
- * exact name, with no fallback (TanStack/ai#1953), and MCP tools are only
- * known at runtime. The kit reads this map by name when it renders and
- * lists no keys of it, so it places no tool approval inline itself: the
- * tool's widget shows its own (McpTool).
- */
-export function everyTool<TProps>(
-  widget: ComponentType<TProps>,
-  named: Record<string, ComponentType<TProps>> = {}
-): Record<string, ComponentType<TProps>> {
-  return new Proxy(
-    {},
-    {
-      get: (_target, key) =>
-        typeof key === "string" && !NOT_TOOLS.has(key)
-          ? (Object.hasOwn(named, key) ? named[key] : widget)
-          : undefined
-    }
   )
 }

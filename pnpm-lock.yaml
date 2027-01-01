@@ -255,8 +255,8 @@ importers:
         specifier: workspace:*
         version: link:../../packages/webgllm
       '@tanstack/ai':
-        specifier: 1.16.0
-        version: 1.16.0(zod@4.6.7)
+        specifier: 1.17.0
+        version: 1.17.0(zod@4.6.7)
       '@tanstack/react-db':
         specifier: 1.0.0-rc.1.10
         version: 1.0.0-rc.1.10(@typescript/typescript6@6.0.2)(react@19.3.1)
@@ -331,8 +331,8 @@ importers:
         specifier: workspace:*
         version: link:../../packages/webgllm
       '@tanstack/ai':
-        specifier: 1.16.0
-        version: 1.16.0(zod@4.6.7)
+        specifier: 1.17.0
+        version: 1.17.0(zod@4.6.7)
       '@tanstack/react-db':
         specifier: 1.0.0-rc.1.10
         version: 1.0.0-rc.1.10(@typescript/typescript6@6.0.2)(react@19.3.1)
@@ -452,17 +452,17 @@ importers:
         specifier: workspace:*
         version: link:../../packages/wllama
       '@tanstack/ai':
-        specifier: 1.16.0
-        version: 1.16.0(zod@4.6.7)
+        specifier: 1.17.0
+        version: 1.17.0(zod@4.6.7)
       '@tanstack/ai-client':
-        specifier: 1.6.0
-        version: 1.6.0(zod@4.6.7)
+        specifier: 1.7.0
+        version: 1.7.0(@tanstack/ai@1.17.0(zod@4.6.7))
       '@tanstack/ai-mcp':
         specifier: 1.5.1
         version: 1.5.1(zod@4.6.7)
       '@tanstack/ai-react':
-        specifier: 1.5.0
-        version: 1.5.0(@tanstack/ai@1.16.0(zod@4.6.7))(@types/react@19.3.4)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(zod@4.6.7)
+        specifier: 1.6.0
+        version: 1.6.0(@tanstack/ai@1.17.0(zod@4.6.7))(@types/react@19.3.4)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)
       '@tanstack/highlight':
         specifier: 1.2.12
         version: 1.2.12
@@ -579,8 +579,8 @@ importers:
         specifier: workspace:*
         version: link:../../packages/webgllm
       '@tanstack/ai':
-        specifier: 1.16.0
-        version: 1.16.0(zod@4.6.7)
+        specifier: 1.17.0
+        version: 1.17.0(zod@4.6.7)
       '@tanstack/react-db':
         specifier: 1.0.0-rc.1.10
         version: 1.0.0-rc.1.10(@typescript/typescript6@6.0.2)(react@19.3.1)
@@ -640,8 +640,8 @@ importers:
         specifier: ^9.2.1
         version: 9.2.1
       '@tanstack/ai':
-        specifier: 1.16.0
-        version: 1.16.0(zod@4.6.7)
+        specifier: 1.17.0
+        version: 1.17.0(zod@4.6.7)
       electron:
         specifier: ^45.8.2
         version: 45.8.2(supports-color@10.2.2)
@@ -653,11 +653,11 @@ importers:
     dependencies:
       '@tanstack/ai-openai':
         specifier: ^1.5.0
-        version: 1.5.0(@tanstack/ai@1.16.0(zod@4.6.7))(undici@7.30.2)(ws@8.23.1)(zod@4.6.7)
+        version: 1.5.0(@tanstack/ai@1.17.0(zod@4.6.7))(undici@7.30.2)(ws@8.23.1)(zod@4.6.7)
     devDependencies:
       '@tanstack/ai':
-        specifier: 1.16.0
-        version: 1.16.0(zod@4.6.7)
+        specifier: 1.17.0
+        version: 1.17.0(zod@4.6.7)
       esbuild:
         specifier: 0.28.2
         version: 0.28.2
@@ -669,8 +669,8 @@ importers:
         version: 0.21.0
     devDependencies:
       '@tanstack/ai':
-        specifier: 1.16.0
-        version: 1.16.0(zod@4.6.7)
+        specifier: 1.17.0
+        version: 1.17.0(zod@4.6.7)
 
   packages/mediapipe:
     dependencies:
@@ -679,8 +679,8 @@ importers:
         version: 1.5.0
     devDependencies:
       '@tanstack/ai':
-        specifier: 1.16.0
-        version: 1.16.0(zod@4.6.7)
+        specifier: 1.17.0
+        version: 1.17.0(zod@4.6.7)
 
   packages/mlkit:
     devDependencies:
@@ -688,8 +688,8 @@ importers:
         specifier: ^9.2.1
         version: 9.2.1
       '@tanstack/ai':
-        specifier: 1.16.0
-        version: 1.16.0(zod@4.6.7)
+        specifier: 1.17.0
+        version: 1.17.0(zod@4.6.7)
 
   packages/onnx:
     dependencies:
@@ -701,14 +701,14 @@ importers:
         version: 1.31.1
     devDependencies:
       '@tanstack/ai':
-        specifier: 1.16.0
-        version: 1.16.0(zod@4.6.7)
+        specifier: 1.17.0
+        version: 1.17.0(zod@4.6.7)
 
   packages/prompt-api:
     devDependencies:
       '@tanstack/ai':
-        specifier: 1.16.0
-        version: 1.16.0(zod@4.6.7)
+        specifier: 1.17.0
+        version: 1.17.0(zod@4.6.7)
       esbuild:
         specifier: 0.28.2
         version: 0.28.2
@@ -723,8 +723,8 @@ importers:
         version: 4.4.0(@huggingface/transformers@4.4.0(@types/node@26.6.12))
     devDependencies:
       '@tanstack/ai':
-        specifier: 1.16.0
-        version: 1.16.0(zod@4.6.7)
+        specifier: 1.17.0
+        version: 1.17.0(zod@4.6.7)
       esbuild:
         specifier: 0.28.2
         version: 0.28.2
@@ -736,11 +736,11 @@ importers:
         version: 0.2.89
       '@tanstack/openai-base':
         specifier: ^1.4.0
-        version: 1.4.0(@tanstack/ai@1.16.0(zod@4.6.7))(undici@7.30.2)(ws@8.23.1)(zod@4.6.7)
+        version: 1.4.0(@tanstack/ai@1.17.0(zod@4.6.7))(undici@7.30.2)(ws@8.23.1)(zod@4.6.7)
     devDependencies:
       '@tanstack/ai':
-        specifier: 1.16.0
-        version: 1.16.0(zod@4.6.7)
+        specifier: 1.17.0
+        version: 1.17.0(zod@4.6.7)
       esbuild:
         specifier: 0.28.2
         version: 0.28.2
@@ -749,7 +749,7 @@ importers:
     dependencies:
       '@tanstack/openai-base':
         specifier: ^1.4.0
-        version: 1.4.0(@tanstack/ai@1.16.0(zod@4.6.7))(undici@7.30.2)(ws@8.23.1)(zod@4.6.7)
+        version: 1.4.0(@tanstack/ai@1.17.0(zod@4.6.7))(undici@7.30.2)(ws@8.23.1)(zod@4.6.7)
       webgllm:
         specifier: ^0.4.4
         version: 0.4.4
@@ -758,8 +758,8 @@ importers:
         specifier: 4.4.0
         version: 4.4.0(@types/node@26.6.12)
       '@tanstack/ai':
-        specifier: 1.16.0
-        version: 1.16.0(zod@4.6.7)
+        specifier: 1.17.0
+        version: 1.17.0(zod@4.6.7)
       esbuild:
         specifier: 0.28.2
         version: 0.28.2
@@ -768,22 +768,22 @@ importers:
     dependencies:
       '@tanstack/openai-base':
         specifier: ^1.4.0
-        version: 1.4.0(@tanstack/ai@1.16.0(zod@4.6.7))(undici@7.30.2)(ws@8.23.1)(zod@4.6.7)
+        version: 1.4.0(@tanstack/ai@1.17.0(zod@4.6.7))(undici@7.30.2)(ws@8.23.1)(zod@4.6.7)
       '@wllama/wllama':
         specifier: 4.1.0
         version: 4.1.0
     devDependencies:
       '@tanstack/ai':
-        specifier: 1.16.0
-        version: 1.16.0(zod@4.6.7)
+        specifier: 1.17.0
+        version: 1.17.0(zod@4.6.7)
       esbuild:
         specifier: 0.28.2
         version: 0.28.2
 
 packages:
 
-  '@ag-ui/core@1.0.0':
-    resolution: {integrity: sha512-yCRhsQvb4+lmGMrDsi4TOJxqKpm/kb3H64wwL+Z90jNVrkhy17RErfzsNgybfbjNKLM0nenEDYDVJsZHJJSigQ==}
+  '@ag-ui/core@1.0.7':
+    resolution: {integrity: sha512-yN4ArEmnS+Asm9WTOuKIi1XXakaciKa71DlRoYo4PamtrbaEnwfCzqo2lAwcQxl6fxrxGZ2jSWqdMLTMjbh4Xw==}
     peerDependencies:
       zod: ^3.25.18 || ^4.0.0
     peerDependenciesMeta:
@@ -1362,8 +1362,8 @@ packages:
     peerDependencies:
       '@capacitor/core': '>=9.0.0'
 
-  '@cfworker/json-schema@4.1.7':
-    resolution: {integrity: sha512-X/SpuO5UlfOsqkKSBKSlBUjp7oO22MspkhhqeaoU8aKOF6m8SR5Lue0kX/jujURN4xEvHa0ntWA2V3/DmXqN6w==}
+  '@cfworker/json-schema@4.3.0':
+    resolution: {integrity: sha512-gyeZrdL/ws6EwxWq1EOhb07wE2xVRmkBwIb1DgF+gAgXHHMFqJFf2xVy3byqRid3X80t+19elJ0h5TX4ZfFLJg==}
 
   '@clack/core@1.4.3':
     resolution: {integrity: sha512-/kr3UWNtdJfxZtPgDqUOmG2pvwlmcLGheex5yiZKdwbzZJxhV+HMNR9QNmyY5cGwTNV6LrR7Jtp+KjhUAP1qBQ==}
@@ -3059,8 +3059,10 @@ packages:
     peerDependencies:
       vite: ^5.2.0 || ^6 || ^7 || ^8
 
-  '@tanstack/ai-client@1.6.0':
-    resolution: {integrity: sha512-invej7Sxdi+sIfoWaCS/CEQ53X/ZdJeHlRKHmBbczAqMPLqDksOpPFZUhhG7qNuznA+NqQVpfVnQXDYIUIDGmg==}
+  '@tanstack/ai-client@1.7.0':
+    resolution: {integrity: sha512-aAeaHX25IaqIydcbZLLLyoCnfUunBcjxk89iE0ENv4MSbbK2oAagD6/LcpHHeHYM0gQbFA6Fzbi800/lXoW6Tg==}
+    peerDependencies:
+      '@tanstack/ai': ^1.17.0
 
   '@tanstack/ai-devtools-core@1.1.1':
     resolution: {integrity: sha512-rIyxkh4NJNB9SwKaMGMKwfC/s+qQ88OygW0wwA1FWpzzaEp7W7UkkUgVNps7nk3RLPMfOpA2NTws4QI4ZGbWqQ==}
@@ -3082,11 +3084,11 @@ packages:
     peerDependencies:
       '@tanstack/ai': ^1.15.0
 
-  '@tanstack/ai-react@1.5.0':
-    resolution: {integrity: sha512-SvNynPxj8A9FVBzM6s5JKtJSD3nxbj+eAsrHdyaMmZcvM6aAtVhHNAvbuWONNF+4MUGJq+JHjk49wiNz5udulA==}
+  '@tanstack/ai-react@1.6.0':
+    resolution: {integrity: sha512-ERva7ik8mvj/DhnWI/AB6QYsyQDcX2KdjZTRcWFn/Y2nlkiAMuMii4KQkiCmIafOSVoxpzQIyLqmOx4UVXXT8Q==}
     peerDependencies:
       '@mcp-ui/client': ^7
-      '@tanstack/ai': ^1.15.0
+      '@tanstack/ai': ^1.17.0
       '@types/react': '>=18.0.0'
       react: '>=18.0.0'
       react-dom: '>=18.0.0'
@@ -3099,8 +3101,11 @@ packages:
   '@tanstack/ai-utils@1.2.0':
     resolution: {integrity: sha512-qIq7PMGwo9G6KBxh0XwJeT/LI88exq0ixbq+seMrEW6Mpz3rAOaxcqf6lT5gBndaWG9Ede8QdCzVcmL2dldQDg==}
 
-  '@tanstack/ai@1.16.0':
-    resolution: {integrity: sha512-CYZd/vg7C2KxGbdsc6L6sDoTaSdz6F3g6OeJ1COml+TZ6ysPks65YMHiw4sBSUBDyLOMRXQvz5spZcWPKziftg==}
+  '@tanstack/ai-utils@1.3.0':
+    resolution: {integrity: sha512-EwVhrO7MplXsM+mxeao6VpjKe8mfA9paWEc77gAHChRuoY35/iw75emqk/Yo5kpNWZGxkAKsTOxM1dFIywtD5g==}
+
+  '@tanstack/ai@1.17.0':
+    resolution: {integrity: sha512-wOa5Fnm4XSfYqRjHJjQX/xCEMvsKM47hrrF0eBB0PXQ9ET3F7Jo1FrfbOBV9yNN0oyxQgE0auhdK6vt3wGZ9pA==}
     engines: {node: '>=18'}
     peerDependencies:
       '@opentelemetry/api': '>=1.9.0'
@@ -4578,8 +4583,8 @@ packages:
   fast-deep-equal@3.1.3:
     resolution: {integrity: sha512-f3qQ9oQy9j2AhBe/H9VC91wLmKBCCU/gDOnKNAYG5hswO7BLKj09Hc5HYNz9cGI++xlpDCIgDaitVs03ATR84Q==}
 
-  fast-json-patch@3.1.2:
-    resolution: {integrity: sha512-Dhr5mVii8hIvjkp0Xdrun9B3GlXe3j+L4Ymv8J0h3Di996xoBi8qSDQ/sqSNKZd1NEqx55ZfcseG1MphW7MkHg==}
+  fast-json-patch@3.2.1:
+    resolution: {integrity: sha512-Brt3h3grOafqydLKpK7TClnIHFE9ScO0oLiaic+m3N+3eVDh5JVmpWgusp1HhDOx0P31SfCpXug0syv75zlzCQ==}
 
   fast-json-stable-stringify@2.1.0:
     resolution: {integrity: sha512-lhd/wF+Lk98HZoTCtlVraHtfh5XYijIjalXck7saUtuanSDyLMxnHhSXEDJqHxD7msR8D0uCmqlkwjCV8xvwHw==}
@@ -6308,7 +6313,7 @@ packages:
 
 snapshots:
 
-  '@ag-ui/core@1.0.0(zod@4.6.7)':
+  '@ag-ui/core@1.0.7(zod@4.6.7)':
     optionalDependencies:
       zod: 4.6.7
 
@@ -7086,7 +7091,7 @@ snapshots:
     dependencies:
       '@capacitor/core': 9.2.1
 
-  '@cfworker/json-schema@4.1.7': {}
+  '@cfworker/json-schema@4.3.0': {}
 
   '@clack/core@1.4.3':
     dependencies:
@@ -8571,19 +8576,16 @@ snapshots:
       tailwindcss: 4.3.5
       vite: 8.4.5(@types/node@26.6.12)(esbuild@0.28.2)(jiti@2.7.0)(yaml@2.9.0)
 
-  '@tanstack/ai-client@1.6.0(zod@4.6.7)':
+  '@tanstack/ai-client@1.7.0(@tanstack/ai@1.17.0(zod@4.6.7))':
     dependencies:
-      '@tanstack/ai': 1.16.0(zod@4.6.7)
+      '@tanstack/ai': 1.17.0(zod@4.6.7)
       '@tanstack/ai-event-client': 1.2.0
-      '@tanstack/ai-utils': 1.2.0
+      '@tanstack/ai-utils': 1.3.0
       '@tanstack/store': 0.11.3
-    transitivePeerDependencies:
-      - '@opentelemetry/api'
-      - zod
 
   '@tanstack/ai-devtools-core@1.1.1(@types/react@19.3.4)(csstype@3.2.4)(react@19.3.1)(zod@4.6.7)':
     dependencies:
-      '@tanstack/ai': 1.16.0(zod@4.6.7)
+      '@tanstack/ai': 1.17.0(zod@4.6.7)
       '@tanstack/ai-event-client': 1.2.0
       '@tanstack/devtools-ui': 0.5.3(csstype@3.2.4)(solid-js@1.9.20)
       '@tanstack/devtools-utils': 0.7.2(@types/react@19.3.4)(react@19.3.1)(solid-js@1.9.20)
@@ -8608,18 +8610,18 @@ snapshots:
     dependencies:
       '@modelcontextprotocol/client': 2.4.0
       '@modelcontextprotocol/server': 2.4.0
-      '@tanstack/ai': 1.16.0(zod@4.6.7)
+      '@tanstack/ai': 1.17.0(zod@4.6.7)
       jiti: 2.7.0
       jose: 6.2.19
     transitivePeerDependencies:
       - '@opentelemetry/api'
       - zod
 
-  '@tanstack/ai-openai@1.5.0(@tanstack/ai@1.16.0(zod@4.6.7))(undici@7.30.2)(ws@8.23.1)(zod@4.6.7)':
+  '@tanstack/ai-openai@1.5.0(@tanstack/ai@1.17.0(zod@4.6.7))(undici@7.30.2)(ws@8.23.1)(zod@4.6.7)':
     dependencies:
-      '@tanstack/ai': 1.16.0(zod@4.6.7)
+      '@tanstack/ai': 1.17.0(zod@4.6.7)
       '@tanstack/ai-utils': 1.2.0
-      '@tanstack/openai-base': 1.4.0(@tanstack/ai@1.16.0(zod@4.6.7))(undici@7.30.2)(ws@8.23.1)(zod@4.6.7)
+      '@tanstack/openai-base': 1.4.0(@tanstack/ai@1.17.0(zod@4.6.7))(undici@7.30.2)(ws@8.23.1)(zod@4.6.7)
       openai: 7.68.0(undici@7.30.2)(ws@8.23.1)(zod@4.6.7)
     transitivePeerDependencies:
       - '@aws-sdk/credential-provider-node'
@@ -8630,30 +8632,30 @@ snapshots:
       - ws
       - zod
 
-  '@tanstack/ai-react@1.5.0(@tanstack/ai@1.16.0(zod@4.6.7))(@types/react@19.3.4)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(zod@4.6.7)':
+  '@tanstack/ai-react@1.6.0(@tanstack/ai@1.17.0(zod@4.6.7))(@types/react@19.3.4)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)':
     dependencies:
-      '@tanstack/ai': 1.16.0(zod@4.6.7)
-      '@tanstack/ai-client': 1.6.0(zod@4.6.7)
+      '@tanstack/ai': 1.17.0(zod@4.6.7)
+      '@tanstack/ai-client': 1.7.0(@tanstack/ai@1.17.0(zod@4.6.7))
       '@tanstack/markdown': 1.2.4(react@19.3.1)
       '@types/react': 19.3.4
       react: 19.3.1
     optionalDependencies:
       react-dom: 19.3.1(react@19.3.1)
     transitivePeerDependencies:
-      - '@opentelemetry/api'
       - octane
-      - zod
 
   '@tanstack/ai-utils@1.2.0': {}
 
-  '@tanstack/ai@1.16.0(zod@4.6.7)':
+  '@tanstack/ai-utils@1.3.0': {}
+
+  '@tanstack/ai@1.17.0(zod@4.6.7)':
     dependencies:
-      '@ag-ui/core': 1.0.0(zod@4.6.7)
-      '@cfworker/json-schema': 4.1.7
+      '@ag-ui/core': 1.0.7(zod@4.6.7)
+      '@cfworker/json-schema': 4.3.0
       '@standard-schema/spec': 1.1.0
       '@tanstack/ai-event-client': 1.2.0
-      '@tanstack/ai-utils': 1.2.0
-      fast-json-patch: 3.1.2
+      '@tanstack/ai-utils': 1.3.0
+      fast-json-patch: 3.2.1
       partial-json: 0.1.7
     transitivePeerDependencies:
       - zod
@@ -8748,9 +8750,9 @@ snapshots:
     optionalDependencies:
       react: 19.3.1
 
-  '@tanstack/openai-base@1.4.0(@tanstack/ai@1.16.0(zod@4.6.7))(undici@7.30.2)(ws@8.23.1)(zod@4.6.7)':
+  '@tanstack/openai-base@1.4.0(@tanstack/ai@1.17.0(zod@4.6.7))(undici@7.30.2)(ws@8.23.1)(zod@4.6.7)':
     dependencies:
-      '@tanstack/ai': 1.16.0(zod@4.6.7)
+      '@tanstack/ai': 1.17.0(zod@4.6.7)
       '@tanstack/ai-utils': 1.2.0
       openai: 7.68.0(undici@7.30.2)(ws@8.23.1)(zod@4.6.7)
     transitivePeerDependencies:
@@ -10270,7 +10272,7 @@ snapshots:
 
   fast-deep-equal@3.1.3: {}
 
-  fast-json-patch@3.1.2: {}
+  fast-json-patch@3.2.1: {}
 
   fast-json-stable-stringify@2.1.0: {}
 

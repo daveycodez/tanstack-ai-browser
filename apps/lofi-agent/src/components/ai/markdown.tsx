@@ -1,25 +1,17 @@
 /**
- * Renders model output with TanStack Markdown, set up like TanStack AI's
- * `TextPart` and as its markdown guide says
- * (tanstack.com/ai/latest/docs/ui/markdown): the streaming extension
- * (unfinished syntax renders cleanly while text arrives), no frontmatter or
- * heading ids, and raw HTML shown as text. Math comes from
- * tanstack-markdown-math (KaTeX) and code highlighting from
+ * Renders model output with TanStack AI's `TextPart`: TanStack Markdown with
+ * the streaming extension (unfinished syntax renders cleanly while text
+ * arrives), no frontmatter or heading ids, and raw HTML shown as text. Math
+ * comes from tanstack-markdown-math (KaTeX) and code highlighting from
  * @tanstack/highlight's own Markdown highlighter, which escapes the source,
  * with the GitHub themes.
- *
- * `TextPart` itself isn't used yet: the published @tanstack/ai-react
- * (1.0.2) renders it with TanStack Markdown 0.0.13, and the math extension
- * needs 1.x. TanStack AI's main branch has moved to 1.2, so a later release
- * can take over here, with math as one of its `extensions`.
  */
 import "katex/dist/katex.min.css"
 import Check from "@gravity-ui/icons/Check"
 import Copy from "@gravity-ui/icons/Copy"
 import { Button, Tooltip } from "@heroui/react"
-import { Markdown as TanStackMarkdown } from "@tanstack/markdown/react"
+import { TextPart } from "@tanstack/ai-react/ui"
 import type { MarkdownComponents } from "@tanstack/markdown/react"
-import { streamingMarkdownExtension } from "@tanstack/markdown/extensions/streaming"
 import { useEffect, useMemo, useRef, useState } from "react"
 import type { ComponentPropsWithoutRef } from "react"
 import { mathExtension } from "tanstack-markdown-math"
@@ -30,10 +22,8 @@ import { highlightMarkdownCode, highlightThemeCss } from "#/lib/highlight"
 import { normalizeMath } from "#/lib/math"
 import type { Source } from "#/lib/sources"
 
-const extensions = [
-  streamingMarkdownExtension(),
-  ...mathExtension({ output: "component" })
-]
+/** Added to `TextPart`'s own streaming extension. */
+const extensions = [...mathExtension({ output: "component" })]
 
 /** Readable names for the languages a code block's header shows. */
 const LANGUAGE_NAMES: Record<string, string> = {
@@ -158,9 +148,12 @@ const components: MarkdownComponents = {
 
 export function Markdown({
   children,
+  className,
   sources = []
 }: {
   children: string
+  /** For the box around the text. */
+  className?: string
   /** Sources the text may cite as `[n]`. */
   sources?: Array<Source>
 }) {
@@ -183,17 +176,15 @@ export function Markdown({
       <style href="markdown-highlight" precedence="default">
         {highlightThemeCss}
       </style>
-      <TanStackMarkdown
-        extensions={extensions}
-        frontmatter={false}
-        headingIds={false}
-        highlighter={highlightMarkdownCode}
-        components={withCitations}
-      >
-        {normalizeMath(
+      <TextPart
+        content={normalizeMath(
           sources.length > 0 ? linkCitations(children, sources) : children
         )}
-      </TanStackMarkdown>
+        className={className}
+        extensions={extensions}
+        highlighter={highlightMarkdownCode}
+        components={withCitations}
+      />
     </>
   )
 }

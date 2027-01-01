@@ -117,9 +117,7 @@ function McpServerRow({ server }: { server: McpServer }) {
           isSelected={server.enabled}
           onChange={(enabled) => {
             setMcpServerEnabled(server.id, enabled)
-            if (enabled && status?.state !== "connected") {
-              void checkMcpServer({ ...server, enabled })
-            }
+            if (enabled) void checkMcpServer({ ...server, enabled })
           }}
           // The default off track (--default) matches the row's surface.
           className="mt-1 [--switch-control-bg:var(--muted)]"

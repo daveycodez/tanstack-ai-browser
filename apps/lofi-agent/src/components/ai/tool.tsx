@@ -256,12 +256,15 @@ export function ToolApproval({
   name,
   input,
   isDisabled,
+  problem,
   onApprove,
   onDeny
 }: {
   name: string
   input: unknown
   isDisabled: boolean
+  /** Why the call can't be approved, if it can't. */
+  problem?: string
   onApprove: () => void
   onDeny: () => void
 }) {
@@ -276,7 +279,8 @@ export function ToolApproval({
       </ToolTrigger>
       <ToolBody>
         <ToolInput input={input} />
-        <div className="flex justify-end gap-2 pt-3">
+        <div className="flex items-center justify-end gap-2 pt-3">
+          {problem && <p className="me-auto text-xs text-muted">{problem}</p>}
           <Button
             size="sm"
             variant="secondary"
@@ -288,7 +292,7 @@ export function ToolApproval({
           <Button
             size="sm"
             variant="primary"
-            isDisabled={isDisabled}
+            isDisabled={isDisabled || !!problem}
             onPress={onApprove}
           >
             Approve
