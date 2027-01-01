@@ -12,7 +12,7 @@ import {
   ToolOutput
 } from "#/components/ai/tool"
 import type { ToolStatus } from "#/components/ai/tool"
-import { mcpStatusStore, mcpToolProblem } from "#/lib/mcp"
+import { approvedCalls, mcpStatusStore, mcpToolProblem } from "#/lib/mcp"
 import { ReplyContext } from "./thread-context"
 import type { ReplyState } from "./thread-context"
 import { useChatContext } from "./ui-components"
@@ -129,7 +129,10 @@ export function McpTool({ part, result }: ToolProps<typeof chatOptions>) {
         input={approval.originalArgs}
         isDisabled={!approval.canResolve || resuming}
         problem={problem && PROBLEMS[problem]}
-        onApprove={() => approval.resolveInterrupt(true)}
+        onApprove={() => {
+          approvedCalls.set(part.id, approval.binding.inputSchemaHash)
+          approval.resolveInterrupt(true)
+        }}
         onDeny={() => (problem === "missing" ? endRun() : approval.resolveInterrupt(false))}
       />
     )

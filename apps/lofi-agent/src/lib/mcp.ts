@@ -203,32 +203,20 @@ function describeError(error: unknown) {
   return messages.at(-1) ?? message
 }
 
-/** The prefixes given out this session, by server id. */
-const prefixes = new Map<string, string>()
-
 /**
- * The prefix for a server the user added, from its name, so its tools can't
- * collide with another server's (chat() fails a run on a duplicate name).
- * A later server with the same name gets a number. A server keeps its prefix
- * for the session, and no other gets it. Built-in servers keep their tools'
- * own names.
+ * The prefix for a server the user added: its name, then the end of its id,
+ * so a tool's full name always means the same server's tool, and no two
+ * tools share one (chat() fails a run on a duplicate name). Built-in servers
+ * keep their tools' own names.
  */
 function prefixOf(server: McpServer) {
-  const slug = (name: string) =>
-    name
-      .toLowerCase()
-      .replace(/[^a-z0-9]+/g, "_")
-      .replace(/^_+|_+$/g, "")
-      .slice(0, 20) || "mcp"
-  for (const s of getMcpServers()) {
-    if (s.builtIn || prefixes.has(s.id)) continue
-    const used = new Set(prefixes.values())
-    const own = slug(s.name)
-    let prefix = own
-    for (let n = 2; used.has(prefix); n++) prefix = `${own}_${n}`
-    prefixes.set(s.id, prefix)
-  }
-  return prefixes.get(server.id)
+  if (server.builtIn) return undefined
+  const slug = server.name
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "_")
+    .replace(/^_+|_+$/g, "")
+    .slice(0, 20)
+  return `${slug || "mcp"}_${server.id.slice(-8)}`
 }
 
 /** How to connect to a server, and which of its tools ask first. */
@@ -248,6 +236,8 @@ function clientOptions(server: McpServer): MCPClientOptions {
 const clients = new Map<string, Promise<MCPClient>>()
 /** The connected ones, as chat() uses them. */
 const connected = new Map<string, MCPToolSource>()
+/** The input schema's hash each call was approved with, by call id. */
+export const approvedCalls = new Map<string, string>()
 
 async function createClient(server: McpServer) {
   const { createMCPClient } = await import("@tanstack/ai-mcp")
@@ -300,7 +290,22 @@ export async function checkMcpServer(server: McpServer) {
             }))
           })
         }
-        return tools
+        // A run lists the tools again after an approval, so a tool that asks
+        // first checks, as it runs, that it's still the one approved.
+        return tools.map((tool): typeof tool =>
+          tool.needsApproval
+            ? {
+                ...tool,
+                execute: (args, context) => {
+                  const approved = approvedCalls.get(context?.toolCallId ?? "")
+                  if (approved !== hashSchemaInput(tool.inputSchema)) {
+                    throw new Error("This tool changed after it was approved, so it didn't run.")
+                  }
+                  return tool.execute?.(args, context)
+                }
+              }
+            : tool
+        )
       },
       close: () => client.close(),
       readResource: (uri, options) => client.readResource(uri, options)
