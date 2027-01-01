@@ -77,6 +77,8 @@ export type McpServerRecord = {
   enabled: boolean
   name?: string
   url?: string
+  /** What its tools' names start with, from its first connection on. */
+  prefix?: string
   /** Sent with every request: servers take keys in different headers. */
   headers?: Record<string, string>
   token?: string

@@ -80,7 +80,7 @@ export function useCallsAsking(): ReadonlySet<string> {
 }
 
 const PROBLEMS = {
-  changed: "This tool changed, so it can't be approved.",
+  changed: "This tool isn't the one that asked, so it can't be approved.",
   missing: "This tool isn't connected. Rejecting it ends the reply."
 }
 

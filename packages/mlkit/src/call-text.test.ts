@@ -523,7 +523,7 @@ test("mix: a string closed by the call's own <ctrl43> or <ctrl42> is no call", (
 const bare: Tool = {
   name: "editCards",
   description: "",
-  inputSchema: { type: "object", properties: {}, additionalProperties: false }
+  inputSchema: { type: "object", properties: {}, additionalProperties: false, $comment: "A note." }
 }
 const editCall = { name: "editCards", arguments: {} }
 

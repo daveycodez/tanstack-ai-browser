@@ -204,19 +204,29 @@ function describeError(error: unknown) {
 }
 
 /**
- * The prefix for a server the user added: its name, then the end of its id,
- * so a tool's full name always means the same server's tool, and no two
- * tools share one (chat() fails a run on a duplicate name). Built-in servers
- * keep their tools' own names.
+ * The prefix for a server the user added, from its name, so its tools can't
+ * collide with another server's (chat() fails a run on a duplicate name).
+ * Another server with the same name gets a number. It's saved, so a server's
+ * tools keep their names. Built-in servers keep their tools' own names.
  */
 function prefixOf(server: McpServer) {
   if (server.builtIn) return undefined
-  const slug = server.name
-    .toLowerCase()
-    .replace(/[^a-z0-9]+/g, "_")
-    .replace(/^_+|_+$/g, "")
-    .slice(0, 20)
-  return `${slug || "mcp"}_${server.id.slice(-8)}`
+  const collection = mcpServers()
+  const saved = collection.get(server.id)?.prefix
+  if (saved) return saved
+  const used = new Set(collection.toArray.map((s) => s.prefix))
+  const own =
+    server.name
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, "_")
+      .replace(/^_+|_+$/g, "")
+      .slice(0, 20) || "mcp"
+  let prefix = own
+  for (let n = 2; used.has(prefix); n++) prefix = `${own}${n}`
+  collection.update(server.id, (draft) => {
+    draft.prefix = prefix
+  })
+  return prefix
 }
 
 /** How to connect to a server, and which of its tools ask first. */
@@ -274,7 +284,25 @@ export async function checkMcpServer(server: McpServer) {
     const source: MCPToolSource = {
       // chat() lists the tools again for each run, so each listing is kept.
       tools: async (options) => {
-        const tools = await client.tools(options)
+        // An approval keeps its tool's schema hash, and the server's id in the
+        // schema makes that hash this server's alone.
+        const tools = (await client.tools(options)).map((tool): typeof tool => {
+          if (!tool.needsApproval) return tool
+          const inputSchema = { ...tool.inputSchema, $comment: server.id }
+          return {
+            ...tool,
+            inputSchema,
+            // A run lists the tools again after an approval, so the tool
+            // checks, as it runs, that it's still the one approved.
+            execute: (args, context) => {
+              const approved = approvedCalls.get(context?.toolCallId ?? "")
+              if (approved !== hashSchemaInput(inputSchema)) {
+                throw new Error("This tool changed after it was approved, so it didn't run.")
+              }
+              return tool.execute?.(args, context)
+            }
+          }
+        })
         if (!isReplaced()) {
           connected.set(server.id, source)
           setStatus(server.id, {
@@ -290,22 +318,7 @@ export async function checkMcpServer(server: McpServer) {
             }))
           })
         }
-        // A run lists the tools again after an approval, so a tool that asks
-        // first checks, as it runs, that it's still the one approved.
-        return tools.map((tool): typeof tool =>
-          tool.needsApproval
-            ? {
-                ...tool,
-                execute: (args, context) => {
-                  const approved = approvedCalls.get(context?.toolCallId ?? "")
-                  if (approved !== hashSchemaInput(tool.inputSchema)) {
-                    throw new Error("This tool changed after it was approved, so it didn't run.")
-                  }
-                  return tool.execute?.(args, context)
-                }
-              }
-            : tool
-        )
+        return tools
       },
       close: () => client.close(),
       readResource: (uri, options) => client.readResource(uri, options)
