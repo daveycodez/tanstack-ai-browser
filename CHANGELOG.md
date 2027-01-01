@@ -1,3 +1,20 @@
+## 0.3.42 (2027-01-01)
+
+### 🩹 Fixes
+
+- **lofi-agent:** say a call is waiting, not stopped, while another asks for approval ([853fe375](https://github.com/daveycodez/tanstack-ai-browser/commit/853fe375))
+- **lofi-agent:** turn off Approve when the approval's tool isn't available ([5abe5dfc](https://github.com/daveycodez/tanstack-ai-browser/commit/5abe5dfc))
+- **lofi-agent:** reconnect an MCP server that is turned off and on again ([daa996de](https://github.com/daveycodez/tanstack-ai-browser/commit/daa996de))
+- **lofi-agent:** keep MCP tools and their approvals in step with the servers ([51583d03](https://github.com/daveycodez/tanstack-ai-browser/commit/51583d03))
+- **lofi-agent:** give each MCP server's tools a lasting name, and check approved calls as they run ([336f72a5](https://github.com/daveycodez/tanstack-ai-browser/commit/336f72a5))
+- **lofi-agent:** keep an MCP server connected when a reply is stopped while its tools are listed ([c7f2f063](https://github.com/daveycodez/tanstack-ai-browser/commit/c7f2f063))
+- **lofi-agent:** save each MCP server's tool prefix, and tie approvals to the server ([27fd2aa9](https://github.com/daveycodez/tanstack-ai-browser/commit/27fd2aa9))
+- **lofi-agent:** name added MCP servers' tools so they can't share a name ([f34a236f](https://github.com/daveycodez/tanstack-ai-browser/commit/f34a236f))
+
+### ❤️ Thank You
+
+- daveycodez
+
 ## 0.3.41 (2026-12-28)
 
 ### 🩹 Fixes

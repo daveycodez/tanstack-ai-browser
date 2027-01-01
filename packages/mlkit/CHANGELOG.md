@@ -1,3 +1,13 @@
+## 0.3.42 (2027-01-01)
+
+### 🩹 Fixes
+
+- **lofi-agent:** save each MCP server's tool prefix, and tie approvals to the server ([27fd2aa9](https://github.com/daveycodez/tanstack-ai-browser/commit/27fd2aa9))
+
+### ❤️ Thank You
+
+- daveycodez
+
 ## 0.3.41 (2026-12-28)
 
 ### 🩹 Fixes

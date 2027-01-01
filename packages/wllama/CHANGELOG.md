@@ -1,3 +1,7 @@
+## 0.3.42 (2027-01-01)
+
+This was a version bump only for wllama to align it with other projects, there were no code changes.
+
 ## 0.3.41 (2026-12-28)
 
 ### 🩹 Fixes
